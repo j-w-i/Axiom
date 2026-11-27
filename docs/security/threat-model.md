@@ -191,7 +191,7 @@ Each is stated so that a type, a module boundary or a test can enforce it.
 - **SI-17** Labels (origin, taint) are attached at ingestion and only ever union; summarisation, memory and agent messages preserve them.
 - **SI-18** A tainted context holding private data cannot use an exfil-capable tool without fresh approval.
 - **SI-19** Tool grants are keyed on (principal, tool identity, schema hash, argument shape, workspace); any change invalidates.
-- **SI-20** No listener on any IP address, except on `127.0.0.1` while a sign-in waits for its person (decision 0013). Local IPC authenticates the peer's OS identity and a per-launch token.
+- **SI-20** No listener on any IP address. Local IPC authenticates the peer's OS identity and a per-launch token. (Until decision 0023 there was one exception: `127.0.0.1` while a sign-in with ChatGPT for Axiom's own loop waited for its person, decision 0013. It went with the loop.)
 - **SI-21** Workspace id is part of every storage key; retrieval APIs take a workspace capability, not an id.
 - **SI-22** Engine git and tool binaries are absolute, resolved outside writable roots; git runs only through the hardened wrapper.
 - **SI-23** Every privileged action is written to the append-only audit log before it happens, with the originating agent chain.
@@ -212,6 +212,33 @@ Each is stated so that a type, a module boundary or a test can enforce it.
 | Localhost is not a boundary | CVE-2025-49596/52882, CVE-2026-22812/22813/42559 [A] | SI-20 |
 | Pre-approved host as exfil | CVE-2025-55284, CVE-2026-54316 [A] | SI-13, SI-18 |
 | Reference ≠ content | CVE-2026-86063, MCPoison [A] | SI-19, SI-25 |
+
+## 7a. What decision 0023 takes away
+
+Axiom runs no model itself any more: every agent is a harness program (decision 0023), and Axiom's own loop, its ten
+tools and its sign-in are gone. Controls above that were the loop's are no longer Axiom's to keep, and are said here as
+lost, not as kept:
+
+- **B6, SI-7 for what an agent runs, T13, T20, T21.** Commands, file changes and fetches were Axiom's tools, in Axiom's
+  sandbox and through its proxy. Now they are a harness's own tools, held back by its own sandbox (DeepSeek Harness)
+  or by none (OpenCode, Pi, a program of the person's own), which is said before each start (SI-26, T36). SI-7 still
+  holds for every process Axiom starts: the harness itself is started through `spawn`, as `Unsandboxed` with a grant.
+- **SI-16.** Axiom's rules for commands decided nothing any more: a harness's own asking, answered by a person in
+  Axiom, takes their place. `.axiom/policy.toml` still decides what the host itself reads for a person and copies for
+  an agent that works apart.
+- **SI-9.** Handle-relative I/O is kept for what the host does in a folder (the files panel, copies, bringing them
+  in); a harness's own file tools are its own.
+- **SI-13, T24.** No fetch tool of Axiom's is left. What still goes out through Axiom's proxy is an agent's browser
+  (decision 0021): it reaches only servers that the agent's program's own processes listen on.
+- **SI-17, SI-18, T10.** Axiom keeps no context and makes no summary of one: labels, taint and compaction are each
+  harness's own.
+- **SI-19.** Tool grants keyed on schema hashes are kept for Axiom's MCP tools (`agent`, `browser`); a harness's own
+  tools are not Axiom's to key.
+- **A call is never done twice after a crash.** Each harness keeps its own record; Axiom's journal keeps what was said
+  and what the harness told, not a conversation.
+- **Branching** (decision 0015) is gone until a harness documents a fork.
+
+Sessions of the loop stay readable, and their agents cannot be spoken to.
 
 ## 8. Out of scope and accepted
 
