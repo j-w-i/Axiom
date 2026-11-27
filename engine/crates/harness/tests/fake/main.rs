@@ -1,11 +1,14 @@
 //! An agent that plays a script, for the tests. It is started under another name in a folder of its
 //! own, and finds there what to do: `script.jsonl`, a step on each line. What it was started with goes
-//! to `seen.json`, what it was told to `heard.jsonl`.
+//! to `seen.json`, what it was told to `heard.jsonl`. A step `{"mcp": {"name", "arguments"}}` uses a
+//! tool of the first MCP server it was given with its session, as a harness would: started as it was
+//! told, once. The answer, `{"text", "ok"}`, is known as the step's `as` and goes to `used.jsonl`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::print_stderr)]
 
 use std::{
     collections::BTreeMap,
     io::{BufRead, Write},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     time::Duration,
 };
 
@@ -34,6 +37,9 @@ fn main() {
         .open(dir.join("heard.jsonl"))
         .unwrap();
     let mut known: BTreeMap<String, Value> = BTreeMap::new();
+    // The servers it was given, and the one it has started.
+    let mut given = Value::Null;
+    let mut server: Option<Server> = None;
     let mut stdin = std::io::stdin().lock();
     let mut hear = move || -> Option<Value> {
         let mut l = String::new();
@@ -56,8 +62,11 @@ fn main() {
         if let Some(p) = s.get("hear").or(s.get("until")) {
             loop {
                 let Some(v) = hear() else { std::process::exit(96) };
+                if let Some(m) = v["params"]["mcpServers"].as_array().and_then(|m| m.first()) {
+                    given = m.clone();
+                }
                 if fits(p, &v) {
-                    known.insert(name, v);
+                    known.insert(name.clone(), v);
                     break;
                 }
                 if s.get("hear").is_some() {
@@ -65,6 +74,19 @@ fn main() {
                     std::process::exit(97);
                 }
             }
+        }
+        if let Some(c) = s.get("mcp") {
+            let mut c = c.clone();
+            fill(&mut c, &known, 0);
+            let r = server.get_or_insert_with(|| Server::start(&given)).call(&c);
+            let line = json!({"call": c, "text": r["text"], "ok": r["ok"]});
+            let mut used = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("used.jsonl"))
+                .unwrap();
+            used.write_all(format!("{line}\n").as_bytes()).unwrap();
+            known.insert(name.clone(), r);
         }
         let times = s["times"].as_u64().unwrap_or(1);
         for n in 0..times {
@@ -119,6 +141,56 @@ fn main() {
         }
     }
     while hear().is_some() {}
+}
+
+/// An MCP server, as it was given: `{"command", "args", "env": [{"name", "value"}]}`.
+struct Server {
+    _child: Child,
+    to: ChildStdin,
+    from: std::io::BufReader<ChildStdout>,
+    n: u64,
+}
+impl Server {
+    fn start(given: &Value) -> Self {
+        let text = |v: &Value| v.as_str().expect("a server it was given").to_owned();
+        let args: Vec<String> = given["args"].as_array().into_iter().flatten().map(text).collect();
+        let env = given["env"].as_array().into_iter().flatten();
+        let mut c = Command::new(text(&given["command"]))
+            .args(args)
+            .env_clear()
+            .envs(env.map(|e| (text(&e["name"]), text(&e["value"]))))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (to, from) = (c.stdin.take().unwrap(), c.stdout.take().unwrap());
+        let mut s = Self { _child: c, to, from: std::io::BufReader::new(from), n: 0 };
+        s.ask("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}}));
+        s.say(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        s
+    }
+    fn say(&mut self, v: Value) {
+        self.to.write_all(format!("{v}\n").as_bytes()).unwrap();
+        self.to.flush().unwrap();
+    }
+    fn ask(&mut self, method: &str, params: Value) -> Value {
+        self.n += 1;
+        let id = self.n;
+        self.say(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        loop {
+            let mut l = String::new();
+            assert!(self.from.read_line(&mut l).unwrap() > 0, "the server ended");
+            let v: Value = serde_json::from_str(&l).expect("it says JSON");
+            if v["id"] == id {
+                return v;
+            }
+        }
+    }
+    fn call(&mut self, c: &Value) -> Value {
+        let v = self.ask("tools/call", c.clone());
+        let r = &v["result"];
+        json!({"text": r["content"][0]["text"], "ok": r["isError"] == false})
+    }
 }
 
 /// One page, to whoever asks.
