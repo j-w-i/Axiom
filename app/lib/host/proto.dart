@@ -88,10 +88,10 @@ class Connection {
       signIn = j['sign_in'] as String?,
       problem = j['problem'] as String?;
 
-  /// Why it cannot be used until somebody signs in to it again.
+  /// Why it cannot be used, as of a ChatGPT plan that was signed in to before decision 0023.
   final String? problem;
 
-  /// A plan that is signed in to here, and not a key.
+  /// A plan that was signed in to here, when Axiom's own loop ran on it: it can only be removed.
   bool get plan => provider == 'chatgpt';
 
   /// Of an account of a program of the person's own: the command they sign in with, in a terminal.
@@ -102,34 +102,6 @@ class Connection {
   /// Whether it has a secret, and whether the system keeps it when the host stops. The secret itself
   /// never comes back.
   final bool secret, lasts;
-}
-
-/// A sign-in on its way. [connection], [problem]: how it ended.
-class Signin {
-  const Signin(
-    this.id,
-    this.url,
-    this.again, {
-    this.finishing = false,
-    this.connection,
-    this.problem,
-  });
-  final String id, url;
-
-  /// The account that is signed in to again.
-  final String? again;
-
-  /// Its person is done in the browser.
-  final bool finishing;
-  final String? connection, problem;
-  bool get waits => connection == null && problem == null;
-
-  Signin told(Json j) => switch (j['state']) {
-    'done' => Signin(id, url, again, connection: j['connection']! as String),
-    'failed' => Signin(id, url, again, problem: j['problem']! as String),
-    'finishing' => Signin(id, url, again, finishing: true),
-    _ => this,
-  };
 }
 
 /// Words of a folder for agents: a file, and which content of it.

@@ -20,7 +20,6 @@ import '../ui/tokens.dart';
 import 'drafts.dart';
 import 'model_picker.dart';
 import 'offers.dart';
-import 'outside.dart';
 import 'plan.dart';
 import 'start.dart';
 
@@ -305,12 +304,6 @@ class _TalkState extends State<Talk> {
     };
     final works = a.phase == AgentPhase.running || a.phase == AgentPhase.asking;
     final first = mine.firstOrNull;
-    final plan = s.connections.any((x) => x.id == a.execution.connection && x.plan);
-    void usage() => unawaited(
-      _do(() async {
-        if (!await browse(planUsage)) throw Failed(0, 'browser', 'it is at $planUsage');
-      }),
-    );
     return LayoutBuilder(
       builder: (context, box) => Padding(
         padding: EdgeInsets.fromLTRB(
@@ -434,32 +427,6 @@ class _TalkState extends State<Talk> {
                           Known.unknown => Provenance.unknown,
                         },
                       ),
-                    ),
-                  if (plan)
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const SizedBox(width: 4),
-                        Flexible(
-                          child: Text(
-                            'Using ChatGPT plan',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: t.type.small.ink(c.ink3),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        AxButton(
-                          label: 'Manage usage',
-                          // At the plan's limit it is the main act: OpenAI asks that of whoever uses a
-                          // plan. Nothing else is taken in the plan's place.
-                          tone: (a.error ?? '').startsWith('billing')
-                              ? AxTone.primary
-                              : AxTone.quiet,
-                          size: 24,
-                          onPressed: usage,
-                        ),
-                      ],
                     ),
                 ],
               ],
