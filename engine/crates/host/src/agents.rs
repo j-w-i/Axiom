@@ -511,6 +511,8 @@ impl Agents {
             planned,
         };
         let site = self.site(&setup, &AgentId("check".into()), false)?;
+        // What no sandbox would let anybody work in, no program works in either.
+        works_in(&site)?;
         let path = self.looked_in(&site.path)?;
         let how = self.how(&setup)?;
         known
@@ -593,8 +595,14 @@ impl Agents {
     /// Everything agents may write to: every session's folder, and their own.
     pub async fn written(&self, store: &Store) -> Result<Reach, WireError> {
         let all = store.sessions(WORKSPACES, 0).await.map_err(internal)?;
-        let folders =
-            all.into_iter().filter_map(|s| s.workspace).filter_map(|w| Place::new(w).ok());
+        // Not those where no agent works: nothing of an agent writes there.
+        let keep = self.keep().ok();
+        let worked = |w: &Place| keep.as_ref().is_none_or(|k| k.refuses(w).is_none());
+        let folders = all
+            .into_iter()
+            .filter_map(|s| s.workspace)
+            .filter_map(|w| Place::new(w).ok())
+            .filter(worked);
         let own = Place::new(plain_verbatim(self.scratch.clone())).ok();
         let copies = self.copies.root().and_then(|r| real(&r).ok());
         Ok(Reach::of(folders.chain(own).chain(copies)))
@@ -625,6 +633,13 @@ impl Agents {
         self.programs.how(&s.execution.harness, s.execution.connection.as_deref())
     }
 
+    /// What is kept from every agent (SI-12).
+    fn keep(&self) -> Result<Keep, WireError> {
+        let home = self.home.as_deref().ok_or_else(|| bad("there is no home folder"))?;
+        let own = self.own.iter().filter_map(|o| real(o).ok()).collect();
+        Ok(Keep::new(real(home)?, own))
+    }
+
     /// Where an agent works and what it may. `make`: with its scratch folder.
     fn site(&self, s: &Setup, agent: &AgentId, make: bool) -> Result<Site, WireError> {
         let access = match s.access {
@@ -633,19 +648,12 @@ impl Agents {
             axiom_proto::Access::Work => Access::Work,
             axiom_proto::Access::Unknown => return Err(bad("the access is not known")),
         };
-        let home = self.home.as_deref().ok_or_else(|| bad("there is no home folder"))?;
-        let home = real(home)?;
+        let keep = self.keep()?;
+        let home = keep.home().clone();
         let workspace = real(Path::new(&s.workspace))?;
         if workspace.as_str() != s.workspace {
             return Err(bad("the workspace leads elsewhere now"));
         }
-        let mut own = Vec::new();
-        for o in &self.own {
-            if let Ok(p) = real(o) {
-                own.push(p);
-            }
-        }
-        let keep = Keep::new(home.clone(), own);
         // By its long name, on a system where folders have two.
         private_dir(&self.scratch).map_err(internal)?;
         let scratch =
@@ -978,6 +986,7 @@ impl Worker {
                 return Err(bad("a program works with its own tools only; add another agent"));
             }
             let site = a.site(&s, &ag, true)?;
+            works_in(&site)?;
             let mut path = a.looked_in(&site.path)?;
             let how = a.how(&s)?;
             let access = site.access;
@@ -1055,6 +1064,15 @@ impl Worker {
         let e = w.run(run, cancel).await;
         let last = std::mem::take(&mut *w.slot.said.lock().unwrap_or_else(PoisonError::into_inner));
         (w.inbox, e, last)
+    }
+}
+
+/// Whether an agent may work where it is set up to: never in what is too wide, Axiom's own, or what
+/// signs a person in, also if it only reads, or is held back by nothing of Axiom's.
+fn works_in(site: &Site) -> Result<(), WireError> {
+    match site.keep.refuses(&site.workspace) {
+        Some(e) => Err(bad(format!("an agent cannot work there: {e}"))),
+        None => Ok(()),
     }
 }
 

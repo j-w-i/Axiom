@@ -105,6 +105,14 @@ impl T {
     }
     /// An agent whose program, one of the person's own (0016), plays `script` each time it is started.
     async fn playing(&mut self, name: &str, apart: bool, script: &[Value]) -> AgentId {
+        self.adding(name, apart, script).await.unwrap()
+    }
+    async fn adding(
+        &mut self,
+        name: &str,
+        apart: bool,
+        script: &[Value],
+    ) -> Result<AgentId, axiom_host::client::ClientError> {
         let dir = self.f.dir.path().join(format!("program{}", self.programs.len() + 1));
         std::fs::create_dir(&dir).unwrap();
         let dir = std::fs::canonicalize(dir).unwrap();
@@ -128,9 +136,10 @@ impl T {
             trust: true,
             apart,
         };
-        let a = AgentId(self.c.call(call).await.unwrap()["agent"].as_str().unwrap().into());
+        let v = self.c.call(call).await.inspect_err(|_| std::fs::remove_dir_all(&dir).unwrap())?;
+        let a = AgentId(v["agent"].as_str().unwrap().into());
         self.programs.insert(a.clone(), dir);
-        a
+        Ok(a)
     }
     /// Where its program was started last.
     fn started_in(&self, a: &AgentId) -> String {
@@ -730,12 +739,17 @@ async fn nothing_is_thrown_away_unsaid() {
     assert!(e.message.contains("are in it only"), "{}", e.message);
     assert!(t.copied(&a, "out/notes").is_some());
     t.remove(&a, true).await.unwrap();
-    // Nor is the home folder copied into itself.
+    // Nor is the home folder worked in, nor what holds the copies copied into itself.
     let home = t.f.dir.path().join("home").to_str().unwrap().to_owned();
-    let call = Call::SessionCreate { title: "H".into(), workspace: Some(home) };
-    let h = SessionId(t.c.call(call).await.unwrap()["session"].as_str().unwrap().into());
-    t.s = h;
-    let b = t.agent("Home", true).await;
+    let call = Call::SessionCreate { title: "H".into(), workspace: Some(home.clone()) };
+    t.s = SessionId(t.c.call(call).await.unwrap()["session"].as_str().unwrap().into());
+    let e = refused(t.adding("Home", true, &runs()).await.map(|_| Value::Null));
+    assert!(e.message.contains("too much to write to"), "{}", e.message);
+    assert!(!t.copy_of(&AgentId("a".into())).parent().unwrap().exists());
+    let root = format!("{home}/.axiom-work");
+    let call = Call::SessionCreate { title: "R".into(), workspace: Some(root) };
+    t.s = SessionId(t.c.call(call).await.unwrap()["session"].as_str().unwrap().into());
+    let b = t.agent("Copies", true).await;
     let e = refused(t.tell(&b).await);
     assert!(e.message.contains("holds the copies themselves"), "{}", e.message);
     assert!(t.heard(&b).is_empty(), "its program is not started");

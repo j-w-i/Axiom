@@ -1875,6 +1875,30 @@ async fn what_and_where_a_harness_agent_may_not_be() {
     assert_eq!(t.ended().await.0, Outcome::Completed);
 }
 
+/// SI-12: what no sandbox would let an agent work in, no program does either, also one that only
+/// reads; and a session there keeps no other agent's program from starting.
+#[tokio::test]
+async fn where_no_agent_works_no_harness_does() {
+    let mut t = T::new(&acp(&[hear("go"), end(2, "end_turn")])).await;
+    let data = std::fs::canonicalize(&t.f.paths.data).unwrap().to_str().unwrap().to_owned();
+    for (w, why) in [(data, "Axiom's own"), (t.at("home"), "too much"), ("/".into(), "too much")] {
+        let call = Call::SessionCreate { title: "S".into(), workspace: Some(w.clone()) };
+        let s = SessionId(t.c.call(call).await.unwrap()["session"].as_str().unwrap().into());
+        for access in [Access::Read, Access::Work] {
+            let mut call = t.add("goose", access, true);
+            let Call::AgentAdd { session, .. } = &mut call else { unreachable!() };
+            *session = s.clone();
+            let e = t.c.call(call).await.unwrap_err().to_string();
+            assert!(e.contains("cannot work there") && e.contains(why), "{w}: {e}");
+        }
+    }
+    assert!(!t.f.dir.path().join("bin/seen.json").exists(), "nothing was started");
+    let a = t.agent("goose", Access::Ask).await;
+    t.prompt(&a, "go").await;
+    t.allow_start().await;
+    assert_eq!(t.ended().await.0, Outcome::Completed);
+}
+
 /// SI-3, T44: an account's key is in no file, no event, no answer and no error; only in the
 /// environment of what runs its model.
 #[tokio::test]
