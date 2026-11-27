@@ -168,13 +168,13 @@ class _TalkState extends State<Talk> {
   void _look() {
     final c = widget.agent.execution.connection;
     // A program's account lists nothing.
-    if (c == null || widget.agent.execution.harness != 'axiom') return;
+    if (c == null || !runsAccounts(widget.store, widget.agent.execution.harness)) return;
     final s = widget.store, m = widget.agent.execution.model ?? '';
     unawaited(
       _do(() async {
         if (s.modelsOf(c) == null) await s.models(c);
         // One that is in no list: what can be said to it.
-        if (infoOf(s, 'axiom', c, m) == null) await s.about(c, m);
+        if (infoOf(s, widget.agent.execution.harness, c, m) == null) await s.about(c, m);
       }),
     );
   }
@@ -190,7 +190,7 @@ class _TalkState extends State<Talk> {
   }
 
   Widget _model(BuildContext context, HostStore s, AgentModel a) {
-    final x = a.execution, other = x.harness != 'axiom';
+    final x = a.execution, other = !runsAccounts(s, x.harness);
     Execution with_({Offer? to, String? effort, String? speed}) => Execution(
       harness: x.harness,
       provider: to == null ? x.provider : to.provider,
@@ -209,6 +209,7 @@ class _TalkState extends State<Talk> {
         model: x.model ?? '',
         effort: x.effort ?? '',
         speed: x.speed ?? '',
+        account: !other,
       ),
       of: a.id,
       keeps: true,

@@ -32,10 +32,14 @@ class Running {
     required this.model,
     this.effort = '',
     this.speed = '',
+    this.account = false,
   });
   final String harness, model, effort, speed;
   final String? connection;
-  String get key => offerKey(harness, connection, model);
+
+  /// A model of an account, whoever runs it.
+  final bool account;
+  String get key => offerKey(account ? listedAs : harness, connection, model);
 }
 
 /// The key that names a model and opens what can be chosen in its place.
@@ -77,12 +81,16 @@ class ModelKey extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final sources = sourcesOf(store, harness: keeps ? now.harness : null);
+    final sources = sourcesOf(
+      store,
+      harness: keeps ? now.harness : null,
+      runner: now.account ? now.harness : chosenRunner,
+    );
     final source = sources
         .where((s) => s.harness == now.harness && s.connection == now.connection)
         .firstOrNull;
     final known = source?.models.where((o) => o.key == now.key).firstOrNull;
-    final program = now.harness != 'axiom';
+    final program = !runsAccounts(store, now.harness);
     // What it tries at: as it was told, else as it does when told none, where that is known.
     final effort = now.effort.isNotEmpty
         ? now.effort
@@ -197,7 +205,11 @@ class _ModelPickerState extends State<ModelPicker> {
 
   Widget _build(BuildContext context, Prefs p) {
     final t = Ax.of(context), c = t.colors, s = of.store, now = of.now;
-    final sources = sourcesOf(s, harness: of.keeps ? now.harness : null);
+    final sources = sourcesOf(
+      s,
+      harness: of.keeps ? now.harness : null,
+      runner: now.account ? now.harness : chosenRunner,
+    );
     final words = _looked;
     bool fits(Source x, Offer o) =>
         words.every('${o.name} ${o.model.id} ${x.name} ${x.note}'.toLowerCase().contains);
@@ -230,7 +242,7 @@ class _ModelPickerState extends State<ModelPicker> {
     if (chosen != null && !shown.contains(chosen)) shown.add(chosen);
     // What is in no list can still be there.
     final written = _words.text.trim(), account = mine ?? sources.firstOrNull;
-    final typed = all.isEmpty && written.isNotEmpty && account != null
+    final typed = all.isEmpty && written.isNotEmpty && account != null && account.why == null
         ? Offer(account.harness, account.connection, account.provider, ModelInfo(written))
         : null;
     final first = words.isEmpty ? null : shown.firstOrNull?.$2 ?? typed;
@@ -282,7 +294,25 @@ class _ModelPickerState extends State<ModelPicker> {
         ? _Heading(source.name, source.note, height: headH)
         : _Heading('Favourites', '', height: headH);
     final rows = <Widget>[
-      if (words.isEmpty && source != null && source.models.isEmpty)
+      if ((words.isEmpty ? source?.why : null) case final why?)
+        // Words, not a choice: nothing here can be done about it.
+        ConstrainedBox(
+          constraints: BoxConstraints(minHeight: t.density.row + 2),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(AxSpace.row + 26, 6, AxSpace.row, 6),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              heightFactor: 1,
+              child: Text(
+                visible(why),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: t.type.ui.ink(c.ink3),
+              ),
+            ),
+          ),
+        )
+      else if (words.isEmpty && source != null && source.models.isEmpty)
         _None(s, source.connection!, key: ValueKey('none ${source.connection}')),
       for (final (i, (x, o)) in shown.indexed)
         _row(
@@ -341,7 +371,7 @@ class _ModelPickerState extends State<ModelPicker> {
             mark: markOf(x.provider, null, x.harness),
             letters: _letters(x, sources),
             // Apart from each other by room.
-            apart: i > 0 && x.harness != 'axiom' && sources[i - 1].harness == 'axiom',
+            apart: i > 0 && x.provider == null && sources[i - 1].provider != null,
           ),
         if (stars) _Stop(_favourites, 'Favourites', icon: AxIcon.star, apart: sources.isNotEmpty),
       ],
@@ -373,7 +403,7 @@ class _ModelPickerState extends State<ModelPicker> {
           final stops = sources.length + (stars ? 1 : 0);
           final aparts =
               (stars && sources.isNotEmpty ? 1 : 0) +
-              (sources.any((x) => x.harness == 'axiom') && sources.any((x) => x.harness != 'axiom')
+              (sources.any((x) => x.provider != null) && sources.any((x) => x.provider == null)
                   ? 1
                   : 0);
           final listNeed = top + _gap + 2 * _pad + headH + rows.length * rowH + _pad;
@@ -514,7 +544,7 @@ class _ModelPickerState extends State<ModelPicker> {
     Object? mark(Source s) => markOf(s.provider, null, s.harness);
     final alone = all.where((s) => mark(s) == mark(x)).length == 1;
     if (mark(x) != null && alone) return null;
-    final name = x.harness != 'axiom' && x.connection != null ? x.note : x.name;
+    final name = x.provider == null && x.connection != null ? x.note : x.name;
     final words = name.split(RegExp(r'[^\p{L}\p{N}]+', unicode: true)).where((w) => w.isNotEmpty);
     final letters = words.length > 1
         ? words.take(2).map((w) => w.characters.first).join()
@@ -522,11 +552,10 @@ class _ModelPickerState extends State<ModelPicker> {
     return letters.toUpperCase();
   }
 
-  String? _providerOf(Running r) =>
-      sourcesOf(of.store)
-          .where((x) => x.harness == r.harness && x.connection == r.connection)
-          .firstOrNull
-          ?.provider;
+  String? _providerOf(Running r) => sourcesOf(
+    of.store,
+    runner: r.account ? r.harness : chosenRunner,
+  ).where((x) => x.harness == r.harness && x.connection == r.connection).firstOrNull?.provider;
 
   ModelInfo? get _info => infoOf(of.store, of.now.harness, of.now.connection, of.now.model);
 
@@ -568,7 +597,7 @@ class _ModelPickerState extends State<ModelPicker> {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: AxSpace.row, vertical: 6),
                   child: Text(
-                    now.model.isEmpty && now.harness == 'axiom'
+                    now.model.isEmpty && runsAccounts(of.store, now.harness)
                         ? 'Choose a model first.'
                         : 'This model takes none.',
                     maxLines: 3,
@@ -695,7 +724,7 @@ class _ModelPickerState extends State<ModelPicker> {
               if (v.isEmpty || v == now.speed) return of.onSpeed(v);
               setState(
                 () => _asked = _Asked(
-                  now.harness == 'axiom'
+                  runsAccounts(of.store, now.harness)
                       ? 'Fast costs more for each token, and what was cached is not read at the other '
                             'speed.'
                       : 'Fast costs more for each token, and on a plan it is paid from usage credits.',

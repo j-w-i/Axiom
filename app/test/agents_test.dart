@@ -77,10 +77,11 @@ class Asked extends HostStore {
     'add',
     session,
     name,
-    if (x.harness != 'axiom') (x.harness, trust) else x.connection,
+    // An account's model is sent with no harness: the host's choice (decision 0023).
+    if (x.harness.isNotEmpty) (x.harness, trust) else x.connection,
     ?x.environment,
     if (x.effort case final e?) 'effort $e',
-    if (x.harness != 'axiom' && x.connection != null) x.connection,
+    if (x.harness.isNotEmpty && x.connection != null) x.connection,
     x.model,
     access,
     for (final i in instructions) i.digest,
@@ -645,37 +646,31 @@ void main() {
     expect(find.byType(StartPage), findsNothing);
   });
 
-  testWidgets('a project\'s words for agents are followed only if a person says so', (t) async {
+  testWidgets('a project\'s words for agents are left to the harness, which reads them', (t) async {
     final s = await shell(t);
-    s.words = const {
-      '/p': [Instructions('AGENTS.md', 'd1', 'Use tabs.\nAlways.')],
-      '/q': [Instructions('AGENTS.md', 'd2', 'Other.')],
-    };
+    s
+      ..harnesses = const [
+        HarnessInfo(
+          'dsh',
+          'DeepSeek Harness',
+          program: '/usr/local/bin/dsh',
+          access: [Access.read, Access.ask, Access.work],
+          runs: ['anthropic', 'lm-studio'],
+          chosen: true,
+        ),
+      ]
+      ..words = const {
+        '/p': [Instructions('AGENTS.md', 'd1', 'Use tabs.\nAlways.')],
+      };
     await t.tap(find.bySemanticsLabel('New session').first);
     await settled(t);
-    await folder(t, '/none');
+    await folder(t, '/p');
+    // Only Axiom's own loop was given them (decision 0023).
     expect(find.bySemanticsLabel(RegExp('^Instructions')), findsNothing);
-    await folder(t, '/p');
-    await press(t, find.bySemanticsLabel('Instructions: No instructions'));
-    expect(find.textContaining('Use tabs'), findsNothing);
-    await t.tap(find.text('Follow AGENTS.md'));
-    await settled(t);
-    expect(find.textContaining('Use tabs'), findsOneWidget, reason: 'what is followed is shown');
-    await snap(t, 'instructions');
-    await leave(t);
-    expect(find.bySemanticsLabel('Instructions: AGENTS.md'), findsOneWidget);
-    // Another folder's are other words.
-    await folder(t, '/q');
-    await press(t, find.bySemanticsLabel('Instructions: No instructions'));
-    expect(t.widget<AxCheck>(check('Follow')).value, isFalse);
-    await leave(t);
-    await folder(t, '/p');
-    await press(t, find.bySemanticsLabel('Instructions: No instructions'));
-    await t.tap(find.text('Follow AGENTS.md'));
-    await settled(t);
-    await leave(t);
     await t.enterText(field('Task'), 'x');
     await runs(t, 'Model', 'GPT-5.6');
+    // Who runs it is said, and that its person is asked.
+    expect(find.text('Runs in DeepSeek Harness. You approve each start.'), findsOneWidget);
     await t.ensureVisible(find.bySemanticsLabel('Start session'));
     await t.tap(find.bySemanticsLabel('Start session'));
     await settled(t);
@@ -686,7 +681,6 @@ void main() {
       'c1',
       'gpt-5.6',
       Access.ask,
-      'd1',
     ]);
   });
 
@@ -1165,6 +1159,22 @@ void main() {
     ),
     HarnessInfo('codex', 'Codex', problem: 'codex is not in any of the folders'),
     HarnessInfo('qwen', 'Qwen Code', problem: 'qwen is not in any of the folders'),
+    // Those that run the models of accounts (decision 0023).
+    HarnessInfo(
+      'dsh',
+      'DeepSeek Harness',
+      program: '/usr/local/bin/dsh',
+      access: [Access.read, Access.ask, Access.work],
+      runs: ['anthropic', 'openai', 'openrouter', 'gemini', 'deepseek', 'lm-studio'],
+      chosen: true,
+    ),
+    HarnessInfo(
+      'pi',
+      'Pi',
+      program: '/usr/local/bin/pi',
+      access: [Access.work],
+      runs: ['anthropic', 'openai'],
+    ),
   ];
 
   group('a ChatGPT plan', () {
@@ -1376,7 +1386,11 @@ void main() {
     expect(find.bySemanticsLabel('Qwen Code'), findsNothing);
     await t.tap(find.text('Codex'), warnIfMissed: false);
     await settled(t);
-    expect(find.bySemanticsLabel('Harness: Axiom'), findsOneWidget, reason: 'nothing happens');
+    expect(
+      find.bySemanticsLabel('Harness: DeepSeek Harness'),
+      findsOneWidget,
+      reason: 'nothing happens',
+    );
     await runs(t, 'Harness', 'Claude Code');
     // No account is needed, and what it has no mode for is not offered.
     expect(find.text('Add an account or server'), findsNothing);
@@ -1396,6 +1410,42 @@ void main() {
       ['prompt', 's_new', 'a_new', 'Do it.'],
     ]);
   });
+
+  testWidgets(
+    'a model of an account runs in the harness its person chooses, or the one chosen for it',
+    (t) async {
+      final s = await shell(t, harnesses: true);
+      s.harnesses = harnesses;
+      await press(t, find.bySemanticsLabel('New session').first);
+      // Who runs it is as in Settings until its person says otherwise.
+      await part(t, 'Harness');
+      expect(find.bySemanticsLabel('Harness: DeepSeek Harness'), findsOneWidget);
+      expect(find.text('your accounts, as in Settings'), findsOneWidget);
+      await press(t, find.bySemanticsLabel('Pi').last);
+      await leave(t);
+      await part(t, 'Model');
+      // What Pi cannot run is said, and has nothing to choose.
+      await press(t, find.bySemanticsLabel(RegExp('^Here, ')));
+      expect(find.text('Pi cannot run its models.'), findsOneWidget);
+      expect(find.bySemanticsLabel('List its models'), findsNothing);
+      await press(t, find.bySemanticsLabel(RegExp('^Mine, ')));
+      await press(t, find.bySemanticsLabel('GPT-5.6').last);
+      await leave(t);
+      await t.enterText(field('Task'), 'Do it.');
+      await folder(t, '/w');
+      expect(find.text('Runs in Pi. You approve each start.'), findsOneWidget);
+      await press(t, find.bySemanticsLabel('Start session'));
+      expect(s.calls.where((c) => c.first == 'add').single, [
+        'add',
+        's_new',
+        'Lead',
+        ('pi', false),
+        'c1',
+        'gpt-5.6',
+        Access.work,
+      ]);
+    },
+  );
 
   const work = Connection(
     'c9',
@@ -1673,7 +1723,8 @@ void main() {
       findsNothing,
       reason: 'it is the session\'s',
     );
-    expect(find.bySemanticsLabel('Instructions: No instructions'), findsOneWidget);
+    // A harness reads the folder's words itself; only Axiom's own loop was given them.
+    expect(find.bySemanticsLabel(RegExp('^Instructions: ')), findsNothing);
     await t.enterText(field('Name'), 'Reviewer');
     await runs(t, 'Harness', 'Claude Code');
     await snap(t, 'add-agent');
@@ -2837,43 +2888,19 @@ void main() {
   });
 
   group('a plan first', () {
-    testWidgets('is asked for when it is begun', (t) async {
+    testWidgets('is not offered where a harness runs it', (t) async {
       final s = await shell(t);
       s.harnesses = harnesses;
       await press(t, find.bySemanticsLabel('New session').first);
-      await t.enterText(field('Task'), 'Think it over.');
-      await folder(t, '/home/me/project');
       await runs(t, 'Model', 'GPT-5.6');
+      // It was a tool of Axiom's own loop (decision 0023); a harness plans in its own way.
       await press(t, find.bySemanticsLabel('Access: Ask first'));
-      await snap(t, 'plan-access');
-      await press(t, find.bySemanticsLabel('Plan first').last);
-      expect(find.bySemanticsLabel('Access: Plan first'), findsOneWidget);
-      await press(t, find.bySemanticsLabel(RegExp('^Works in')));
-      await press(t, find.bySemanticsLabel('In a separate copy').last);
-      await press(t, find.bySemanticsLabel('Start session'));
-      expect(s.calls.where((c) => c.first == 'add').single, [
-        'add',
-        's_new',
-        'Lead',
-        'c1',
-        'gpt-5.6',
-        Access.read,
-        'apart',
-        'plan',
-      ]);
-    });
-
-    testWidgets('and not of a program with its own tools', (t) async {
-      final s = await shell(t);
-      s.harnesses = harnesses;
-      await press(t, find.bySemanticsLabel('New session').first);
-      await press(t, find.bySemanticsLabel('Access: Ask first'));
-      await press(t, find.bySemanticsLabel('Plan first').last);
+      expect(find.bySemanticsLabel('Plan first'), findsNothing);
+      await leave(t);
       await part(t, 'Model');
       await press(t, find.bySemanticsLabel('Goose'));
       await press(t, find.bySemanticsLabel('Default model').last);
       await leave(t);
-      expect(find.bySemanticsLabel('Access: Plan first'), findsNothing);
       await press(t, find.bySemanticsLabel(RegExp('^Access: ')));
       expect(find.bySemanticsLabel('Plan first'), findsNothing);
     });

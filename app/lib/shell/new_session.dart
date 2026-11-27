@@ -11,7 +11,6 @@ import '../transcript/safe_text.dart';
 import '../ui/controls.dart';
 import '../ui/editable.dart';
 import '../ui/icons.dart';
-import '../ui/marks.dart';
 import '../ui/overlay.dart';
 import '../ui/prefs.dart';
 import '../ui/press.dart';
@@ -62,7 +61,7 @@ class _StartPageState extends State<StartPage> {
   }
 
   Future<bool> _start(Connection? c) async {
-    final key = offerKey(d.harness, d.on, d.model.text.trim());
+    final key = offerKey(d.ofAccounts ? listedAs : d.harness, d.on, d.model.text.trim());
     final id = await d.start(c, () => mounted);
     if (id != null && mounted) {
       final all = PrefsScope.maybeOf(context);
@@ -84,7 +83,7 @@ class _StartPageState extends State<StartPage> {
   Widget _page(BuildContext context) {
     final s = d.store;
     final t = Ax.of(context), c = t.colors;
-    final own = d.harness == 'axiom', adds = d.into != null;
+    final own = d.ofAccounts, adds = d.into != null;
     final all = s.own;
     final chosen = all.where((x) => x.id == d.connection).firstOrNull ?? all.firstOrNull;
     if (chosen != null) {
@@ -101,6 +100,8 @@ class _StartPageState extends State<StartPage> {
         ? 'Choose a model to begin.'
         : !own && other == null
         ? 'That harness is not on this computer any more.'
+        : own && other != null && other.program == null
+        ? '${other.name} is not on this computer: Settings says how to install it.'
         : !adds && !filled(d.folder)
         ? 'Choose a folder to begin.'
         : !own && other!.needsTrust && !d.trust
@@ -111,9 +112,11 @@ class _StartPageState extends State<StartPage> {
     final said = d.busy
         ? 'Starting'
         : missing ??
-              (own
-                  ? 'Sandboxed: no network, writes only in the folder.'
-                  : 'Runs outside Axiom\'s sandbox. You approve each start.');
+              (!own
+                  ? 'Runs outside Axiom\'s sandbox. You approve each start.'
+                  : other != null
+                  ? 'Runs in ${other.name}. You approve each start.'
+                  : 'Runs in the harness chosen in Settings. You approve each start.');
     final ready = missing == null && !d.busy && (adds || filled(d.say));
     final page = Column(
       mainAxisSize: MainAxisSize.min,
@@ -175,6 +178,7 @@ class _StartPageState extends State<StartPage> {
                 Running(
                   harness: d.harness,
                   connection: d.on,
+                  account: own,
                   model: d.model.text.trim(),
                   effort: d.effort,
                   speed: d.speed,
@@ -219,15 +223,13 @@ class _StartPageState extends State<StartPage> {
                     AxMenuItem(
                       true,
                       'In a separate copy',
-                      detail: own
-                          ? 'changes wait until you apply them'
-                          : 'it starts there, but is not held to it',
+                      detail: 'it starts there, but is not held to it',
                     ),
                   ],
                   value: d.apart,
                   onChanged: (v) => d.change(() => d.apart = v),
                 ),
-              if (!own || d.words.isNotEmpty) _WordsKey(d),
+              if (!own) _WordsKey(d),
             ],
           ),
         ),
@@ -282,17 +284,29 @@ class _StartPageState extends State<StartPage> {
     final s = d.store;
     final here = [
       for (final h in s.harnesses)
-        if (h.program != null) h,
+        if (h.program != null && !h.runsAccounts) h,
     ];
     // Those that most people would look for: that they are not there is said.
     final missing = [
       for (final h in s.harnesses)
-        if (h.program == null && const {'claude', 'codex'}.contains(h.id)) h,
+        if (h.program == null && !h.runsAccounts && const {'claude', 'codex'}.contains(h.id)) h,
     ];
+    final chosen = runnerOf(s, chosenRunner);
     return ExecutionChoice(
       'Harness',
       [
-        const AxMenuItem('axiom', 'Axiom', detail: 'your accounts', mark: ServiceMark.axiom),
+        // Those that run the models of accounts, the one chosen in Settings first.
+        if (chosen == null)
+          const AxMenuItem(chosenRunner, 'As in Settings', detail: 'your accounts'),
+        for (final h in [?chosen, ...s.harnesses.where((h) => h.runsAccounts && !h.chosen)])
+          AxMenuItem(
+            h.id,
+            oneLine(h.name, 40),
+            detail: h.chosen ? 'your accounts, as in Settings' : 'your accounts',
+            mark: markOf(null, null, h.id),
+            enabled: h.program != null || h.chosen,
+            why: h.program == null && !h.chosen ? 'not on this computer' : null,
+          ),
         for (final h in here)
           AxMenuItem(
             h.id,
@@ -311,7 +325,7 @@ class _StartPageState extends State<StartPage> {
                 : 'not on this computer',
           ),
       ],
-      d.harness,
+      d.harness == chosenRunner ? chosen?.id ?? chosenRunner : d.harness,
       d.runWith,
     );
   }

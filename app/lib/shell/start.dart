@@ -279,8 +279,11 @@ class StartDraft extends ChangeNotifier {
   final say = TextEditingController(), folder = TextEditingController();
   final model = TextEditingController(), name = TextEditingController();
 
-  /// What it runs with.
-  String harness = 'axiom';
+  /// What it runs with: unless its person chooses, an account's model in whichever runs them.
+  String harness = chosenRunner;
+
+  /// A model of an account, not a program's own.
+  bool get ofAccounts => runsAccounts(store, harness);
 
   /// The folder's own settings for that may take effect.
   bool trust = false;
@@ -304,7 +307,7 @@ class StartDraft extends ChangeNotifier {
   String effort = '', speed = '';
 
   /// The account that is used now.
-  String? get on => harness == 'axiom' ? connection ?? store.own.firstOrNull?.id : account;
+  String? get on => ofAccounts ? connection ?? store.own.firstOrNull?.id : account;
 
   /// What is known of the model that is chosen.
   ModelInfo? get info => infoOf(store, harness, on, model.text.trim());
@@ -330,7 +333,7 @@ class StartDraft extends ChangeNotifier {
       trust = false;
       problem = null;
     }
-    if (o.harness == 'axiom') {
+    if (o.provider != null) {
       connection = o.connection;
     } else {
       account = o.connection;
@@ -347,8 +350,10 @@ class StartDraft extends ChangeNotifier {
   /// Of a program: another account than its first.
   String? account;
 
-  HarnessInfo? get delegated =>
-      harness == 'axiom' ? null : store.harnesses.where((h) => h.id == harness).firstOrNull;
+  /// Who runs it: of an account's model nobody chose a harness for, the one chosen in Settings.
+  HarnessInfo? get delegated => harness == chosenRunner
+      ? runnerOf(store, harness)
+      : store.harnesses.where((h) => h.id == harness).firstOrNull;
 
   void runWith(String id) => change(() {
     _picked = true;
@@ -396,8 +401,11 @@ class StartDraft extends ChangeNotifier {
       folder.text = m?.workspace ?? recentFolders(store.sessions, most: 1).firstOrNull ?? '';
     }
     final x = m?.agents.values.where((a) => a.access != null).firstOrNull?.execution;
-    if (x == null || harness != 'axiom' || connection != null || model.text.isNotEmpty) return;
-    if (x.harness == 'axiom') {
+    if (x == null || harness != chosenRunner || connection != null || model.text.isNotEmpty) {
+      return;
+    }
+    // An account's model in whichever runs them now.
+    if (runsAccounts(store, x.harness)) {
       if (!store.own.any((c) => c.id == x.connection)) return;
       connection = x.connection;
     } else {
@@ -420,7 +428,7 @@ class StartDraft extends ChangeNotifier {
   void _modelNamed() {
     _named?.cancel();
     final c = on, m = model.text.trim();
-    if (harness != 'axiom' || c == null || m.isEmpty || info != null) return;
+    if (!ofAccounts || c == null || m.isEmpty || info != null) return;
     _named = Timer(const Duration(milliseconds: 400), () {
       unawaited(store.about(c, m).catchError((Object _) {}));
     });
@@ -458,9 +466,9 @@ class StartDraft extends ChangeNotifier {
       fit();
       return;
     }
-    if (x.harness == 'axiom') {
+    if (runsAccounts(store, x.harness)) {
       if (!store.own.any((c) => c.id == x.connection)) return fit();
-      harness = 'axiom';
+      harness = chosenRunner;
       connection = x.connection;
     } else {
       if (!store.harnesses.any((h) => h.id == x.harness && h.program != null)) return fit();
@@ -500,7 +508,7 @@ class StartDraft extends ChangeNotifier {
     });
     try {
       final text = say.text.trim(), where = wholePath(folder.text.trim());
-      final other = harness != 'axiom', written = model.text.trim();
+      final other = !ofAccounts, written = model.text.trim();
       final x = Execution(
         harness: harness,
         provider: other ? null : c!.provider,
@@ -509,9 +517,10 @@ class StartDraft extends ChangeNotifier {
         effort: efforts.contains(effort) ? effort : null,
         speed: (info?.speeds.contains(speed) ?? false) ? speed : null,
       );
+      // Axiom's own loop followed them; a harness reads them itself.
       final followed = [
         for (final w in words)
-          if (!other && follow.contains(w.path)) w,
+          if (harness == listedAs && follow.contains(w.path)) w,
       ];
       final as = [
         harness,
