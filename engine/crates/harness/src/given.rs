@@ -116,8 +116,22 @@ fn plain(model: &str) -> bool {
         && model.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\\' | '`' | '$'))
 }
 
+/// The providers of Axiom's accounts that [`Route::of`] knows; a plan and Bedrock are not among them.
+const PROVIDERS: &[&str] =
+    &["anthropic", "openai", "openrouter", "gemini", "deepseek", "lm-studio", "openai-compatible"];
+
 impl Runs {
-    /// The providers it can run, as Axiom calls them.
+    /// The providers whose accounts it can run, as Axiom calls them, so that what it cannot is
+    /// shown with why before anything is started (decision 0023).
+    pub fn providers(&self) -> Vec<String> {
+        PROVIDERS
+            .iter()
+            .filter(|p| Route::of(p, Some("http://127.0.0.1:1/v1")).is_some_and(|r| self.runs(&r)))
+            .map(|p| (*p).to_owned())
+            .collect()
+    }
+
+    /// Whether it can run what is reached so.
     pub fn runs(&self, r: &Route) -> bool {
         // pi-ai's catalogue (dsh, Pi) has each, and OpenCode's; a server here only by an address.
         match (self, r) {

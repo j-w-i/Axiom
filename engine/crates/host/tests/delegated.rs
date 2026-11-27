@@ -1169,10 +1169,16 @@ async fn who_runs_accounts_models_is_chosen_kept_and_said() {
     let all = list(t.c.call(Call::Harnesses {}).await.unwrap());
     let dsh = of(&all, "dsh");
     // Not there: how a person installs it, at the version that was read.
-    assert!(dsh.runs_accounts && dsh.chosen && dsh.program.is_none());
+    assert!(dsh.chosen && dsh.program.is_none());
+    assert!(
+        ["anthropic", "openai", "deepseek", "lm-studio"]
+            .iter()
+            .all(|p| dsh.runs.contains(&(*p).to_owned()))
+    );
+    assert!(!["bedrock", "chatgpt"].iter().any(|p| dsh.runs.contains(&(*p).to_owned())));
     assert_eq!(dsh.install.as_deref(), Some("npm install -g @deepseek-ai/dsh@0.2.2-rc.5"));
     let goose = of(&all, "goose");
-    assert!(!goose.runs_accounts && !goose.chosen && goose.install.is_none());
+    assert!(goose.runs.is_empty() && !goose.chosen && goose.install.is_none());
     assert_eq!(all.iter().filter(|h| h.chosen).count(), 1);
     std::fs::copy(FAKE, t.f.dir.path().join("bin/dsh")).unwrap();
     assert_eq!(of(&list(t.c.call(Call::Harnesses {}).await.unwrap()), "dsh").install, None);
@@ -1183,11 +1189,12 @@ async fn who_runs_accounts_models_is_chosen_kept_and_said() {
     t.c.call(call.clone()).await.unwrap();
     let (on, _) = t
         .until(|b| match b {
-            Body::AgentAdded { execution, .. } => Some(execution.harness.clone()),
+            Body::AgentAdded { execution, .. } => Some(execution.clone()),
             _ => None,
         })
         .await;
-    assert_eq!(on, "dsh");
+    // Whose model it is stays said beside who runs it: a program's own have no provider.
+    assert_eq!((on.harness.as_str(), on.provider.as_deref()), ("dsh", Some("lm-studio")));
     let e = t.c.call(Call::HarnessChoose { harness: "goose".into() }).await.unwrap_err();
     assert!(e.to_string().contains("cannot run the models of accounts"), "{e}");
     t.c.call(Call::HarnessChoose { harness: "opencode".into() }).await.unwrap();

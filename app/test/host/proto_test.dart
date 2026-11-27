@@ -211,11 +211,11 @@ void main() {
     );
     final runs = HarnessInfo.decode((result(23)! as List<Object?>).single! as Json);
     expect(
-      [runs.id, runs.program, runs.runsAccounts, runs.chosen, runs.install, runs.access],
+      [runs.id, runs.program, runs.runs, runs.chosen, runs.install, runs.access],
       [
         'dsh',
         null,
-        true,
+        ['anthropic', 'lm-studio'],
         true,
         'npm install -g @deepseek-ai/dsh@0.2.2-rc.5',
         [Access.read, Access.ask, Access.work],

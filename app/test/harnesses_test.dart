@@ -14,7 +14,7 @@ void main() {
     'dsh',
     'DeepSeek Harness',
     problem: 'dsh is not in any of the folders that are looked in',
-    runsAccounts: true,
+    runs: ['anthropic', 'openai', 'lm-studio'],
     chosen: true,
     install: 'npm install -g @deepseek-ai/dsh@0.2.2-rc.5',
   );
@@ -22,7 +22,7 @@ void main() {
     'opencode',
     'OpenCode',
     program: '/opt/homebrew/bin/opencode',
-    runsAccounts: true,
+    runs: ['anthropic', 'openai', 'lm-studio'],
   );
   const goose = HarnessInfo('goose', 'Goose', program: '/usr/local/bin/goose');
 
@@ -74,7 +74,7 @@ void main() {
         'dsh',
         'DeepSeek Harness',
         program: '/opt/homebrew/bin/dsh',
-        runsAccounts: true,
+        runs: ['anthropic', 'openai', 'lm-studio'],
         chosen: true,
       ),
       opencode,

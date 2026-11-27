@@ -796,7 +796,7 @@ class HarnessInfo {
     this.accounts,
     this.effort = false,
     this.own = false,
-    this.runsAccounts = false,
+    this.runs = const [],
     this.chosen = false,
     this.install,
   });
@@ -809,7 +809,7 @@ class HarnessInfo {
       accounts = j['accounts'] as String?,
       effort = j['effort'] as bool? ?? false,
       own = j['own'] as bool? ?? false,
-      runsAccounts = j['runs_accounts'] as bool? ?? false,
+      runs = [for (final p in j['runs'] as List<Object?>? ?? const []) p! as String],
       chosen = j['chosen'] as bool? ?? false,
       install = j['install'] as String?,
       access = [
@@ -834,8 +834,12 @@ class HarnessInfo {
   final bool needsTrust;
   final List<Access> access;
 
-  /// It can run the models of accounts (decision 0023), and whether it is the one that does.
-  final bool runsAccounts, chosen;
+  /// The providers whose accounts it can run the models of (decision 0023); none: only its own.
+  final List<String> runs;
+  bool get runsAccounts => runs.isNotEmpty;
+
+  /// It is the one that runs them.
+  final bool chosen;
 
   /// Not there: what its own documentation has a person type to install it.
   final String? install;

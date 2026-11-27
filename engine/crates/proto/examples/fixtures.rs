@@ -474,7 +474,7 @@ fn main() -> Result<(), serde_json::Error> {
                 effort: false,
                 accounts: None,
                 own: false,
-                runs_accounts: true,
+                runs: vec!["anthropic".into(), "lm-studio".into()],
                 chosen: true,
                 install: Some("npm install -g @deepseek-ai/dsh@0.2.2-rc.5".into()),
             }])?,

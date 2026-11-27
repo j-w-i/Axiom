@@ -165,7 +165,7 @@ impl Known {
             effort: self.harness.takes_effort(),
             accounts: crate::connections::provider_of(&self.id).map(str::to_owned),
             access: trusted,
-            runs_accounts: self.runs.is_some(),
+            runs: self.runs.map(|r| r.providers()).unwrap_or_default(),
             chosen: false,
             install: self.install.filter(|_| missing).map(str::to_owned),
         }

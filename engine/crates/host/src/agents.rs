@@ -443,6 +443,8 @@ impl Agents {
                 .programs
                 .known_as(&execution.harness)
                 .ok_or_else(|| bad("this host does not know the harness"))?;
+            // A program's own models are of no provider of Axiom's; an account's are.
+            let mut provider = None;
             match (&execution.connection, known.runs) {
                 // A model of an account of Axiom's, which it runs (decision 0023).
                 (Some(c), Some(runs)) => {
@@ -454,6 +456,12 @@ impl Agents {
                             known.name
                         )));
                     }
+                    provider = self
+                        .connections
+                        .list()
+                        .into_iter()
+                        .find(|k| &k.id == c)
+                        .map(|k| k.provider);
                 }
                 (Some(c), None) => {
                     if connections::provider_of(&execution.harness).is_none() {
@@ -475,7 +483,7 @@ impl Agents {
                 return Err(bad("this harness cannot be asked for a plan first"));
             }
             let workspace = real(Path::new(workspace))?.to_string();
-            let execution = Execution { provider: None, ..execution };
+            let execution = Execution { provider, ..execution };
             let setup = Setup {
                 name,
                 execution,
@@ -640,7 +648,7 @@ impl Agents {
         let chosen = self.programs.chosen();
         let one = |k: delegated::Known| {
             let mut i = k.info(&self.programs.how(&k.id, None)?, &path, written);
-            i.chosen = i.runs_accounts && i.id == chosen;
+            i.chosen = !i.runs.is_empty() && i.id == chosen;
             Ok(i)
         };
         self.programs.known().into_iter().map(one).collect()
