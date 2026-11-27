@@ -5,6 +5,19 @@ cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 part="${1:-all}"
 
+# Builds left by older sources are not removed by Cargo, and engine/target grows without end. Past
+# AXIOM_TARGET_GB (8 unless set) it is cleaned before anything is built: a clean build of
+# everything takes under a minute here.
+sweep() {
+  [ -d engine/target ] || return 0
+  local most="${AXIOM_TARGET_GB:-8}" kb
+  kb="$(du -sk engine/target | cut -f1)"
+  if [ "$kb" -gt $((most * 1024 * 1024)) ]; then
+    echo "engine/target is $((kb / 1024 / 1024)) GB, more than $most: cleaning it"
+    (cd engine && cargo clean -q)
+  fi
+}
+
 rust() {
   (cd engine
    cargo fmt --all --check
@@ -29,6 +42,7 @@ app() {
   cd ..
 }
 
+sweep
 case "$part" in
   rust) rust ;;
   app) app ;;
