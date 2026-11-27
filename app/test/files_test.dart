@@ -344,44 +344,46 @@ void main() {
     });
   });
 
-  group('jobs agents left running', () {
-    testWidgets('are listed with what they said last, and stopped', (t) async {
+  group('what agents\' programs run', () {
+    testWidgets('is listed by program, with its processes, and nothing to stop', (t) async {
+      // As job.list gives it since decision 0023: one for each agent's program, job 0.
       final s = Asked()
         ..running = const [
           JobInfo(
             's',
             'a',
-            1,
-            'npm run dev',
+            0,
+            'Goose',
             age: 75,
-            last: 'ready on :5173\n',
             processes: [
-              ProcessInfo(70, 'npm', cpuMs: 100, memory: 40 << 20, ports: [5173]),
+              ProcessInfo(69, 'goose', cpuMs: 50, memory: 20 << 20),
+              ProcessInfo(70, 'npm', parent: 69, cpuMs: 100, memory: 40 << 20, ports: [5173]),
               ProcessInfo(71, 'node', parent: 1, cpuMs: 900, memory: 300 << 20, orphan: true),
             ],
           ),
-          JobInfo('s', 'a', 2, 'cargo build', age: 9, ended: 'ended: exit 0', last: 'done'),
-          JobInfo('other', 'b', 1, 'elsewhere', last: ''),
+          JobInfo('other', 'b', 0, 'Pi', last: ''),
         ];
       await shell(t, s);
       await t.tap(find.bySemanticsLabel(RegExp('^(Show|Hide) the panel')).first);
       await settled(t);
-      expect(find.text('1 running job'), findsOneWidget);
-      expect(find.text('npm run dev'), findsOneWidget);
+      expect(find.text('1 running program'), findsOneWidget);
+      expect(find.text('What Goose runs'), findsOneWidget);
       expect(find.text('Lead · running for 1 min'), findsOneWidget);
-      expect(find.text('elsewhere'), findsNothing, reason: 'another session');
-      await press(t, find.bySemanticsLabel(RegExp('^npm run dev')));
-      expect(find.text('ready on :5173'), findsOneWidget);
+      expect(find.text('What Pi runs'), findsNothing, reason: 'another session');
+      // It ends with its program, or when its run is stopped: job.stop stops nothing.
+      expect(find.text('Stop'), findsNothing);
+      expect(find.text('goose  69'), findsNothing);
+      await press(t, find.bySemanticsLabel(RegExp('^What Goose runs')));
       // What it serves is said, and opened in the agent's browser, never the person's own
       // (decision 0021).
       expect(find.text('Serves 127.0.0.1:5173'), findsOneWidget);
+      expect(find.text('goose  69'), findsOneWidget);
       expect(find.text('npm  70'), findsOneWidget);
       expect(find.text('node  71  left behind'), findsOneWidget);
       expect(find.textContaining(RegExp(r'(^| )300\.0 MiB$')), findsOneWidget);
+      expect(find.text('(nothing yet)'), findsNothing);
       await snap(t, 'jobs');
-      await press(t, find.text('Stop'));
-      expect(s.calls.last, ['stop', 'a', 1]);
-      expect(find.text('Stop'), findsNothing, reason: 'only one runs');
+      expect(s.calls.where((c) => c.first == 'stop'), isEmpty);
     });
   });
 
@@ -405,12 +407,13 @@ void main() {
           JobInfo(
             's',
             'a',
-            1,
-            'npm run dev',
+            0,
+            'Goose',
             age: 5,
             last: '',
             processes: [
-              ProcessInfo(70, 'npm', ports: [5173]),
+              ProcessInfo(69, 'goose'),
+              ProcessInfo(70, 'npm', parent: 69, ports: [5173]),
             ],
           ),
         ];

@@ -287,8 +287,6 @@ class Asked extends HostStore {
   // Asked again and again while shown: not among the calls.
   @override
   Future<List<JobInfo>> jobs() async => running;
-  @override
-  Future<void> stopJob(String session, String agent, int job) => _do(['stop', agent, job], null);
 
   CopyChanges copy = const CopyChanges();
   @override

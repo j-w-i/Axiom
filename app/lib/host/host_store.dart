@@ -628,9 +628,6 @@ class HostStore extends ChangeNotifier {
       JobInfo.decode(j! as Json),
   ];
 
-  Future<void> stopJob(String session, String agent, int job) =>
-      _live.call('job.stop', {'session': session, 'agent': agent, 'job': job});
-
   /// What an agent has changed in its own copy of the folder.
   Future<CopyChanges> copyChanges(String session, String agent) async => CopyChanges.decode(
     (await _live.call('copy.changes', {'session': session, 'agent': agent}, _long))! as Json,

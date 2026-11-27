@@ -303,7 +303,8 @@ class Hit {
   final int line;
 }
 
-/// A command an agent left running.
+/// What an agent's program runs now (W-38): one for each, with `job` 0 and the program's name as
+/// [command]. Until decision 0023, also the commands Axiom's own agents left running.
 class JobInfo {
   const JobInfo(
     this.session,
