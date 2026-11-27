@@ -50,10 +50,8 @@ class Asked extends HostStore {
     String name,
     Execution x,
     Access access, {
-    List<Instructions> instructions = const [],
     bool trust = false,
     bool apart = false,
-    bool plan = false,
   }) async {
     did.add('add');
     return 'a';

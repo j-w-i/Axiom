@@ -749,18 +749,11 @@ class HostStore extends ChangeNotifier {
     return [for (final j in r! as List<Object?>) HostLimit.decode(j! as Json)];
   }
 
-  /// What a folder would have agents told; for a person to read.
-  Future<List<Instructions>> look(String path) async {
-    final r = await _live.call('workspace.look', {'path': path});
-    return [for (final j in r! as List<Object?>) Instructions.decode(j! as Json)];
-  }
-
   Future<String> addAgent(
     String session,
     String name,
     Execution x,
     Access access, {
-    List<Instructions> instructions = const [],
     bool trust = false,
     bool apart = false,
   }) async {
@@ -771,7 +764,6 @@ class HostStore extends ChangeNotifier {
       'execution': x.encode(),
       'access': access.name,
       'trust': trust,
-      'instructions': [for (final i in instructions) i.encode()],
     });
     return (r! as Json)['agent']! as String;
   }

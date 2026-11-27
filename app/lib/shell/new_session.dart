@@ -223,7 +223,7 @@ class _StartPageState extends State<StartPage> {
                   value: d.apart,
                   onChanged: (v) => d.change(() => d.apart = v),
                 ),
-              if (!own) _WordsKey(d),
+              if (!own) _SettingsKey(d),
             ],
           ),
         ),
@@ -532,33 +532,21 @@ class _Row extends StatelessWidget {
   }
 }
 
-/// What the folder itself says to agents, and whether that is followed. Nothing of it is, unless a
-/// person has said so, and what is followed has been shown.
-class _WordsKey extends StatelessWidget {
-  const _WordsKey(this.d);
+/// Whether the folder's own settings for a program may take effect (SI-5). Not, unless a person has
+/// said so.
+class _SettingsKey extends StatelessWidget {
+  const _SettingsKey(this.d);
   final StartDraft d;
 
   @override
   Widget build(BuildContext context) {
-    final own = d.harness == 'axiom', other = d.delegated;
-    final followed = [
-      for (final w in d.words)
-        if (d.follow.contains(w.path)) w.path,
-    ];
-    final must = !own && (other?.needsTrust ?? false) && !d.trust;
-    final words = own
-        ? switch (followed.length) {
-            0 => 'No instructions',
-            1 => oneLine(literal(followed.first), 40),
-            final n => '$n instructions',
-          }
-        : d.trust
-        ? 'Folder settings'
-        : 'No folder settings';
+    final other = d.delegated;
+    final must = (other?.needsTrust ?? false) && !d.trust;
+    final words = d.trust ? 'Folder settings' : 'No folder settings';
     return AxPopover(
       width: 440,
       anchor: (context, open, toggle) => AxChip(
-        label: '${own ? 'Instructions' : 'Folder settings'}: $words',
+        label: 'Folder settings: $words',
         words: words,
         icon: must ? AxIcon.warn : AxIcon.file,
         calls: must,
@@ -570,70 +558,19 @@ class _WordsKey extends StatelessWidget {
         listenable: d,
         builder: (context, _) => Padding(
           padding: const EdgeInsets.fromLTRB(AxSpace.row, 4, AxSpace.row, AxSpace.row),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: own
-                ? [
-                    for (final (i, w) in d.words.indexed) ...[
-                      if (i > 0) const SizedBox(height: 12),
-                      _file(context, w),
-                    ],
-                  ]
-                : [
-                    OptionLine(
-                      label: 'Use this folder\'s agent settings',
-                      note: other == null
-                          ? 'It is not on this computer any more.'
-                          : other.needsTrust
-                          ? '${other.name} cannot be told to ignore them. They can name programs that '
-                                'it starts.'
-                          : 'They can name programs that it starts.',
-                      value: d.trust,
-                      onChanged: (v) => d.change(() => d.trust = v),
-                    ),
-                  ],
+          child: OptionLine(
+            label: 'Use this folder\'s agent settings',
+            note: other == null
+                ? 'It is not on this computer any more.'
+                : other.needsTrust
+                ? '${other.name} cannot be told to ignore them. They can name programs that '
+                      'it starts.'
+                : 'They can name programs that it starts.',
+            value: d.trust,
+            onChanged: (v) => d.change(() => d.trust = v),
           ),
         ),
       ),
-    );
-  }
-
-  Widget _file(BuildContext context, Instructions w) {
-    final t = Ax.of(context), c = t.colors;
-    return OptionLine(
-      label: 'Follow ${w.path}',
-      note: d.open == w.path ? null : 'Instructions for agents, as they are now.',
-      value: d.follow.contains(w.path),
-      onChanged: (v) => d.change(() {
-        v ? d.follow.add(w.path) : d.follow.remove(w.path);
-        // Read first: what is followed has been shown.
-        if (v) d.open = w.path;
-      }),
-      trailing: AxButton(
-        label: d.open == w.path ? 'Hide' : 'View',
-        tone: AxTone.quiet,
-        onPressed: () => d.change(() => d.open = d.open == w.path ? null : w.path),
-      ),
-      below: d.open != w.path
-          ? null
-          : Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 220),
-                child: Surface(
-                  c.block,
-                  radius: AxRadius.key,
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(12),
-                    child: SizedBox(
-                      width: double.infinity,
-                      child: Text(literal(w.text), style: t.type.codeSmall.ink(c.ink2)),
-                    ),
-                  ),
-                ),
-              ),
-            ),
     );
   }
 }

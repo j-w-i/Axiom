@@ -353,12 +353,7 @@ class StartDraft extends ChangeNotifier {
   Access access = Access.ask;
   bool busy = false;
 
-  /// The folder's words for agents, and those of them that are to be followed.
-  List<Instructions> words = const [];
-  final follow = <String>{};
-  String? open;
   String? _looked, _asked;
-  Timer? _soon;
   bool _gone = false;
 
   /// Made already, if a later step failed: used, not made again.
@@ -418,28 +413,13 @@ class StartDraft extends ChangeNotifier {
     });
   }
 
-  /// Looks into the folder a moment after it has been named.
+  /// Begins as sessions in a folder begin once it has been named.
   void _folderNamed() {
     final path = wholePath(folder.text.trim());
     if (path == _looked) return;
     _looked = path;
-    _soon?.cancel();
-    if (words.isNotEmpty || follow.isNotEmpty) {
-      // What was said of another folder's does not hold for this one's.
-      words = const [];
-      follow.clear();
-      open = null;
-    }
     if (path.isEmpty) return;
     if (store.folderAt(path) case final f? when !_picked) change(() => _begin(f));
-    _soon = Timer(const Duration(milliseconds: 400), () async {
-      try {
-        final w = await store.look(path);
-        if (_looked == path) change(() => words = w);
-      } on Object {
-        // Not a folder yet; starting says so.
-      }
-    });
   }
 
   /// Begins as its person said sessions in this folder begin, as far as that can be had now.
@@ -501,17 +481,7 @@ class StartDraft extends ChangeNotifier {
         effort: efforts.contains(effort) ? effort : null,
         speed: (info?.speeds.contains(speed) ?? false) ? speed : null,
       );
-      // Axiom's own loop followed them; a harness reads them itself.
-      final followed = [
-        for (final w in words)
-          if (harness == listedAs && follow.contains(w.path)) w,
-      ];
-      final as = [
-        harness,
-        '$trust',
-        '$worksApart',
-        for (final w in followed) '${w.path} ${w.digest}',
-      ].join('\n');
+      final as = [harness, '$trust', '$worksApart'].join('\n');
       var m = _made;
       if (m == null || m.folder != where || (m.agent != null && m.follows != as)) {
         final session = into ?? await store.create(oneLine(text, 80), workspace: where);
@@ -525,7 +495,6 @@ class StartDraft extends ChangeNotifier {
           into == null ? 'Lead' : name.text.trim(),
           x,
           access,
-          instructions: followed,
           trust: other && trust,
           apart: worksApart,
         );
@@ -545,8 +514,6 @@ class StartDraft extends ChangeNotifier {
       _prompt.heard();
       say.clear();
       name.clear();
-      follow.clear();
-      open = null;
       return m.session;
     } on Object catch (e) {
       problem = wordsOf(e);
@@ -560,7 +527,6 @@ class StartDraft extends ChangeNotifier {
   @override
   void dispose() {
     _gone = true;
-    _soon?.cancel();
     _named?.cancel();
     say.dispose();
     folder.dispose();

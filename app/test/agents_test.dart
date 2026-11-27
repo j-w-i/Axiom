@@ -68,7 +68,6 @@ class Asked extends HostStore {
     String name,
     Execution x,
     Access access, {
-    List<Instructions> instructions = const [],
     bool trust = false,
     bool apart = false,
   }) => _do([
@@ -82,7 +81,6 @@ class Asked extends HostStore {
     if (x.harness.isNotEmpty && x.connection != null) x.connection,
     x.model,
     access,
-    for (final i in instructions) i.digest,
     if (apart) 'apart',
     if (x.speed case final v?) 'speed $v',
   ], 'a_new');
@@ -310,10 +308,6 @@ class Asked extends HostStore {
   Future<void> removeCopy(String session, String agent, {required bool lose}) =>
       _do(['throw away', session, agent, lose], null);
 
-  Map<String, List<Instructions>> words = const {};
-  @override
-  Future<List<Instructions>> look(String path) async =>
-      words[path] ?? (throw const Failed(1, 'bad', 'x'));
   @override
   void seen(String session, String agent) => calls.add(['seen', session, agent]);
   Changes now = const Changes();
@@ -573,27 +567,21 @@ void main() {
     expect(find.byType(StartPage), findsNothing);
   });
 
-  testWidgets('a project\'s words for agents are left to the harness, which reads them', (t) async {
+  testWidgets('an account\'s model begins in the harness chosen in Settings', (t) async {
     final s = await shell(t);
-    s
-      ..harnesses = const [
-        HarnessInfo(
-          'dsh',
-          'DeepSeek Harness',
-          program: '/usr/local/bin/dsh',
-          access: [Access.read, Access.ask, Access.work],
-          runs: ['anthropic', 'lm-studio'],
-          chosen: true,
-        ),
-      ]
-      ..words = const {
-        '/p': [Instructions('AGENTS.md', 'd1', 'Use tabs.\nAlways.')],
-      };
+    s.harnesses = const [
+      HarnessInfo(
+        'dsh',
+        'DeepSeek Harness',
+        program: '/usr/local/bin/dsh',
+        access: [Access.read, Access.ask, Access.work],
+        runs: ['anthropic', 'lm-studio'],
+        chosen: true,
+      ),
+    ];
     await t.tap(find.bySemanticsLabel('New session').first);
     await settled(t);
     await folder(t, '/p');
-    // Only Axiom's own loop was given them (decision 0023).
-    expect(find.bySemanticsLabel(RegExp('^Instructions')), findsNothing);
     await t.enterText(field('Task'), 'x');
     await runs(t, 'Model', 'GPT-5.6');
     // Who runs it is said, and that its person is asked.
@@ -1469,11 +1457,7 @@ void main() {
 
   testWidgets('another agent joins a session', (t) async {
     final s = await shell(t, session: working(), harnesses: true);
-    s
-      ..harnesses = harnesses
-      ..words = const {
-        '/w': [Instructions('AGENTS.md', 'd1', 'Use tabs.')],
-      };
+    s.harnesses = harnesses;
     await press(t, find.bySemanticsLabel('Add an agent to Fix the cache'));
     expect(find.text('New agent'), findsOneWidget);
     expect(
@@ -1481,8 +1465,6 @@ void main() {
       findsNothing,
       reason: 'it is the session\'s',
     );
-    // A harness reads the folder's words itself; only Axiom's own loop was given them.
-    expect(find.bySemanticsLabel(RegExp('^Instructions: ')), findsNothing);
     await t.enterText(field('Name'), 'Reviewer');
     await runs(t, 'Harness', 'Claude Code');
     await snap(t, 'add-agent');
