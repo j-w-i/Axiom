@@ -337,9 +337,6 @@ impl<S: Stage> Agent<S> {
                         heard = self.heard(run, m).await?;
                     }
                     if !heard {
-                        if let Some(item) = self.last_words.take() {
-                            self.stage.mark(&item, self.context.turns(), true).await;
-                        }
                         return Ok(());
                     }
                 }
@@ -374,9 +371,6 @@ impl<S: Stage> Agent<S> {
         if w.item.as_ref().is_some_and(|i| self.noted.remove(i)) {
             return Ok(false);
         }
-        // What begins a run, and is a person's: the conversation before it can be gone on with
-        // otherwise.
-        let mut begins = None;
         if w.item.is_none() {
             let (by, text) = match &w.shown {
                 Some((by, text)) => (by.as_str(), text),
@@ -385,13 +379,8 @@ impl<S: Stage> Agent<S> {
             let item = ItemId::new();
             self.stage.say(said(&item, run, &self.id, text, by)).await?;
             self.stage.sync().await?;
-            begins = w.shown.is_none().then_some((item, self.context.turns()));
         }
-        let kept = self.keep_turn(Turn::Message(Message::user(w.text)), w.item).await?;
-        if let Some((item, before)) = begins {
-            self.stage.mark(&item, before, false).await;
-        }
-        Ok(kept)
+        self.keep_turn(Turn::Message(Message::user(w.text)), w.item).await
     }
 
     /// Takes in what waits from before: a host that was gone, or a run that was stopped.

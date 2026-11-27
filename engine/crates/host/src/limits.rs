@@ -6,7 +6,7 @@ use axiom_journal::FRAMES;
 use axiom_proto::{Limit, Unit, limits as wire};
 use axiom_tools::{copy, jobs};
 
-use crate::{agents, connections, copies, delegated, peers, server};
+use crate::{agents, connections, delegated, peers, server};
 
 /// Of a run of Axiom's own agents.
 pub fn run() -> axiom_engine::Limits {
@@ -77,8 +77,6 @@ pub fn kept() -> Vec<Limit> {
         n(f, "Files in an agent's copy of a folder", copied.files),
         bytes(f, "An agent's copy of a folder", copied.bytes),
         bytes(f, "A file that is applied from a copy", copy::LARGEST),
-        n(f, "Points in a conversation whose files are kept", copies::POINTS),
-        bytes(f, "What is kept for those, of one agent", copies::KEPT),
         n(h, "Windows and terminals connected", server::CLIENTS),
         n(h, "Accounts and servers", connections::MOST),
     ]
@@ -117,8 +115,6 @@ mod tests {
             ("Files in an agent's copy", copied().files as u64),
             ("An agent's copy of a folder", copied().bytes),
             ("applied from a copy", copy::LARGEST),
-            ("whose files are kept", copies::POINTS as u64),
-            ("kept for those", copies::KEPT),
         ] {
             let of: Vec<_> = all.iter().filter(|l| l.what.contains(what)).collect();
             assert_eq!(of.iter().map(|l| l.most).collect::<Vec<_>>(), [Some(most)], "{what}");

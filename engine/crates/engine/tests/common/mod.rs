@@ -30,7 +30,6 @@ struct Kept {
     shut: bool,
     no_turns: bool,
     /// Where it can be branched.
-    cuts: Vec<(ItemId, u64, bool)>,
     /// What its person has taken back.
     taken: Vec<ItemId>,
     on_sync: Option<OnSync>,
@@ -89,9 +88,6 @@ impl Memory {
     }
     pub fn keep(&self, t: &Turn) {
         self.0.lock().unwrap().turns.push(serde_json::to_string(t).unwrap());
-    }
-    pub fn cuts(&self) -> Vec<(ItemId, u64, bool)> {
-        self.0.lock().unwrap().cuts.clone()
     }
     pub fn deeds(&self) -> Vec<Deed> {
         self.0.lock().unwrap().deeds.clone()
@@ -262,11 +258,6 @@ impl Stage for Memory {
             f();
         }
         Ok(true)
-    }
-    async fn mark(&self, item: &ItemId, n: u64, with: bool) {
-        if let Ok(mut k) = self.op() {
-            k.cuts.push((item.clone(), n, with));
-        }
     }
     async fn closed(&self) {
         loop {

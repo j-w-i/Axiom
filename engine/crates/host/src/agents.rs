@@ -16,8 +16,8 @@ use axiom_policy::{
     rules::Source,
 };
 use axiom_proto::{
-    AgentId, AgentState, Body, Branched, ErrorCode, Execution, HarnessInfo, Instructions, ItemId,
-    Outcome, RunId, SessionId, UsedOn, WireError, limits, now_ms,
+    AgentId, AgentState, Body, ErrorCode, Execution, HarnessInfo, Instructions, ItemId, Outcome,
+    RunId, SessionId, UsedOn, WireError, limits, now_ms,
 };
 use axiom_tools::{Output, Seen, Site, Spec};
 use serde::{Deserialize, Serialize};
@@ -60,7 +60,8 @@ pub struct Setup {
     /// It works in a copy of the folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apart: Option<Apart>,
-    /// Its conversation began as another's.
+    /// Of an agent of Axiom's own loop: its conversation began as another's (decision 0015, which
+    /// 0023 reversed). Kept as it was, so that a session of before is read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<Origin>,
     /// It only reads, and hands in a plan.
@@ -985,10 +986,6 @@ impl Stage for Floor {
         let (s, a) = (self.session.id.clone(), self.agent.clone());
         self.store.put_message(s, a, n, turn, heard).await.map_err(|e| Refused::This(e.to_string()))
     }
-    async fn mark(&self, item: &ItemId, n: u64, with: bool) {
-        let (s, a) = (self.session.id.clone(), self.agent.clone());
-        let _ = self.store.put_cut(s, a, item.clone(), n, with).await;
-    }
     async fn closed(&self) {
         self.session.closed().await;
     }
@@ -1518,7 +1515,7 @@ impl Turnstile {
 }
 
 /// The events that make an agent known.
-pub fn added(agent: &AgentId, s: &Setup, from: Option<Branched>) -> Vec<Say> {
+pub fn added(agent: &AgentId, s: &Setup) -> Vec<Say> {
     vec![
         Say::Event(Body::AgentAdded {
             agent: agent.clone(),
@@ -1527,7 +1524,7 @@ pub fn added(agent: &AgentId, s: &Setup, from: Option<Branched>) -> Vec<Say> {
             parent: None,
             access: Some(s.access),
             apart: s.apart.is_some(),
-            from: from.map(Box::new),
+            from: None,
             plan: s.plan,
         }),
         Say::Event(Body::AgentState { agent: agent.clone(), state: AgentState::Waiting }),
