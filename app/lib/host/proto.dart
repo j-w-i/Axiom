@@ -1133,20 +1133,12 @@ class SessionTitled extends Body {
   final String title;
 }
 
-/// Where a branch begins: with another's items up to one, which is [kept] with them or not.
+/// Where a branch of Axiom's own loop began, in sessions of before decision 0023: with another's
+/// items up to one, which is [kept] with them or not.
 class Branched {
   const Branched(this.agent, this.item, {this.kept = false});
   final String agent, item;
   final bool kept;
-}
-
-/// Whether there can be a branch, and what of.
-class BranchInfo {
-  const BranchInfo({required this.apart, this.files = false});
-  BranchInfo.decode(Json j) : this(apart: j['apart']! as bool, files: j['files'] as bool? ?? false);
-
-  /// It would work in a copy of its own; what the files were there is kept.
-  final bool apart, files;
 }
 
 class AgentAdded extends Body {

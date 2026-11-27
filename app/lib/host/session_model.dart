@@ -126,34 +126,12 @@ class AgentModel extends ChangeNotifier {
   String? error;
   final List<ItemModel> items = [];
 
-  /// Where its conversation can be branched: what a person said that began a run, and the last answer
-  /// of one that was completed. Not of a program: it keeps its own conversation.
-  final _places = <ItemModel>{};
-  bool canBranch(ItemModel i) => execution.harness == 'axiom' && _places.contains(i);
-
-  void _begins(ItemModel i) {
-    if (i.kind != ItemKind.prompt || i.name.isNotEmpty) return;
-    // What others have come to may be told with it.
-    final before = items.reversed.where((o) => o.kind != ItemKind.prompt || o.name.isEmpty);
-    if (before.firstOrNull?.run != i.run) _places.add(i);
-  }
-
-  void _answered(String run) {
-    for (final i in items.reversed) {
-      if (i.run != run) return;
-      if (i.kind == ItemKind.prose) {
-        _places.add(i);
-        return;
-      }
-    }
-  }
-
-  /// It goes on from another's conversation: those items are its own too.
+  /// It goes on from another's conversation: those items are its own too. Of a branch of Axiom's own
+  /// loop, in sessions of before decision 0023.
   void _goesOn(AgentModel of, Branched from) {
     final at = of.items.indexWhere((i) => i.id == from.item);
     if (at < 0) return;
     items.addAll(of.items.take(from.kept ? at + 1 : at));
-    _places.addAll(items.where(of._places.contains));
     last = items.lastOrNull;
     items.add(
       ItemModel('$id from', id, '', ItemKind.notice, '', null)
@@ -289,7 +267,6 @@ class SessionModel extends ChangeNotifier {
         return true;
       case RunEnded(:final run, :final outcome, :final error):
         if (agents[_runs.remove(run)] case final a?) {
-          if (outcome == Outcome.completed) a._answered(run);
           a
             ..run = null
             ..ended = outcome
@@ -321,7 +298,6 @@ class SessionModel extends ChangeNotifier {
         }
         final i = ItemModel(item, agent, run, kind, name, args, argsCut: argsCut);
         _open[item] = i;
-        a._begins(i);
         a.items.add(i);
         a.last = i;
         touched.add(a);
