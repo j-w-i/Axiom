@@ -316,8 +316,9 @@ impl Profile {
         }
     }
 
-    /// A ChatGPT plan, with what signing in gave ([`crate::chatgpt`]): the Responses API at the same
-    /// address, where some of the body is refused (siwc/token-sharing-open-source, read 2026-11-25).
+    /// A ChatGPT plan, with what signing in gave: the Responses API at the same address, where some
+    /// of the body is refused (siwc/token-sharing-open-source, read 2026-11-25). Axiom signs in to
+    /// none any more (decision 0023): a plan runs only in Codex.
     pub fn chatgpt() -> Self {
         let own = Self::openai();
         Self {

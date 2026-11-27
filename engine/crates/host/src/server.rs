@@ -12,7 +12,6 @@ use std::{
 
 use axiom_engine::Deed;
 use axiom_journal::{Journal, Reader};
-use axiom_model::chatgpt::Places;
 use axiom_proto::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -37,7 +36,6 @@ use crate::{
     programs::{Programs, Said},
     replay,
     session::{Joined, Opened, Refused, Say, Session, encode, lines},
-    signin::Signins,
     store::Store,
     waiting::{self, Waiting},
 };
@@ -79,8 +77,6 @@ pub struct Config {
     /// The host's own program, if installed programs are to have tools of Axiom's.
     pub bridge: Option<PathBuf>,
     pub vault: Arc<dyn Vault>,
-    /// Where a ChatGPT plan is signed in to and used.
-    pub chatgpt: Places,
     /// The shell a person's terminals run; `None`: theirs, as `SHELL` says, if it is the system's.
     pub shell: Option<PathBuf>,
 }
@@ -99,7 +95,6 @@ impl Config {
             programs: None,
             bridge: None,
             vault: Arc::new(MemoryVault::default()),
-            chatgpt: Places::default(),
             shell: None,
         }
     }
@@ -146,7 +141,6 @@ struct State {
     /// The folder a person asked for last in a terminal.
     open: watch::Sender<String>,
     agents: Arc<Agents>,
-    signins: Arc<Signins>,
     folders: crate::folders::Folders,
     #[cfg(unix)]
     terminals: crate::terminals::Terminals,
@@ -312,7 +306,7 @@ impl Host {
         private_file(&p.endpoint_file(), listener.path())?;
         private_file(&p.token(), &token)?;
         let file = p.data.join("connections.json");
-        let connections = Connections::open(&file, cfg.vault.clone(), cfg.chatgpt.clone())?;
+        let connections = Connections::open(&file, cfg.vault.clone())?;
         let agents = Agents::new(
             Arc::new(connections),
             p,
@@ -324,7 +318,6 @@ impl Host {
         );
         let st = Arc::new(State {
             agents: Arc::new(agents),
-            signins: Arc::default(),
             store: Store::start(journal, &p.journal())?,
             token,
             faults: Arc::new(faults),
@@ -451,7 +444,6 @@ impl Host {
         })
         .await;
         // What runs between runs: it ends, and lets its session go.
-        st.signins.end();
         st.agents.end().await;
         #[cfg(unix)]
         st.terminals.end();
@@ -1975,24 +1967,15 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
         Call::ConnectionRemove { connection } => {
             // To its end, also when who asked is gone.
             let leave = tokio::spawn(st.agents.connections.clone().leave(connection.clone()));
-            let ended = leave.await.map_err(|e| internal(e.to_string()))??;
+            leave.await.map_err(|e| internal(e.to_string()))??;
             let a = st.agents.clone();
             let forget = move || {
                 a.catalogue.forget(|l| l.connection.as_deref() == Some(&connection));
                 a.programs.forget(&connection)
             };
             blocking(forget).await??;
-            Ok(ended.map_or_else(|| json!({}), |e| json!({ "ended": e })))
+            Ok(json!({}))
         }
-        Call::SigninBegin { connection } => {
-            let c = st.agents.connections.clone();
-            let (signin, url) = st.signins.begin(c, connection).await?;
-            Ok(json!({ "signin": signin, "url": url }))
-        }
-        Call::SigninState { signin } => {
-            serde_json::to_value(st.signins.state(&signin)?).map_err(|e| internal(e.to_string()))
-        }
-        Call::SigninCancel { signin } => st.signins.cancel(&signin).map(|()| json!({})),
         Call::Models { connection } => {
             let (a, of) = (st.agents.clone(), connection.clone());
             let client = blocking(move || a.connections.client(&connection)).await??;

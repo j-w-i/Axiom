@@ -3,7 +3,7 @@
 //! Rules this crate keeps:
 //! - nothing is sent to a client before it is in the journal;
 //! - every queue is bounded; a client that cannot keep up is told to resynchronise;
-//! - the listener is local, owned by one user, and needs a token (SI-20).
+//! - the listener is local, owned by one user, and needs a token (SI-20); there is no other.
 
 mod agents;
 mod catalogue;
@@ -23,14 +23,12 @@ mod net;
 mod outbox;
 pub mod paths;
 mod peers;
-mod plan;
 mod planning;
 pub mod programs;
 mod replay;
 mod server;
 mod session;
 pub mod signal;
-mod signin;
 mod store;
 #[cfg(unix)]
 mod terminals;
