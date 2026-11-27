@@ -12,6 +12,13 @@ workspace = true
 name = "axiom"
 path = "src/main.rs"
 
+# The harness's agent that plays a script, for this crate's tests.
+[[bin]]
+name = "cli-fake-agent"
+path = "../harness/tests/fake/main.rs"
+test = false
+doc = false
+
 [dependencies]
 axiom-proto.workspace = true
 axiom-host.workspace = true
