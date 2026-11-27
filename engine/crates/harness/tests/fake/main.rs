@@ -3,6 +3,9 @@
 //! to `seen.json`, what it was told to `heard.jsonl`. A step `{"mcp": {"name", "arguments"}}` uses a
 //! tool of the first MCP server it was given with its session, as a harness would: started as it was
 //! told, once. The answer, `{"text", "ok"}`, is known as the step's `as` and goes to `used.jsonl`.
+//! A step `{"sh": command}` changes files as a harness's own tool would: `/bin/sh` runs the command
+//! in the folder the program was started in, with nothing of its input or output, and is waited
+//! for; with `"wait": false` it is left to run. The command can be what was heard (`"$p/..."`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::print_stderr)]
 
 use std::{
@@ -87,6 +90,22 @@ fn main() {
                 .unwrap();
             used.write_all(format!("{line}\n").as_bytes()).unwrap();
             known.insert(name.clone(), r);
+        }
+        if let Some(c) = s.get("sh") {
+            let mut c = c.clone();
+            fill(&mut c, &known, 0);
+            let mut sh = Command::new("/bin/sh");
+            let c = c.as_str().expect("a command");
+            sh.arg("-c").arg(c).stdin(Stdio::null()).stdout(Stdio::null());
+            match s["wait"] == false {
+                true => std::mem::forget(sh.spawn().unwrap()),
+                false => {
+                    let done = sh.status().unwrap();
+                    if !done.success() {
+                        eprintln!("{c} came to {done}");
+                    }
+                }
+            }
         }
         let times = s["times"].as_u64().unwrap_or(1);
         for n in 0..times {
