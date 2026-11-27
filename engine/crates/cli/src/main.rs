@@ -32,11 +32,12 @@ const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for eac
   axiom harnesses                               what can run agents, and what runs accounts' models
   axiom harness ID                              that runs the models of accounts from now on
   axiom agent SESSION NAME CONNECTION MODEL read|ask|work
+                                                the account's model, in the harness that runs
+                                                accounts' models (axiom harnesses)
   axiom set SESSION AGENT read|ask|work
   axiom say [--wait] SESSION AGENT TEXT         --wait: prints the answer, and ends with
                                                 0 done, 2 failed or cut short,
                                                 3 a person is asked; 1 as ever
-  axiom compact SESSION AGENT
   axiom open FOLDER                             in the window, ready for a new session
   axiom answer SESSION REQUEST DIGEST once|session|deny
   axiom cancel SESSION RUN
@@ -156,34 +157,25 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
         ["agent", s, name, c, model, a] => Call::AgentAdd {
             session: SessionId(s.into()),
             name: name.into(),
+            // No harness: the one chosen to run accounts' models runs it (decision 0023).
             execution: Execution {
-                harness: "axiom".into(),
-                provider: None,
                 model: Some(model.into()),
                 connection: Some(c.into()),
-                effort: None,
-                environment: None,
                 ..Execution::default()
             },
             access: access(a)?,
             trust: false,
-            instructions: Vec::new(),
             apart: false,
-            plan: false,
         },
         ["set", s, agent, a] => Call::AgentSet {
             session: SessionId(s.into()),
             agent: AgentId(agent.into()),
             execution: None,
             access: Some(access(a)?),
-            plan: None,
         },
         ["open", path] => {
             let path = std::fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))?;
             Call::Open { path: path.display().to_string() }
-        }
-        ["compact", s, agent] => {
-            Call::Compact { session: SessionId(s.into()), agent: AgentId(agent.into()) }
         }
         ["say", s, agent, text] => Call::Prompt {
             session: SessionId(s.into()),

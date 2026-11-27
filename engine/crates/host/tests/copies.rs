@@ -126,9 +126,7 @@ impl T {
             execution: Execution { harness, ..Execution::default() },
             access: Access::Ask,
             trust: true,
-            instructions: vec![],
             apart,
-            plan: false,
         };
         let a = AgentId(self.c.call(call).await.unwrap()["agent"].as_str().unwrap().into());
         self.programs.insert(a.clone(), dir);
@@ -360,7 +358,7 @@ async fn an_agent_works_apart_and_a_person_brings_it_in() {
     assert!(!t.changes(&a).await.made);
     // It can be set up as another, as any agent.
     let (session, access) = (t.s.clone(), Some(Access::Ask));
-    let set = Call::AgentSet { session, agent: a.clone(), execution: None, access, plan: None };
+    let set = Call::AgentSet { session, agent: a.clone(), execution: None, access };
     t.c.call(set).await.unwrap();
     t.does(&a, "true").await;
     assert_eq!(t.copied(&a, "a.txt").as_deref(), Some("one and not committed\n"));

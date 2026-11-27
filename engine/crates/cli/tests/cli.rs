@@ -190,9 +190,7 @@ async fn asked(script: &[Value], started: bool) -> Asked {
         execution: Execution { harness: "goose".into(), ..Execution::default() },
         access: Access::Ask,
         trust: true,
-        instructions: vec![],
         apart: false,
-        plan: false,
     };
     let agent = c.call(call).await.unwrap()["agent"].as_str().unwrap().to_owned();
     if started {
@@ -380,7 +378,6 @@ async fn the_limits_are_told_in_words_and_as_json() {
         assert!(format!("\n{text}").contains(&format!("\n{}\n", l["of"].as_str().unwrap())));
     }
     let line = |what: &str| text.lines().find(|l| l.contains(what)).unwrap().to_owned();
-    assert!(line("Output tokens").ends_with("  no limit"));
     assert!(line("An agent's copy of a folder").ends_with(" GiB"));
     assert_eq!(f.run(&["limits", "more"]).status.code(), Some(1));
 }

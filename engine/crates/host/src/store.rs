@@ -213,19 +213,6 @@ impl Store {
     pub async fn pending(&self, id: SessionId, agent: AgentId) -> Result<Vec<(ItemId, String)>> {
         self.read_with(move |r| r.pending(&id, &agent)).await
     }
-    pub async fn put_message(
-        &self,
-        id: SessionId,
-        agent: AgentId,
-        n: u64,
-        body: String,
-        heard: Option<ItemId>,
-    ) -> Result<bool> {
-        self.write(move |j| j.put_message(&id, &agent, n, &body, heard.as_ref())).await
-    }
-    pub async fn messages(&self, id: SessionId, agent: AgentId) -> Result<Vec<String>> {
-        self.read_with(move |r| r.messages(&id, &agent)).await
-    }
     pub async fn put_audit(&self, seq: u64, body: String) -> Result<()> {
         self.write(move |j| j.put_audit(seq, &body)).await
     }

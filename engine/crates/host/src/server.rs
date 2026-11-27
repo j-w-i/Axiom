@@ -10,7 +10,6 @@ use std::{
     time::Duration,
 };
 
-use axiom_engine::Deed;
 use axiom_journal::{Journal, Reader};
 use axiom_proto::*;
 use serde::Deserialize;
@@ -32,9 +31,10 @@ use crate::{
     net::{self, Boxed, Listener},
     outbox::{Follower, Outbox},
     paths::{Lock, Paths, Same, private_dir, private_file},
-    peers, planning,
+    peers,
     programs::{Programs, Said},
     replay,
+    said::{self, Deed, Word},
     session::{Joined, Opened, Refused, Say, Session, encode, lines},
     store::Store,
     waiting::{self, Waiting},
@@ -1075,12 +1075,10 @@ fn slow(c: &Call) -> bool {
     matches!(
         c,
         Call::Models { .. }
-            | Call::Look { .. }
             | Call::Harnesses {}
             | Call::HarnessChoose { .. }
             | Call::ProgramSet { .. }
             | Call::ProgramRemove { .. }
-            | Call::PlanAccept { .. }
             | Call::Changes { .. }
             | Call::GitLog { .. }
             | Call::GitShow { .. }
@@ -1248,7 +1246,7 @@ async fn prompt(
             // In the journal, and waiting to be heard, before it is said to be.
             let item = ItemId::new();
             let show = shown.as_ref().map_or(&text, |s| &s.1);
-            said(st, &session, axiom_engine::said(&item, &ear.run, &agent, show, &by)).await?;
+            said(st, &session, said::said(&item, &ear.run, &agent, show, &by)).await?;
             st.store
                 .put_pending(session, agent, item.clone(), text.clone())
                 .await
@@ -1265,7 +1263,7 @@ async fn prompt(
         slot.wakes.store(0, Relaxed);
     }
     let chain = told.map(|t| t.chain).unwrap_or_default();
-    let word = axiom_engine::Word { text, item: None, shown };
+    let word = Word { text, item: None, shown };
     let run = start(st, session, agent, turnstile, Opening::Said { word, key, chain }).await?;
     Ok(json!({ "run": run, "queued": false }))
 }
@@ -1273,11 +1271,9 @@ async fn prompt(
 /// Why a run begins.
 enum Opening {
     /// Something is said to the agent: by a person, or by those in the chain.
-    Said { word: axiom_engine::Word, key: Option<String>, chain: Vec<AgentId> },
+    Said { word: Word, key: Option<String>, chain: Vec<AgentId> },
     /// What others have come to is told to it.
     Told,
-    /// Nothing is told to it: its conversation is summarised.
-    Compact,
 }
 
 /// Runs of an agent that others' ends may begin, one after another, with no person in between.
@@ -1377,7 +1373,7 @@ async fn collect(
     for (child, end, runs) in done {
         let (item, name) = (ItemId::new(), name(&child));
         let text = peers::report(&name, &end);
-        items.push((runs, item.clone(), axiom_engine::from_agent(&name, &text)));
+        items.push((runs, item.clone(), said::from_agent(&name, &text)));
         shown.push((item, name, text));
     }
     let told = st.store.deliver(session.clone(), agent.clone(), items).await;
@@ -1395,10 +1391,12 @@ async fn start(
 ) -> Result<RunId, WireError> {
     let slot = st.agents.slot(&session, &agent);
     let setup = setup(st, &session, &agent).await?;
+    if setup.of_the_loop() {
+        return Err(agents::bad(agents::NO_LOOP));
+    }
     let s = st.open(&session).await?;
     let run = RunId::new();
     let (live, cancel) = Live::new(st, &session, &run)?;
-    let compact = matches!(opening, Opening::Compact);
     let (word, key) = match opening {
         Opening::Said { word, key, chain } => {
             let mut now = slot.chain.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1407,7 +1405,7 @@ async fn start(
             (Some(word), key)
         }
         // As deep as it was when it told them.
-        Opening::Told | Opening::Compact => {
+        Opening::Told => {
             let mut now = slot.chain.lock().unwrap_or_else(PoisonError::into_inner);
             if now.is_empty() {
                 now.push(agent.clone());
@@ -1424,8 +1422,8 @@ async fn start(
     let st = st.clone();
     tokio::spawn(async move {
         let refused = |e| match e {
-            axiom_engine::Refused::Closed => st.closed(&session),
-            axiom_engine::Refused::This(why) => internal(why),
+            said::Refused::Closed => st.closed(&session),
+            said::Refused::This(why) => internal(why),
         };
         let mut setup = setup;
         let begin = async {
@@ -1435,22 +1433,18 @@ async fn start(
             }
             let (a, c) = (&st.agents, cancel.clone());
             setup = copies::ready(a, &st.store, &session, &agent, setup.clone(), c).await?;
-            // What is taken in here is answered: nothing is while room is made.
-            let owed =
-                if compact { Vec::new() } else { collect(&st, &session, &agent, &slot).await? };
-            if word.is_none() && owed.is_empty() && !compact {
+            // What is taken in here is answered.
+            let owed = collect(&st, &session, &agent, &slot).await?;
+            if word.is_none() && owed.is_empty() {
                 return Err(agents::bad("there is nothing to tell it"));
             }
             let rx = turnstile.enter(&run, &cancel);
             let mut a =
                 agents::Worker::load(&st.agents, &st.store, s.clone(), &agent, &setup, rx).await?;
-            if compact {
-                a.compacts();
-            }
             // In the order in which it is told.
             let owed = owed
                 .into_iter()
-                .flat_map(|(item, by, show)| axiom_engine::said(&item, &run, &agent, &show, &by));
+                .flat_map(|(item, by, show)| said::said(&item, &run, &agent, &show, &by));
             a.begin(&run, owed.collect(), word).await.map_err(refused)?;
             Ok(a)
         };
@@ -1475,7 +1469,6 @@ async fn start(
             (outcome, error, text) = (e.outcome, e.error, last);
             let stopped = *cancel.borrow();
             if stopped {
-                slot.stop_jobs();
                 // Who stops an agent stops what it began (SI-24), and is owed nothing of it.
                 let began = slot.forgive();
                 let _ = st.store.drop_owed(session.clone(), agent.clone(), began.clone()).await;
@@ -1507,17 +1500,13 @@ async fn start(
                 break;
             }
         }
-        // A person asked for it, and for nothing else: there is nothing to be told of.
-        let only_compacted = compact && runs.len() == 1;
         let end = Finished { runs, outcome, error, text };
         // On the drive before anybody is told: who is owed it is told once, also by another host.
         let body = serde_json::to_string(&end).unwrap_or_default();
         let parents =
             st.store.end_owed(session.clone(), agent.clone(), end.runs.clone(), body).await;
         slot.finish(end);
-        if !only_compacted {
-            tokio::spawn(unseen(st.clone(), session.clone(), agent.clone()));
-        }
+        tokio::spawn(unseen(st.clone(), session.clone(), agent.clone()));
         for p in parents.unwrap_or_default().into_iter().chain([agent]) {
             tokio::spawn(deliver(st.clone(), session.clone(), p));
         }
@@ -1537,7 +1526,7 @@ impl Switch for State {
         told: Told,
     ) -> Pin<Box<dyn Future<Output = Result<RunId, WireError>> + Send>> {
         Box::pin(async move {
-            let text = axiom_engine::from_agent(&told.by, &told.text);
+            let text = said::from_agent(&told.by, &told.text);
             let v = prompt(&self, session, agent, text, None, Some(told)).await?;
             Ok(RunId(v["run"].as_str().unwrap_or_default().to_owned()))
         })
@@ -1695,7 +1684,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             begun.await.map_err(|_| internal("the run did not start"))??;
             Ok(json!({ "run": run, "agent": agent }))
         }
-        Call::AgentAdd { session, name, execution, access, trust, instructions, apart, plan } => {
+        Call::AgentAdd { session, name, execution, access, trust, apart } => {
             let workspace = workspace(st, &session).await?;
             if agents::full(stored(st, &session).await?.len()) {
                 return Err(agents::bad("the session has as many agents as it may"));
@@ -1716,13 +1705,13 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                     execution,
                     access,
                     workspace,
-                    instructions,
+                    instructions: Vec::new(),
                     trust,
                     resume,
                     began,
                     apart,
                     from: None,
-                    plan,
+                    plan: false,
                     planned: None,
                 };
                 a.setup(s, &written)
@@ -1843,12 +1832,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             blocking(remove).await??;
             Ok(json!({}))
         }
-        Call::Look { path } => {
-            let a = st.agents.clone();
-            let all = blocking(move || a.look(&path)).await??;
-            serde_json::to_value(all).map_err(|e| internal(e.to_string()))
-        }
-        Call::AgentSet { session, agent, execution, access, plan } => {
+        Call::AgentSet { session, agent, execution, access } => {
             let slot = st.agents.slot(&session, &agent);
             // Nothing begins meanwhile.
             let _held = slot.hold().await?;
@@ -1862,13 +1846,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                 setup.resume = None;
             }
             setup.execution = execution.unwrap_or(setup.execution);
-            setup.access = match (access, plan) {
-                (Some(a), _) => a,
-                (None, Some(true)) => axiom_proto::Access::Read,
-                (None, _) => setup.access,
-            };
-            // Who may do something else is not asked for a plan any more.
-            setup.plan = plan.unwrap_or(setup.plan && access.is_none());
+            setup.access = access.unwrap_or(setup.access);
             let a = st.agents.clone();
             let written = a.written(&st.store).await?;
             let setup = blocking(move || a.setup(setup, &written)).await??;
@@ -1878,29 +1856,6 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             slot.changed().await;
             said(st, &session, agents::changed(&agent, &setup)).await?;
             Ok(json!({}))
-        }
-        Call::PlanAccept { session, agent, item, access, text } => {
-            if text.as_ref().is_some_and(|t| t.trim().is_empty() || t.len() > planning::MOST) {
-                return Err(agents::bad("a plan has between 1 and 65536 bytes"));
-            }
-            let slot = st.agents.slot(&session, &agent);
-            {
-                // Nothing begins meanwhile.
-                let _held = slot.hold().await?;
-                let mut setup = setup(st, &session, &agent).await?;
-                if !setup.plan || setup.planned.as_ref() != Some(&item) {
-                    return Err(agents::bad("this is not the plan the agent has handed in last"));
-                }
-                (setup.plan, setup.planned, setup.access) = (false, None, access);
-                let a = st.agents.clone();
-                let written = a.written(&st.store).await?;
-                let setup = blocking(move || a.setup(setup, &written)).await??;
-                keep(st, &session, &agent, &setup).await?;
-                st.agents.desk(&session).forget();
-                slot.changed().await;
-                said(st, &session, agents::changed(&agent, &setup)).await?;
-            }
-            prompt(st, session, agent, planning::accepted(text), None, None).await
         }
         Call::Open { path } => {
             // A folder, by its whole name: what a window is given is what will be worked in.
@@ -1912,23 +1867,6 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             let windows = st.open.receiver_count();
             st.open.send_replace(path);
             Ok(json!({ "windows": windows }))
-        }
-        Call::Compact { session, agent } => {
-            if setup(st, &session, &agent).await?.execution.harness != "axiom" {
-                return Err(agents::bad("its program keeps its own conversation"));
-            }
-            let slot = st.agents.slot(&session, &agent);
-            let Spoken::Start(turnstile) = slot.speak().await? else {
-                return Err(WireError::new(ErrorCode::Busy, "the agent is at work"));
-            };
-            // Nobody says anything while the place is held. What waits is to be answered, and not
-            // only to be part of a summary.
-            let waits = st.store.pending(session.clone(), agent.clone()).await;
-            if !waits.map_err(|e| internal(e.to_string()))?.is_empty() {
-                return Err(agents::bad("something said to it waits to be heard: say more first"));
-            }
-            let run = start(st, session, agent, turnstile, Opening::Compact).await?;
-            Ok(json!({ "run": run }))
         }
         Call::Prompt { session, agent, text, key } => {
             if key.as_ref().is_some_and(|k| k.len() > KEY) {
@@ -1945,8 +1883,6 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             st.agents.answer(&session, &request, answer, &digest, words.clone())?;
             // A program of the person's own has no way to be told why with its no: it is told after.
             if let (Some(words), Some(agent)) = (words, asked)
-                && let Ok(s) = setup(st, &session, &agent).await
-                && s.execution.harness != "axiom"
                 // Not if it was not to be started at all.
                 && st.agents.slot(&session, &agent).has_program().await
             {
@@ -2288,28 +2224,31 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             let _ = (terminal, force);
             Ok(json!({}))
         }
+        // Axiom's own agents' commands in the background went with its loop (decision 0023). What
+        // is shown is what each agent's program runs now; it ends with the program.
         Call::Jobs {} => {
-            let mut all = Vec::new();
-            for (session, agent, jobs) in st.agents.jobs() {
-                for j in jobs {
-                    all.push(JobInfo {
-                        session: session.clone(),
-                        agent: agent.clone(),
-                        job: j.job,
-                        command: j.command,
-                        age: j.age,
-                        ended: j.ended,
-                        last: j.last,
-                        processes: processes(&j.processes),
-                    });
-                }
-            }
+            let all: Vec<JobInfo> = st
+                .agents
+                .running()
+                .into_iter()
+                .map(|r| JobInfo {
+                    session: r.session,
+                    agent: r.agent,
+                    job: 0,
+                    command: r.name,
+                    age: r.age,
+                    ended: None,
+                    last: String::new(),
+                    processes: processes(&r.processes),
+                })
+                .filter(|j| !j.processes.is_empty())
+                .collect();
             value(all)
         }
-        Call::JobStop { session, agent, job } => {
-            st.agents.stop_job(&session, &agent, job)?;
-            Ok(json!({}))
-        }
+        Call::JobStop { .. } => Err(WireError::new(
+            ErrorCode::NotFound,
+            "what an agent's program runs ends with the program: stop the agent's run",
+        )),
         Call::Audit { after, limit } => {
             let all =
                 st.store.audit(after, limit.min(500)).await.map_err(|e| internal(e.to_string()))?;

@@ -11,7 +11,6 @@ use std::{
     },
 };
 
-use axiom_engine::Deed;
 use axiom_policy::{Place, audit::Containment, rules::Decision};
 use axiom_proto::{
     AgentId, CopyBack, CopyChanges, CopyFile, CopySeen, ErrorCode, RequestId, SessionId, WireError,
@@ -28,11 +27,9 @@ use crate::{
     agents::{Agents, Apart, Setup, bad, plain, real},
     changes,
     paths::{private_dir, private_file},
+    said::Deed,
     store::Store,
 };
-
-/// What an agent that works apart is told of it.
-pub const WORDS: &str = "You work in a copy of the project's folder that is yours alone. What you change is not in the project until a person brings it in, file by file; other agents do not see it before that. You cannot commit: leave your work as it is. What git ignores (dependencies, build output) was not copied.";
 
 /// Of a diff, what is shown.
 const DIFF: usize = 2 * 1024 * 1024;

@@ -81,9 +81,7 @@ impl T {
             execution,
             access: Access::Ask,
             trust: true,
-            instructions: vec![],
             apart: false,
-            plan: false,
         };
         let v = self.c.call(call).await.unwrap();
         A { id: AgentId(v["agent"].as_str().unwrap().into()), ..a }
@@ -361,6 +359,39 @@ async fn one_gives_another_work_and_is_told_what_came_of_it() {
     assert_eq!(log[1].subject, "Looker: Look at a.txt.");
     assert_eq!(log[1].chain, std::slice::from_ref(&lead.id));
     assert_eq!(axiom_policy::audit::broken(&log), None);
+}
+
+/// An agent of Axiom's own loop, in a session of before decision 0023, is listed as that, and telling
+/// it is refused in words: nobody is asked, nothing is put on record, and nothing begins.
+#[tokio::test]
+async fn an_agent_of_the_loop_is_told_nothing() {
+    let mut t = T::new().await;
+    t.yes = false;
+    let w = std::fs::canonicalize(t.f.dir.path().join("w")).unwrap();
+    let setup = json!({"name": "Planner", "access": "work", "workspace": w,
+        "execution": {"harness": "axiom", "connection": "c_1", "model": "claude-x"}});
+    let db = rusqlite::Connection::open(t.f.paths.journal()).unwrap();
+    db.execute("insert into agent values(?, 'a_loop', ?)", [&t.s.0, &setup.to_string()]).unwrap();
+    let lead = t
+        .agent(
+            "Lead",
+            &acp(&[hear("go"), uses(json!({"do": "list"})), tell("Planner", "Do it."), done()]),
+        )
+        .await;
+    t.yes = true;
+    let run = t.prompt(&lead, "go").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let results = lead.used();
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert!(results[0].0.contains("Planner (a_loop): Axiom's own loop, which is no more"));
+    let (said, ok) = &results[1];
+    assert!(!ok && said.contains("Planner ran in Axiom's own loop"), "{said}");
+    let log = T::audit_of(t.c.call(Call::Audit { after: 0, limit: 10 }).await.unwrap());
+    assert!(log.iter().all(|e| e.tool != "agent"), "{log:?}");
+    let asked = t.log.iter().filter(|b| matches!(b, Body::RequestOpened { .. })).count();
+    assert_eq!(asked, 1, "only whether Lead's program may start");
+    let begun = |b: &Body| matches!(b, Body::RunStarted { agent, .. } if agent.0 == "a_loop");
+    assert!(!t.log.iter().any(begun));
 }
 
 /// SI-1: another agent's program is outside Axiom's sandbox. It is told only with a person's yes, and

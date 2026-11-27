@@ -9,7 +9,6 @@ use std::{
     time::Duration,
 };
 
-use axiom_engine::{Deed, Ended, FROM_AGENT, Refused, Say, Stage, Word, said};
 use axiom_harness::{
     Answer, By, Caps, ChoiceKind, Diff, Done, Error, Event, Events, Frame, Frames, Gone, Handle,
     Harness, KNOWN, Kind, Level, Lost, Name, Names, NotFound, Program, Progress, Prompts, Question,
@@ -30,7 +29,9 @@ use tokio::{
 
 use crate::{
     agents::{Floor, Grant, Setup, Slot},
+    desk::Desk,
     programs::How,
+    said::{Deed, Ended, FROM_AGENT, Refused, Say, Word, said},
 };
 
 /// A program that has nothing to do for this long is ended; it goes on where it was when it is
@@ -207,7 +208,7 @@ impl Known {
 /// What is needed to run one agent's program.
 pub struct Worker {
     pub floor: Floor,
-    pub desk: axiom_engine::Desk,
+    pub desk: Desk,
     pub slot: Arc<Slot>,
     pub setup: Setup,
     pub known: Known,
@@ -238,7 +239,8 @@ impl From<Refused> for Halt {
 }
 
 impl Worker {
-    /// As [`axiom_engine::Agent::begin`].
+    /// Says that a run begins, and what it was begun with; if that cannot be, that it failed. What a
+    /// person said is in the journal before anything is done of it.
     pub async fn begin(
         &mut self,
         run: &RunId,
@@ -389,7 +391,7 @@ impl Worker {
         self.floor.sync().await?;
         let frames = Record(self.floor.clone());
         let live = self.known.harness.start(&self.site, start, token, frames).map_err(failed)?;
-        self.slot.runs_in(live.handle.processes());
+        self.slot.runs_in(&self.known.name, live.handle.processes());
         let (tx, rx) = mpsc::channel(1);
         let attempt = Attempt {
             floor: self.floor.clone(),
@@ -495,7 +497,7 @@ pub struct Turn {
 /// A program that runs, and what it says.
 struct Attempt {
     floor: Floor,
-    desk: axiom_engine::Desk,
+    desk: Desk,
     name: String,
     id: String,
     workspace: String,

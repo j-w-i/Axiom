@@ -53,9 +53,7 @@ impl T {
             execution,
             access,
             trust: true,
-            instructions: vec![],
             apart: false,
-            plan: false,
         };
         AgentId(self.c.call(call).await.unwrap()["agent"].as_str().unwrap().into())
     }
@@ -364,7 +362,6 @@ async fn its_key_opens_one_tool_and_dies_with_it() {
             agent: t.agent().await,
             execution: None,
             access: Some(Access::Ask),
-            plan: None,
         };
         let _ = t.c.call(set).await;
     }
@@ -405,7 +402,7 @@ async fn a_program_keeps_its_own_tools() {
         json!({"hear": {"type": "control_request", "request": {"subtype": "interrupt"}}, "as": "x"}),
     ])
     .await;
-    let add = |environment: Option<&str>, access, plan| Call::AgentAdd {
+    let add = |environment: Option<&str>, access| Call::AgentAdd {
         session: t.s.clone(),
         name: "Lead".into(),
         execution: Execution {
@@ -415,16 +412,13 @@ async fn a_program_keeps_its_own_tools() {
         },
         access,
         trust: false,
-        instructions: vec![],
         apart: false,
-        plan,
     };
     let refused = [
-        (add(Some("axiom"), Access::Work, false), "its own tools only"),
-        (add(None, Access::Read, true), "cannot be asked for a plan"),
-        (add(None, Access::Ask, false), "no mode"),
+        (add(Some("axiom"), Access::Work), "its own tools only"),
+        (add(None, Access::Ask), "no mode"),
     ];
-    let good = add(None, Access::Work, false);
+    let good = add(None, Access::Work);
     for (call, why) in refused {
         let e = t.c.call(call).await.unwrap_err().to_string();
         assert!(e.contains(why), "{e}");

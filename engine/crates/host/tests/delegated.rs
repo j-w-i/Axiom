@@ -93,9 +93,7 @@ impl T {
             },
             access,
             trust,
-            instructions: vec![],
             apart: false,
-            plan: false,
         }
     }
     async fn agent(&mut self, harness: &str, access: Access) -> AgentId {
@@ -372,20 +370,18 @@ async fn what_a_delegated_agent_may_not_be() {
     else {
         panic!()
     };
-    let with = |execution, instructions| Call::AgentAdd {
+    let with = |execution| Call::AgentAdd {
         session: session.clone(),
         name: name.clone(),
         execution,
         access,
         trust,
-        instructions,
         apart: false,
-        plan: false,
     };
     let x = Execution { connection: Some("c_1".into()), ..execution.clone() };
-    assert!(t.c.call(with(x, vec![])).await.unwrap_err().to_string().contains("one account"));
+    assert!(t.c.call(with(x)).await.unwrap_err().to_string().contains("one account"));
     let x = Execution { model: Some("--yolo".into()), ..execution.clone() };
-    assert!(t.c.call(with(x, vec![])).await.is_err());
+    assert!(t.c.call(with(x)).await.is_err());
     // A program that lies in a folder agents write to is not started (SI-22).
     let a = t.agent("goose", Access::Ask).await;
     std::fs::remove_file(t.f.dir.path().join("bin/goose")).unwrap();
@@ -406,14 +402,160 @@ async fn what_a_delegated_agent_may_not_be() {
     assert!(e.unwrap_err().to_string().contains("inside what an agent may write"));
     // It keeps its harness.
     let execution = Execution { harness: "claude".into(), ..execution };
-    let set = Call::AgentSet {
-        session: t.s.clone(),
-        agent: a,
-        execution: Some(execution),
-        access: None,
-        plan: None,
-    };
+    let set =
+        Call::AgentSet { session: t.s.clone(), agent: a, execution: Some(execution), access: None };
     assert!(t.c.call(set).await.unwrap_err().to_string().contains("keeps its harness"));
+}
+
+/// Axiom runs no model itself any more (decision 0023): an agent of its own loop is not added, also
+/// not by saying no harness and no account.
+#[tokio::test]
+async fn axiom_runs_no_model_itself() {
+    let mut t = T::new(&acp(&[])).await;
+    for harness in ["axiom", ""] {
+        let Call::AgentAdd { session, name, access, trust, apart, .. } =
+            t.add("goose", Access::Ask, true)
+        else {
+            panic!()
+        };
+        let execution = Execution {
+            harness: harness.into(),
+            model: Some("claude-x".into()),
+            ..Execution::default()
+        };
+        let call = Call::AgentAdd { session, name, execution, access, trust, apart };
+        let e = t.c.call(call).await.unwrap_err();
+        assert!(e.to_string().contains("Axiom runs no model itself"), "{harness:?}: {e}");
+    }
+    let db = rusqlite::Connection::open(t.f.paths.journal()).unwrap();
+    let n: i64 = db.query_row("select count(*) from agent", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 0, "nothing of them is kept");
+}
+
+/// A session of Axiom's own loop, as a host before decision 0023 kept it: every event is read as
+/// what it was, and its agents say in words that they cannot be spoken to, nor changed, nor told by
+/// another agent.
+#[tokio::test]
+async fn a_session_of_the_loop_is_read_and_its_agents_are_not_spoken_to() {
+    let mut t = T::new(&acp(&[])).await;
+    t.c.call(Call::Shutdown { force: true }).await.unwrap();
+    for _ in 0..1000 {
+        if !t.f.paths.token().exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let w = t.at("w");
+    let loop_ = json!({"harness": "axiom", "connection": "c_1", "model": "claude-x"});
+    let before = [
+        json!({"type": "agent.added", "agent": "a_loop", "name": "Planner", "execution": loop_,
+            "access": "read", "plan": true}),
+        json!({"type": "agent.added", "agent": "a_branch", "name": "Planner 2", "execution": loop_,
+            "access": "work", "from": {"agent": "a_loop", "item": "i_said", "with": true}}),
+        json!({"type": "run.started", "run": "r_1", "agent": "a_loop"}),
+        json!({"type": "item.started", "item": "i_said", "run": "r_1", "agent": "a_loop", "kind": "prompt"}),
+        json!({"type": "item.ended", "item": "i_said", "outcome": "completed", "text": "plan it"}),
+        json!({"type": "todo", "agent": "a_loop", "run": "r_1", "steps": [{"text": "Look", "state": "done"}]}),
+        json!({"type": "item.started", "item": "i_plan", "run": "r_1", "agent": "a_loop", "kind": "plan"}),
+        json!({"type": "item.ended", "item": "i_plan", "outcome": "completed", "text": "1. Do it."}),
+        json!({"type": "usage", "agent": "a_loop", "usage": {"input": 10, "output": 5},
+            "provenance": "reported", "of": "answer", "run": "r_1", "aside": true,
+            "on": {"harness": "axiom", "lane": "plan", "provider": "chatgpt", "connection": "c_1"}}),
+        json!({"type": "run.ended", "run": "r_1", "outcome": "completed"}),
+        json!({"type": "agent.changed", "agent": "a_loop", "execution": loop_, "access": "work"}),
+    ];
+    {
+        let mut j = axiom_journal::Journal::open(&t.f.paths.journal()).unwrap();
+        let events: Vec<Event> = before
+            .iter()
+            .zip(2..)
+            .map(|(b, seq)| Event { seq, at: 1, body: serde_json::from_value(b.clone()).unwrap() })
+            .collect();
+        j.append(&t.s, &events).unwrap();
+        let setup = |extra: Value| {
+            let mut s = json!({"name": "Planner", "execution": loop_, "access": "work",
+                "workspace": w, "instructions": [{"path": "AGENTS.md", "digest": "d1"}],
+                "trust": false});
+            s.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            s.to_string()
+        };
+        j.put_agent(
+            &t.s,
+            &AgentId("a_loop".into()),
+            &setup(json!({"plan": true, "planned": "i_plan"})),
+        )
+        .unwrap();
+        let branch =
+            json!({"from": {"agent": "a_loop", "turns": 2}, "apart": {"folder": w, "made": false}});
+        j.put_agent(&t.s, &AgentId("a_branch".into()), &setup(branch)).unwrap();
+        // Its conversation as its model had it.
+        let db = rusqlite::Connection::open(t.f.paths.journal()).unwrap();
+        db.execute("insert into message values(?, 'a_loop', 0, '{}')", [&t.s.0]).unwrap();
+    }
+    t.c = T::host(&t.f).await;
+    t.c.call(Call::Follow { session: t.s.clone(), after: 0 }).await.unwrap();
+    let (_, all) = t.until(|b| matches!(b, Body::AgentChanged { .. }).then_some(())).await;
+    assert_eq!(all.len(), before.len() + 1, "{all:#?}");
+    for (b, was) in all[1..].iter().zip(&before) {
+        assert!(!matches!(b, Body::Unknown(_)), "{b:?}");
+        assert_eq!(&serde_json::to_value(b).unwrap(), was);
+    }
+    assert!(all.iter().any(|b| matches!(b, Body::ItemStarted { kind: ItemKind::Plan, .. })));
+    assert!(all.iter().any(|b| matches!(b, Body::Todo { steps, .. } if steps.len() == 1)));
+    assert!(all.iter().any(|b| matches!(b, Body::Usage { aside: true, .. })));
+    assert!(all.iter().any(|b| matches!(b, Body::AgentAdded { from: Some(_), plan: false, .. })));
+    for a in ["a_loop", "a_branch"] {
+        let (session, agent) = (t.s.clone(), AgentId(a.into()));
+        let said = Call::Prompt { session, agent, text: "go on".into(), key: None };
+        let e = t.c.call(said).await.unwrap_err().to_string();
+        assert!(e.contains("Axiom's own loop") && e.contains("cannot be spoken to"), "{a}: {e}");
+        let set = Call::AgentSet {
+            session: t.s.clone(),
+            agent: AgentId(a.into()),
+            execution: None,
+            access: Some(Access::Read),
+        };
+        let e = t.c.call(set).await.unwrap_err().to_string();
+        assert!(e.contains("Axiom runs no model itself"), "{a}: {e}");
+    }
+    // Nothing began, and nothing was made for it.
+    assert_eq!(t.c.call(Call::Status {}).await.unwrap()["runs"], 0);
+    assert!(!t.f.dir.path().join("home/.axiom-work").exists());
+    let v = t.c.call(Call::SessionList { limit: 1, offset: 0 }).await.unwrap();
+    assert_eq!(v[0]["id"], t.s.0.as_str());
+}
+
+/// What an agent's program runs is listed while it runs (W-38), and there is nothing to stop of it
+/// but the program: Axiom's own agents' commands went with its loop (decision 0023).
+#[tokio::test]
+async fn what_a_program_runs_is_listed() {
+    let mut t = T::new(&acp(&[hear("go"), words("Done."), end(2, "end_turn")])).await;
+    assert_eq!(t.c.call(Call::Jobs {}).await.unwrap(), json!([]));
+    let a = t.agent("goose", Access::Ask).await;
+    t.prompt(&a, "go").await;
+    t.allow_start().await;
+    t.ended_with(Outcome::Completed).await;
+    let all: Vec<JobInfo> = serde_json::from_value(t.c.call(Call::Jobs {}).await.unwrap()).unwrap();
+    assert_eq!(all.len(), 1, "{all:?}");
+    let j = &all[0];
+    assert_eq!((&j.session, &j.agent, j.job, j.command.as_str()), (&t.s, &a, 0, "Goose"));
+    assert!(j.ended.is_none() && j.last.is_empty() && j.age < 60);
+    assert!(j.processes.first().is_some_and(|p| p.name.contains("goose")), "{j:?}");
+    let stop = Call::JobStop { session: t.s.clone(), agent: a.clone(), job: 0 };
+    let e = t.c.call(stop).await.unwrap_err();
+    assert!(e.to_string().contains("ends with the program"), "{e}");
+    // Its program ends, and with it what is listed.
+    let set = Call::AgentSet { session: t.s.clone(), agent: a, execution: None, access: None };
+    t.c.call(set).await.unwrap();
+    let mut left = json!([1]);
+    for _ in 0..500 {
+        left = t.c.call(Call::Jobs {}).await.unwrap();
+        if left == json!([]) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(left, json!([]));
 }
 
 #[tokio::test]
@@ -497,7 +639,6 @@ async fn it_is_stopped() {
         agent: a,
         execution: None,
         access: Some(Access::Ask),
-        plan: None,
     };
     let mut r = t.c.call(set.clone()).await;
     for _ in 0..100 {
@@ -678,24 +819,13 @@ async fn a_second_account_is_kept_apart() {
         (Some("claude-code"), None, None)
     );
     let with = |t: &T, harness: &str, access, connection: &str| match t.add(harness, access, true) {
-        Call::AgentAdd {
-            session,
-            name,
-            execution,
-            access,
-            trust,
-            instructions,
-            apart,
-            plan: _,
-        } => Call::AgentAdd {
+        Call::AgentAdd { session, name, execution, access, trust, apart } => Call::AgentAdd {
             session,
             name,
             execution: Execution { connection: Some(connection.into()), ..execution },
             access,
             trust,
-            instructions,
             apart,
-            plan: false,
         },
         _ => panic!(),
     };
@@ -745,7 +875,6 @@ async fn a_second_account_is_kept_apart() {
             ..Execution::default()
         }),
         access: None,
-        plan: None,
     };
     let (to_more, to_first) = (set(Some(&more)), set(None));
     for (call, dir) in [(to_more, Some(more)), (to_first, None)] {
@@ -1477,7 +1606,6 @@ async fn a_harness_agent_is_spoken_to_and_stopped_while_it_works() {
         agent: a.clone(),
         execution: None,
         access: Some(Access::Read),
-        plan: None,
     };
     let e = t.c.call(set.clone()).await.unwrap_err();
     assert!(e.to_string().contains("at work"), "{e}");
@@ -1875,9 +2003,7 @@ async fn a_killed_host_leaves_no_harness_running() {
         execution: Execution { harness, ..Execution::default() },
         access: Access::Ask,
         trust: true,
-        instructions: vec![],
         apart: false,
-        plan: false,
     };
     let agent = AgentId(c.call(call).await.unwrap()["agent"].as_str().unwrap().into());
     c.call(Call::Prompt { session: session.clone(), agent, text: "go".into(), key: None })
@@ -2130,7 +2256,6 @@ async fn the_limits_that_are_told_are_those_that_are_kept_for_harnesses() {
     whats.dedup();
     assert_eq!(whats.len(), told.len());
     assert!(told.iter().all(|l| l.unit != Unit::Unknown && l.most != Some(0)));
-    assert_eq!(most("Output tokens"), None);
 
     let code = |r| refused(r).code;
     // Messages: as long as may be, and as many as may wait for an agent that is at work.

@@ -59,9 +59,10 @@ const OPEN_TABLE: &str = "create table open(
        session text not null references session(id) on delete cascade,
        kind integer not null, id text not null, seq integer not null,
        primary key(session, kind, id)) without rowid;";
-/// Beside the events, what only the host needs: how each agent is set up, its conversation as the
-/// model has it (its own words must go back to it byte for byte), and the audit record. A message
-/// or a setup goes with its session; the audit record stays.
+/// Beside the events, what only the host needs: how each agent is set up, and the audit record. A
+/// setup goes with its session; the audit record stays. `message` held the conversation of an agent
+/// of Axiom's own loop as its model had it, before decision 0023: nothing writes it any more, and
+/// it goes with its session.
 const HOST_TABLES: &str = "create table agent(
        session text not null references session(id) on delete cascade,
        id text not null, setup text not null,
@@ -591,39 +592,6 @@ impl Journal {
         })
     }
 
-    /// Adds to an agent's conversation. `n` is its next number, from 0: a gap or a repeat is refused.
-    /// What was `heard` with it waits no longer: both or neither. Whether it was added: what has been
-    /// taken back is not.
-    pub fn put_message(
-        &mut self,
-        id: &SessionId,
-        agent: &AgentId,
-        n: u64,
-        body: &str,
-        heard: Option<&ItemId>,
-    ) -> Result<bool> {
-        self.commit(Durability::Intent, |j| {
-            let have =
-                j.db.prepare_cached("select count(*) from message where session=? and agent=?")?
-                    .query_row(params![id.0, agent.0], |r| r.get(0).map(as_u64))?;
-            if have != n {
-                return Err(Error::Damaged(format!("message {n} where {have} is next")));
-            }
-            if let Some(i) = heard {
-                let waited = j
-                    .db
-                    .prepare_cached("delete from pending where session=? and agent=? and item=?")?
-                    .execute(params![id.0, agent.0, i.0])?;
-                if waited == 0 {
-                    return Ok(false);
-                }
-            }
-            j.db.prepare_cached("insert into message(session, agent, n, body) values(?,?,?,?)")?
-                .execute(params![id.0, agent.0, as_i64(n), body])?;
-            Ok(true)
-        })
-    }
-
     /// Adds to the audit record, on the drive before this returns. `seq` follows the last.
     pub fn put_audit(&mut self, seq: u64, body: &str) -> Result<()> {
         self.commit(Durability::Intent, |j| {
@@ -687,22 +655,6 @@ impl Reader {
             self.db.prepare_cached("select id, setup from agent where session=? order by id")?;
         let rows = q.query_map([&id.0], |r| Ok((AgentId(r.get(0)?), r.get(1)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
-    }
-    /// An agent's conversation, in order.
-    pub fn messages(&self, id: &SessionId, agent: &AgentId) -> Result<Vec<String>> {
-        let mut q = self
-            .db
-            .prepare_cached("select n, body from message where session=? and agent=? order by n")?;
-        let rows = q.query_map(params![id.0, agent.0], |r| Ok((as_u64(r.get(0)?), r.get(1)?)))?;
-        let mut out = Vec::new();
-        for r in rows {
-            let (n, body) = r?;
-            if n != out.len() as u64 {
-                return Err(Error::Damaged(format!("message {} is missing", out.len())));
-            }
-            out.push(body);
-        }
-        Ok(out)
     }
     /// What was said on an agent's wire, as far as it is kept, in order.
     pub fn frames(&self, id: &SessionId, agent: &AgentId) -> Result<Vec<String>> {

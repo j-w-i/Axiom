@@ -32,7 +32,7 @@ const TOGETHER: usize = 64;
 /// Says that text is being dropped, until the item ends and the number is known.
 const CUT: &str = "\n[more is not kept]";
 
-pub use axiom_engine::Say;
+pub use crate::said::Say;
 
 pub enum Joined {
     Yes,

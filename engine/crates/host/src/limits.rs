@@ -4,14 +4,9 @@ use std::time::Duration;
 
 use axiom_journal::FRAMES;
 use axiom_proto::{Limit, Unit, limits as wire};
-use axiom_tools::{copy, jobs};
+use axiom_tools::copy;
 
 use crate::{agents, connections, delegated, peers, server};
-
-/// Of a run of Axiom's own agents.
-pub fn run() -> axiom_engine::Limits {
-    axiom_engine::Limits::default()
-}
 
 /// Of an installed program that is an agent.
 pub fn program() -> axiom_harness::Limits {
@@ -24,13 +19,12 @@ pub fn copied() -> copy::Most {
 }
 
 pub fn kept() -> Vec<Limit> {
-    let (run, program, copied) = (run(), program(), copied());
+    let (program, copied) = (program(), copied());
     let n = |of: &str, what: &str, most: usize| one(of, what, most as u64, Unit::Count);
     let bytes = |of: &str, what: &str, most: u64| one(of, what, most, Unit::Bytes);
     let time = |of: &str, what: &str, most: Duration| one(of, what, most.as_secs(), Unit::Seconds);
     let none = |l: Limit, there: bool| Limit { most: l.most.filter(|_| there), ..l };
-    let (r, p, a, s, f, h) = (
-        "A run of Axiom's own agents",
+    let (p, a, s, f, h) = (
         "An installed program's agent",
         "Agents together",
         "What is said and kept",
@@ -38,14 +32,6 @@ pub fn kept() -> Vec<Limit> {
         "The host",
     );
     vec![
-        n(r, "Steps, each an answer of the model", run.steps as usize),
-        time(r, "Time, without waiting for you", run.time),
-        none(
-            one(r, "Output tokens", run.output_tokens.unwrap_or(0), Unit::Count),
-            run.output_tokens.is_some(),
-        ),
-        time(r, "One command", Duration::from_secs(axiom_tools::COMMAND)),
-        n(r, "Commands in the background", jobs::MOST),
         none(
             time(
                 p,
@@ -69,11 +55,9 @@ pub fn kept() -> Vec<Limit> {
         n(s, "Messages that wait for an agent at work", agents::INBOX),
         bytes(s, "One message to an agent", wire::TEXT as u64),
         bytes(s, "One message from an agent to another", peers::TEXT as u64),
-        bytes(s, "One file of a folder's instructions", agents::INSTRUCTIONS),
         bytes(s, "One part of an answer", wire::TEXT as u64),
         bytes(s, "What a tool is given, and what it gives", wire::VALUE as u64),
         bytes(s, "What a request is about", wire::LONG as u64),
-        bytes(f, "A file an agent reads or changes", axiom_tools::LARGEST),
         n(f, "Files in an agent's copy of a folder", copied.files),
         bytes(f, "An agent's copy of a folder", copied.bytes),
         bytes(f, "A file that is applied from a copy", copy::LARGEST),
@@ -95,10 +79,6 @@ mod tests {
     fn each_is_of_what_it_says() {
         let all = kept();
         for (what, most) in [
-            ("answer of the model", u64::from(run().steps)),
-            ("without waiting", run().time.as_secs()),
-            ("One command", axiom_tools::COMMAND),
-            ("in the background", jobs::MOST as u64),
             ("Silence", program().silence.map_or(0, |s| s.as_secs())),
             ("Nothing to do", delegated::IDLE.as_secs()),
             ("last messages", FRAMES),
@@ -107,11 +87,9 @@ mod tests {
             ("in a row", u64::from(server::WAKES)),
             ("Runs at once", server::RUNS as u64),
             ("from an agent to another", peers::TEXT as u64),
-            ("instructions", agents::INSTRUCTIONS),
             ("part of an answer", wire::TEXT as u64),
             ("a tool is given", wire::VALUE as u64),
             ("a request is about", wire::LONG as u64),
-            ("reads or changes", axiom_tools::LARGEST),
             ("Files in an agent's copy", copied().files as u64),
             ("An agent's copy of a folder", copied().bytes),
             ("applied from a copy", copy::LARGEST),
