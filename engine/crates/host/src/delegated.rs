@@ -13,7 +13,7 @@ use axiom_engine::{Deed, Ended, FROM_AGENT, Refused, Say, Stage, Word, said};
 use axiom_harness::{
     Answer, By, Caps, ChoiceKind, Diff, Done, Error, Event, Events, Frame, Frames, Gone, Handle,
     Harness, KNOWN, Kind, Level, Lost, Name, Names, NotFound, Program, Progress, Prompts, Question,
-    Ready, Server, Settled, Site, Start, Trust, Why, find, find::take,
+    Ready, Server, Settled, Site, Start, Took, Trust, Why, find, find::take,
 };
 use axiom_policy::{
     Access, Approval, Ask, Place, Reach, Unsandboxed, audit::Containment, rules::Decision,
@@ -635,7 +635,7 @@ impl Attempt {
                 }
             }
             match self.give(&mut words).await? {
-                Given::Taken => {}
+                Given::Taken(_) => {}
                 // All of it was taken back: there is nothing to wait for.
                 Given::Nothing => continue,
                 Given::NotNow => {
@@ -700,9 +700,9 @@ impl Attempt {
             }
         };
         match r {
-            Ok(_) => {
+            Ok(took) => {
                 words.clear();
-                Ok(Given::Taken)
+                Ok(Given::Taken(took == Took::Began))
             }
             Err(e) => {
                 for (item, text) in words.iter() {
@@ -727,6 +727,8 @@ impl Attempt {
         cancel: &mut watch::Receiver<bool>,
     ) -> Result<Done, Stop> {
         let mut stopping = false;
+        // Ends of turns before the one it is in now, still to come.
+        let mut behind = 0usize;
         loop {
             if let Some(d) = self.early.take() {
                 return Ok(d);
@@ -742,6 +744,7 @@ impl Attempt {
                 e = self.events.next() => match e {
                     None => return Err(Stop::Failed(format!("{} ended", self.name))),
                     Some(Event::Closed(g)) => return Err(Stop::Gone(g)),
+                    Some(Event::Done(_)) if behind > 0 => behind -= 1,
                     Some(Event::Done(d)) => return Ok(d),
                     Some(e) => self.tell(e).await?,
                 },
@@ -751,8 +754,14 @@ impl Attempt {
                         continue;
                     }
                     words.push((item, w.text));
-                    // What it cannot hear now it is told after this turn.
-                    self.give(words).await?;
+                    // What it cannot hear now it is told after this turn. If it began a turn of its
+                    // own, the one it was given in had ended: that end, told now or still to come,
+                    // is not the end of this one.
+                    if let Given::Taken(true) = self.give(words).await?
+                        && self.early.take().is_none()
+                    {
+                        behind += 1;
+                    }
                 }
                 Some(a) = self.asked.join_next(), if !self.asked.is_empty() => {
                     if let Ok((q, id, ask, approval)) = a {
@@ -1126,7 +1135,8 @@ impl Attempt {
 
 /// What came of telling a program what waits.
 enum Given {
-    Taken,
+    /// Whether it began a turn of its own.
+    Taken(bool),
     NotNow,
     /// Nothing waited any more.
     Nothing,
