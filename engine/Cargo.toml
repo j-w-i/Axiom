@@ -50,3 +50,8 @@ print_stderr = "deny"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Files and lines in backtraces, without what a debugger needs: test binaries are about half as
+# large and link faster. A debugger can still be had with CARGO_PROFILE_DEV_DEBUG=true.
+[profile.dev]
+debug = "line-tables-only"
