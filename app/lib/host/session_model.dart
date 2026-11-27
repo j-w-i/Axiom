@@ -93,6 +93,10 @@ class AgentModel extends ChangeNotifier {
   /// It works in a copy of the folder of its own.
   final bool apart;
 
+  /// It ran in Axiom's own loop, in a session of before decision 0023: what it did is read, and it
+  /// cannot be spoken to, changed or told by another.
+  bool get loop => execution.harness == 'axiom';
+
   /// The run it is in.
   String? run;
   final String? parent;

@@ -24,7 +24,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'shot.dart';
 
-const x = Execution(harness: 'axiom', model: 'm', connection: 'c');
+const x = Execution(harness: 'dsh', model: 'm', connection: 'c');
 
 /// A conversation with an agent that can be spoken to and asks something long.
 SessionModel talk({int said = 1, bool asks = true}) {

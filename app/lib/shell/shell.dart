@@ -825,11 +825,7 @@ AgentView viewOf(AgentModel a, HostStore s) {
     name: a.name,
     state: stateOf(a),
     // What chooses its model itself is named instead.
-    model: oneLine(
-      modelOf(a.execution, s) ??
-          (a.execution.harness == 'axiom' ? '' : s.harnessName(a.execution.harness)),
-      60,
-    ),
+    model: oneLine(modelOf(a.execution, s) ?? s.harnessName(a.execution.harness), 60),
     harness: s.harnessName(a.execution.harness),
     service: markOf(a.execution.provider, a.execution.model, a.execution.harness),
     connection: _accountOf(a.execution, s) ?? '',
@@ -1584,7 +1580,7 @@ class _Display extends StatelessWidget {
                                 onPath(path, line, a.apart ? a.id : null);
                               }
                             },
-                      onQuote: acts ? (q) => drafts.of(session.id, a.id).add(q) : null,
+                      onQuote: acts && !a.loop ? (q) => drafts.of(session.id, a.id).add(q) : null,
                     ),
                   ),
                 ),
@@ -1783,7 +1779,8 @@ class _Display extends StatelessWidget {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (!acts)
+          // What it runs on is not chosen beside its words: it is said here.
+          if (!acts || a.loop)
             Flexible(
               child: Text(
                 [

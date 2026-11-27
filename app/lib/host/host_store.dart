@@ -666,7 +666,7 @@ class HostStore extends ChangeNotifier {
   Future<void> removeCopy(String session, String agent, {required bool lose}) =>
       _live.call('copy.remove', {'session': session, 'agent': agent, 'lose': lose}, _long);
 
-  /// Accounts that Axiom's own loop can use: not those of programs.
+  /// Accounts whose models a harness runs: not those of programs.
   List<Connection> get own => [
     for (final c in connections)
       if (c.signIn == null) c,
@@ -683,7 +683,7 @@ class HostStore extends ChangeNotifier {
 
   /// As a person knows it.
   String harnessName(String id) => id == 'axiom'
-      ? 'Axiom'
+      ? 'Axiom\'s own, of before'
       : harnesses.where((h) => h.id == id).firstOrNull?.name ??
             (id.startsWith('p_') ? 'a program that was removed' : id);
 

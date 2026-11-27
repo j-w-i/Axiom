@@ -182,9 +182,7 @@ class _TalkState extends State<Talk> {
 
   Widget _access(HostStore s, AgentModel a) {
     final x = a.execution;
-    final program = x.harness == 'axiom'
-        ? null
-        : s.harnesses.where((h) => h.id == x.harness).firstOrNull;
+    final program = s.harnesses.where((h) => h.id == x.harness).firstOrNull;
     return AccessKey(
       a.access ?? Access.ask,
       can: program?.access ?? Access.values,
@@ -300,15 +298,18 @@ class _TalkState extends State<Talk> {
               ),
             Composer(
               key: ValueKey(a.id),
-              placeholder: works
+              placeholder: a.loop
+                  ? 'This agent ran in Axiom\'s own loop, which is no more. It can be read, and '
+                        'not spoken to.'
+                  : works
                   ? 'Message ${a.name}. Sent before its next step'
                   : 'Message ${a.name}',
               action: works ? 'Queue' : 'Send',
-              enabled: widget.live,
+              enabled: widget.live && !a.loop,
               onStop: widget.onStop,
               leading: [
-                _model(context, s, a),
-                _access(s, a),
+                // What it runs on, and what it may do, cannot be changed either.
+                if (!a.loop) ...[_model(context, s, a), _access(s, a)],
                 if (a.context != null)
                   ContextGauge(
                     ContextView(

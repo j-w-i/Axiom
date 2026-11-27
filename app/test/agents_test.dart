@@ -38,6 +38,7 @@ import 'shot.dart';
 class Asked extends HostStore {
   Asked() : super(paths: HostPaths('/nonexistent'), binary: null, spawn: false) {
     phase = HostPhase.connected;
+    harnesses = const [dsh];
   }
   final calls = <List<Object?>>[];
   Object? failure;
@@ -414,8 +415,20 @@ class Asked extends HostStore {
 }
 
 const key = Connection('c1', 'Mine', 'anthropic', secret: true);
+
+/// Who runs the models of accounts unless another is chosen (decision 0023).
+const dsh = HarnessInfo(
+  'dsh',
+  'DeepSeek Harness',
+  program: '/usr/local/bin/dsh',
+  access: [Access.read, Access.ask, Access.work],
+  runs: ['anthropic', 'openai', 'openrouter', 'gemini', 'deepseek', 'lm-studio'],
+  chosen: true,
+);
+
+/// An account's model, as the host keeps an agent of it: by the harness that runs it.
 const x = Execution(
-  harness: 'axiom',
+  harness: 'dsh',
   provider: 'anthropic',
   model: 'claude-opus-5-5',
   connection: 'c1',
@@ -796,7 +809,7 @@ void main() {
         AgentChanged(
           'a',
           Execution(
-            harness: 'axiom',
+            harness: 'dsh',
             provider: 'anthropic',
             model: 'claude-haiku-5-5',
             connection: 'c1',
@@ -2463,7 +2476,7 @@ void main() {
           const AgentChanged(
             'a',
             Execution(
-              harness: 'axiom',
+              harness: 'dsh',
               provider: 'anthropic',
               model: 'claude-opus-5-5',
               connection: 'c1',
@@ -2574,7 +2587,7 @@ void main() {
             9,
             const AgentChanged(
               'a',
-              Execution(harness: 'axiom', model: 'claude-opus-5-5', connection: 'c1'),
+              Execution(harness: 'dsh', model: 'claude-opus-5-5', connection: 'c1'),
               Access.ask,
             ),
           ),
@@ -2627,36 +2640,80 @@ void main() {
     });
   });
 
-  testWidgets('a plan handed in before is shown whole, and nothing offers to accept it', (t) async {
-    // Axiom's own loop could be asked for a plan first (decision 0023 took it away). What it handed
-    // in is read as it was; what said it was asked for one is decoded and left.
-    final s = await shell(t, session: working(access: Access.read));
-    final m = s.current!, run = m.agents['a']!.run!;
-    var n = m.seq + 1;
-    Event e(Body b) => Event(n, n++, b);
-    m.apply([
-      e(
-        Body.decode({
-          'type': 'agent.changed',
-          'agent': 'a',
-          'execution': x.encode(),
-          'access': 'read',
-          'plan': true,
-        }),
-      ),
-      e(ItemStarted('p9', run, 'a', ItemKind.plan, '', null)),
-      e(const ItemEnded('p9', Outcome.completed, '## First\n\n1. Make `n.txt`.', null)),
-      e(RunEnded(run, Outcome.completed, null)),
-    ]);
+  testWidgets('an agent of Axiom\'s own loop is read as it was, and cannot be spoken to', (
+    t,
+  ) async {
+    // Decision 0023 removed the loop. What its agents did is read: a plan it handed in, its list,
+    // what it used; what said it was asked for a plan first is decoded and left.
+    final s = await shell(t);
+    var n = 0;
+    Event e(Body b) => Event(++n, n, b);
+    final m = SessionModel('s')
+      ..apply([
+        e(const SessionCreated('Fix the cache', '/w')),
+        e(
+          Body.decode({
+            'type': 'agent.added',
+            'agent': 'a',
+            'name': 'Lead',
+            'execution': {
+              'harness': 'axiom',
+              'provider': 'anthropic',
+              'model': 'claude-opus-5-5',
+              'connection': 'c1',
+            },
+            'access': 'read',
+            'plan': true,
+          }),
+        ),
+        e(const RunStarted('r', 'a')),
+        e(const ItemStarted('p', 'r', 'a', ItemKind.prompt, '', null)),
+        e(const ItemEnded('p', Outcome.completed, 'Make the cache forget.', null)),
+        e(const ItemStarted('p9', 'r', 'a', ItemKind.plan, '', null)),
+        e(const ItemEnded('p9', Outcome.completed, '## First\n\n1. Make `n.txt`.', null)),
+        e(const TodoSaid('a', [Todo('Forget the old keys', TodoState.doing)])),
+        e(
+          UsageReported(
+            'a',
+            Usage.decode({'input': 10, 'context': .42}),
+            Known.reported,
+            aside: true,
+          ),
+        ),
+        e(const RunEnded('r', Outcome.completed, null)),
+      ]);
+    s
+      ..current = m
+      ..notifyListeners();
     await settled(t);
     await t.pump(const Duration(seconds: 1));
     expect(m.unknown, 0);
+    expect(m.agents['a']!.loop, isTrue);
     expect(find.text('Plan'), findsOneWidget);
     expect(find.textContaining('First', findRichText: true), findsWidgets);
     expect(find.textContaining('Plan ready', findRichText: true), findsNothing);
     expect(find.widgetWithText(AxButton, 'Accept'), findsNothing);
-    await press(t, find.bySemanticsLabel(RegExp('^Access: ')));
-    expect(find.bySemanticsLabel('Plan first'), findsNothing);
+    // It is said plainly where it would be written to, and nothing there offers to send.
+    const plainly =
+        'This agent ran in Axiom\'s own loop, which is no more. It can be read, and not spoken to.';
+    expect(find.bySemanticsLabel(plainly), findsOneWidget);
+    expect(find.byType(ExecutionKey), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('^Access: ')), findsNothing);
+    await snap(t, 'loop-of-before');
+    expect(find.text('Opus 5.5   Axiom\'s own, of before   Mine'), findsOneWidget);
+    await t.enterText(field(plainly), 'Go on.');
+    await settled(t);
+    final send = find.byWidgetPredicate((w) => w is AxButton && w.label == 'Send');
+    expect(t.widget<AxButton>(send).onPressed, isNull);
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await settled(t);
+    expect(s.calls.where((c) => c.first == 'prompt' || c.first == 'set'), isEmpty);
+    expect(find.text('Quote'), findsNothing);
+    // Its list is beside it, as it was.
+    expect(find.textContaining('Forget the old keys', findRichText: true), findsNothing);
+    await press(t, find.bySemanticsLabel('Show the panel'));
+    expect(find.textContaining('Forget the old keys', findRichText: true), findsWidgets);
   });
 
   testWidgets('what an agent says it means to do ticks off beside it', (t) async {
