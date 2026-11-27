@@ -1029,13 +1029,11 @@ sealed class Body {
             ),
             _ => null,
           },
-          plan: j['plan'] as bool? ?? false,
         ),
         'agent.changed' => AgentChanged(
           j['agent']! as String,
           Execution.decode(j['execution']! as Json),
           j['access'] == null ? null : _enum(Access.values, j['access'], Access.unknown),
-          plan: j['plan'] as bool? ?? false,
         ),
         'agent.state' => AgentStateChanged(
           j['agent']! as String,
@@ -1150,11 +1148,7 @@ class AgentAdded extends Body {
     this.access,
     this.apart = false,
     this.from,
-    this.plan = false,
   });
-
-  /// It only reads, and hands in a plan.
-  final bool plan;
 
   /// It works in a copy of the folder of its own.
   final bool apart;
@@ -1169,10 +1163,7 @@ class AgentAdded extends Body {
 
 /// What it runs on or may do is another from here on.
 class AgentChanged extends Body {
-  const AgentChanged(this.agent, this.execution, this.access, {this.plan = false});
-
-  /// It only reads, and hands in a plan.
-  final bool plan;
+  const AgentChanged(this.agent, this.execution, this.access);
   final String agent;
   final Execution execution;
   final Access? access;

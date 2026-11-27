@@ -195,13 +195,7 @@ class _StartPageState extends State<StartPage> {
                 d.access,
                 can: d.can,
                 of: other?.name ?? 'Axiom',
-                plan: d.plan,
-                plans: d.plans,
-                onChanged: (v, plan) => d.change(() {
-                  d
-                    ..access = v
-                    ..plan = plan;
-                }),
+                onChanged: (v) => d.change(() => d.access = v),
               ),
           ],
         ),
@@ -213,7 +207,7 @@ class _StartPageState extends State<StartPage> {
             runSpacing: 2,
             children: [
               if (!adds) _FolderKey(d),
-              if (d.access != Access.read || d.plan)
+              if (d.access != Access.read)
                 AxSelect<bool>(
                   label: 'Works in',
                   quiet: true,
