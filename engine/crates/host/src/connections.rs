@@ -532,8 +532,9 @@ mod tests {
         assert_eq!((all.len(), all[0].provider.as_str(), all[0].secret), (1, "chatgpt", true));
         assert!(all[0].problem.as_deref().is_some_and(|p| p.contains("Remove this account")));
         let refused = [c.client("c_plan").map(drop), c.given("c_plan", "gpt-6").map(drop)];
-        for e in refused {
-            assert!(!format!("{:?}", e.unwrap_err()).contains(CANARY));
+        for (e, why) in refused.into_iter().zip(["sign in with ChatGPT", "its own program"]) {
+            let e = format!("{:?}", e.unwrap_err());
+            assert!(e.contains(why) && !e.contains(CANARY), "{e}");
         }
         c.remove("c_plan").unwrap();
         assert!(c.list().is_empty() && t.vault.get("c_plan").unwrap().is_none());
