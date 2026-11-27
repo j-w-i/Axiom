@@ -1,15 +1,14 @@
 //! Agents that work apart, through the real socket: their copy of the folder is made, worked in, and
 //! brought in as a person says. Each agent is a program of the person's own that plays a script
 //! (`harness/tests/fake`): what it is told, it runs with `/bin/sh` where it was started, as a
-//! harness's own tool would. No real harness is run. What only Axiom's own loop does in a copy is in
-//! `with_the_loop`, whose model is a server that answers from a script; it goes with the loop
-//! (decision 0023).
+//! harness's own tool would. No real harness is run.
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    process::Command,
     sync::Arc,
     time::Duration,
 };
@@ -20,11 +19,26 @@ use serde_json::{Value, json};
 
 mod common;
 use common::*;
-#[path = "common/apart.rs"]
-mod apart;
-#[path = "../../engine/tests/common/server.rs"]
-mod server;
-use apart::{file, git, paths, seen};
+
+fn git(dir: &Path, args: &[&str]) {
+    let o = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+}
+fn seen(f: CopyFile) -> CopySeen {
+    CopySeen { path: f.path, digest: f.digest, run: f.run, there: f.there }
+}
+fn file<'a>(c: &'a CopyChanges, p: &str) -> &'a CopyFile {
+    c.files.iter().find(|f| f.path == p).unwrap_or_else(|| panic!("{p}: {c:?}"))
+}
+fn paths(c: &CopyChanges) -> Vec<(&str, &str)> {
+    c.files.iter().map(|f| (f.path.as_str(), f.what.as_str())).collect()
+}
 
 const FAKE: &str = env!("CARGO_BIN_EXE_host-fake-agent");
 
@@ -805,116 +819,4 @@ async fn it_is_not_stopped_in_the_middle() {
     let _ = bring.await;
     let (_, v) = record_of(&saved(&records(&t)));
     assert_eq!(v["last"]["items"][0]["path"], "a.txt");
-}
-
-/// What only Axiom's own loop does in a copy: it is told of it, its tools and sandbox are held to it,
-/// and telling another agent is judged by where each works. A harness is told nothing of it and is
-/// not held to it (decision 0014), and telling a harness's agent is always asked about. These go
-/// with the loop (decision 0023).
-mod with_the_loop {
-    use super::apart::T;
-    use super::server::*;
-    use super::*;
-
-    #[tokio::test]
-    async fn it_is_told_of_its_copy_and_cannot_leave_it() {
-        let mut t = T::new(vec![]).await;
-        t.write("a.txt", "one\n");
-        let a = t.agent("Builder", Access::Work, true).await;
-        t.does(&a, "true").await;
-        assert!(t.server.requests()[0].to_string().contains("a copy of the project's folder"));
-        // It cannot reach the folder by itself.
-        let there = t.path("evil");
-        t.does(
-            &a,
-            &format!("echo x > {0}; cat {1} > stolen", there.display(), t.path("a.txt").display()),
-        )
-        .await;
-        assert!(!there.exists());
-        assert_eq!(t.copied(&a, "stolen").unwrap_or_default(), "");
-    }
-
-    #[tokio::test]
-    async fn its_tools_keep_the_folders_rules_in_a_copy() {
-        let mut t = T::new(vec![]).await;
-        t.write("secret.txt", "SECRET");
-        t.write("a.txt", "one");
-        t.write(
-            ".axiom/policy.toml",
-            "version = 1\n[[rule]]\nid = 's'\ntool = 'read'\npaths = ['secret.txt']\ndecision = 'deny'\n\
-             [[rule]]\nid = 'w'\ntool = 'write'\npaths = ['a.txt']\ndecision = 'deny'\n",
-        );
-        t.write(".gitignore", ".axiom\n");
-        let a = t.agent("Builder", Access::Work, true).await;
-        t.write("b.txt", "two");
-        let write = |p: &str| json!({"path": p, "content": "agent"}).to_string();
-        t.server.add(calls(&[
-            ("c1", "read", r#"{"path":"a.txt"}"#),
-            ("c2", "read", r#"{"path":"b.txt"}"#),
-        ]));
-        t.server.add(calls(&[
-            ("c3", "write", &write("a.txt")),
-            ("c4", "write", &write("b.txt")),
-            ("c5", "shell", r#"{"command":"cat secret.txt > got; true"}"#),
-        ]));
-        t.server.add(text(&["done"]));
-        t.tell(&a).await.unwrap();
-        assert_eq!(t.ended().await.0, Outcome::Completed);
-        assert_eq!(t.copied(&a, "got").as_deref(), Some(""));
-        assert_eq!(t.copied(&a, "a.txt").as_deref(), Some("one"));
-        assert_eq!(t.copied(&a, "b.txt").as_deref(), Some("agent"));
-    }
-
-    /// Who works in a copy does not get the folder changed by telling one who does not.
-    #[tokio::test]
-    async fn telling_one_that_works_in_the_folder_is_asked_about() {
-        let mut t = T::new(vec![]).await;
-        t.write("a.txt", "one");
-        let a = t.agent("Apart", Access::Work, true).await;
-        t.agent("Inside", Access::Work, false).await;
-        t.agent("Looks", Access::Read, false).await;
-        t.agent("Also", Access::Work, true).await;
-        for (name, asks) in [("Inside", true), ("Looks", false), ("Also", false)] {
-            let args = json!({"do": "tell", "name": name, "text": "do it"}).to_string();
-            t.server.add(calls(&[("c1", "agent", &args)]));
-            for _ in 0..4 {
-                t.server.add(text(&["done"]));
-            }
-            t.tell(&a).await.unwrap();
-            let mut asked = false;
-            let (mut runs, mut begun) = (0, false);
-            loop {
-                let m = t.c.next_within(LONG).await.unwrap().expect("more");
-                let Message::Events { events, .. } = m else { continue };
-                for e in events {
-                    match e.body {
-                        Body::RequestOpened { request, digest, scope, .. } => {
-                            asked = true;
-                            assert!(scope.contains(name), "{scope}");
-                            let session = t.s.clone();
-                            let answer = Answer::Deny;
-                            t.c.call(Call::Answer {
-                                session,
-                                request,
-                                answer,
-                                digest,
-                                words: None,
-                            })
-                            .await
-                            .unwrap();
-                        }
-                        Body::RunStarted { .. } => (runs, begun) = (runs + 1, true),
-                        Body::RunEnded { .. } => runs -= 1,
-                        _ => {}
-                    }
-                }
-                if begun && runs == 0 {
-                    break;
-                }
-            }
-            assert_eq!(asked, asks, "{name}");
-            quiet(&mut t.c).await;
-            t.server.clear();
-        }
-    }
 }
