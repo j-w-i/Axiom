@@ -274,8 +274,12 @@ class StartDraft extends ChangeNotifier {
   /// A model of an account, not a program's own.
   bool get ofAccounts => runsAccounts(store, harness);
 
-  /// The folder's own settings for that may take effect.
-  bool trust = false;
+  /// The folder's own settings for that may take effect: said for one folder and what runs it, and
+  /// for no other.
+  bool get trust => _trust != null && _trust == _now;
+  set trust(bool yes) => _trust = yes ? _now : null;
+  (String, String?)? _trust;
+  (String, String?) get _now => (folder.text.trim(), delegated?.id);
 
   /// Whether what runs it cannot be told to ignore the folder's own settings, as it is set up now.
   bool get needsTrust {
@@ -479,6 +483,8 @@ class StartDraft extends ChangeNotifier {
     try {
       final text = say.text.trim(), where = wholePath(folder.text.trim());
       final other = !ofAccounts, written = model.text.trim();
+      // As it was when Start was pressed.
+      final trusted = (needsTrust || other) && trust;
       final x = Execution(
         harness: harness,
         provider: other ? null : c!.provider,
@@ -487,7 +493,7 @@ class StartDraft extends ChangeNotifier {
         effort: efforts.contains(effort) ? effort : null,
         speed: (info?.speeds.contains(speed) ?? false) ? speed : null,
       );
-      final as = [harness, '$trust', '$worksApart'].join('\n');
+      final as = [harness, '$trusted', '$worksApart'].join('\n');
       var m = _made;
       if (m == null || m.folder != where || (m.agent != null && m.follows != as)) {
         final session = into ?? await store.create(oneLine(text, 80), workspace: where);
@@ -501,7 +507,7 @@ class StartDraft extends ChangeNotifier {
           into == null ? 'Lead' : name.text.trim(),
           x,
           access,
-          trust: needsTrust || other ? trust : false,
+          trust: trusted,
           apart: worksApart,
         );
         m

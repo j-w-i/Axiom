@@ -605,13 +605,24 @@ void main() {
     );
     expect(start().onPressed, isNull);
     expect(find.textContaining('DeepSeek Harness cannot ignore'), findsOneWidget);
-    await press(t, find.bySemanticsLabel('Folder settings: No folder settings'));
-    await press(t, check('Use this folder'));
-    await leave(t);
+    Future<void> allow() async {
+      await press(t, find.bySemanticsLabel('Folder settings: No folder settings'));
+      await press(t, check('Use this folder'));
+      await leave(t);
+    }
+
+    await allow();
     expect(find.text('Runs in DeepSeek Harness. You approve each start.'), findsOneWidget);
+    // Said for that folder, not for another.
+    await folder(t, '/q');
+    expect(start().onPressed, isNull);
+    expect(find.textContaining('DeepSeek Harness cannot ignore'), findsOneWidget);
+    await allow();
+    expect(start().onPressed, isNotNull);
     await t.ensureVisible(find.bySemanticsLabel('Start session'));
     await t.tap(find.bySemanticsLabel('Start session'));
     await settled(t);
+    expect(s.calls.firstWhere((c) => c.first == 'create'), ['create', 'x', '/q']);
     expect(s.calls.firstWhere((c) => c.first == 'add'), [
       'add',
       's_new',
