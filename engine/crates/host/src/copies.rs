@@ -224,6 +224,11 @@ impl Copies {
         }
         let folder = real(Path::new(folder))?;
         if folder.covers_folded(&real(root)?) {
+            // What was made for it just now is not left behind: only what is empty goes.
+            if make {
+                let _ = std::fs::remove_dir(here.as_path());
+                let _ = here.as_path().parent().map(std::fs::remove_dir);
+            }
             return Err(bad("the folder holds the copies themselves"));
         }
         let name = steps.join("-");

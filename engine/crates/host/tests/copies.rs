@@ -753,8 +753,7 @@ async fn nothing_is_thrown_away_unsaid() {
     let e = refused(t.tell(&b).await);
     assert!(e.message.contains("holds the copies themselves"), "{}", e.message);
     assert!(t.heard(&b).is_empty(), "its program is not started");
-    let made = std::fs::read_dir(t.copy_of(&b)).map_or(0, Iterator::count);
-    assert_eq!(made, 0, "nothing is copied");
+    assert!(!t.copy_of(&b).parent().unwrap().exists(), "nothing is left of its copy");
 }
 
 /// Nothing of the agent writes any more when its copy is brought up to date: its program, which does
