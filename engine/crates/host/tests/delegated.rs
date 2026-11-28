@@ -1987,19 +1987,29 @@ async fn models_and_accounts_are_listed() {
     assert!(t.c.call(Call::ConnectionRemove { connection: c.clone() }).await.is_err());
 }
 
-/// SI-24: a host that is killed takes with it the programs its agents run, and what they run.
+/// SI-24: a host that is killed takes with it the programs its agents run, and what they run: also
+/// what a program that ends when its input closes, as ACP agents do, leaves behind.
 #[tokio::test]
 async fn a_killed_host_leaves_no_harness_running() {
-    let mark = format!("7{:05}", std::process::id() % 100_000);
+    killed_host_with(true).await;
+    killed_host_with(false).await;
+}
+
+/// `stays`: the program goes on after its host is gone.
+async fn killed_host_with(stays: bool) {
+    let mark = format!("{}{:05}", if stays { 7 } else { 8 }, std::process::id() % 100_000);
     let f = fixture();
     for d in ["w", "home", "mine"] {
         std::fs::create_dir(f.dir.path().join(d)).unwrap();
     }
     let at = |s: &str| std::fs::canonicalize(f.dir.path()).unwrap().join(s);
     std::fs::copy(FAKE, at("mine/agent-x")).unwrap();
-    // It goes on, and does not see that its host is gone.
-    let script =
-        acp(&[hear("go"), json!({"child": mark}), words("Working."), json!({"hang": true})]);
+    // It goes on, and does not see that its host is gone; or it ends when it has nothing more to
+    // read, and leaves what it started.
+    let mut script = acp(&[hear("go"), json!({"child": mark}), words("Working.")]);
+    if stays {
+        script.push(json!({"hang": true}));
+    }
     let text: String = script.iter().map(|v| format!("{v}\n")).collect();
     std::fs::write(at("mine/script.jsonl"), text).unwrap();
     let mut host = spawn_as(

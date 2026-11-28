@@ -1,7 +1,7 @@
 //! A process and everything it starts. It is the leader of a session and a group of its own; what
 //! leaves the group is known from its parents as long as it is looked for, and at the end from a
-//! mark that is passed on: an open pipe. What closes every file it got and loses its parent before
-//! anyone looked is missed on macOS; it is contained all the same.
+//! mark that is passed on: an open pipe. What leaves the group, closes every file it got and loses
+//! its parent before anyone looked is missed on macOS; it is contained all the same.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -221,6 +221,7 @@ impl Tree {
         // it. Nobody holding the mark any more is the proof that none did.
         while began.elapsed() < most {
             self.look();
+            self.grouped();
             for p in self.mark.iter().flat_map(sys::holding) {
                 if let Some(at) = sys::started(p) {
                     self.known.insert(p, at);
@@ -243,6 +244,24 @@ impl Tree {
             self.released(1);
         }
         false
+    }
+
+    /// Adds what is still in its group. Once the root has ended, what it started is nobody's child
+    /// any more: the reaper, which has no mark, finds it only so. The group's number is nobody
+    /// else's while one of the group lives; if the root's number is another process's, it is not.
+    fn grouped(&mut self) {
+        let Some(&at) = self.known.get(&self.root) else { return };
+        if sys::started(self.root).is_some_and(|now| now != at) {
+            return;
+        }
+        for p in sys::all() {
+            if p != self.root
+                && group(p) == self.root
+                && let Some(started) = sys::started(p).filter(|s| *s >= at)
+            {
+                self.known.entry(p).or_insert(started);
+            }
+        }
     }
 
     /// Whether nobody holds the mark, within `ms`.
@@ -419,14 +438,19 @@ mod sys {
         }
     }
 
+    /// Every process there is.
+    pub fn all() -> Vec<i32> {
+        // SAFETY: the buffer is as large as said.
+        list(|b, n| unsafe { libc::proc_listallpids(b, n) })
+    }
+
     /// This user's processes that hold the other end of the mark.
     pub fn holding(mark: &OwnedFd) -> Vec<i32> {
         // SAFETY: as above.
         let me = unsafe { libc::getpid() };
         let Some(want) = pipe(me, mark.as_raw_fd()).map(|p| p.1) else { return Vec::new() };
-        // SAFETY: the buffer is as large as said.
-        let all = list(|b, n| unsafe { libc::proc_listallpids(b, n) });
-        all.into_iter()
+        all()
+            .into_iter()
             .filter(|p| *p != me && pipe(*p, super::MARK).is_some_and(|x| x.0 == want))
             .collect()
     }
@@ -537,6 +561,12 @@ mod sys {
         })
     }
 
+    /// Every process there is.
+    pub fn all() -> Vec<i32> {
+        let pids = std::fs::read_dir("/proc").into_iter().flatten();
+        pids.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).collect()
+    }
+
     /// This user's processes that hold the other end of the mark.
     pub fn holding(mark: &std::os::unix::io::OwnedFd) -> Vec<i32> {
         use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
@@ -544,8 +574,8 @@ mod sys {
         let ours = std::fs::metadata(format!("/proc/self/fd/{}", mark.as_raw_fd()));
         let Ok(want) = ours.map(|m| format!("pipe:[{}]", m.ino())) else { return Vec::new() };
         let me = i32::try_from(std::process::id()).unwrap_or(0);
-        let pids = std::fs::read_dir("/proc").into_iter().flatten();
-        pids.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+        all()
+            .into_iter()
             .filter(|p| *p != me)
             .filter(|p| {
                 std::fs::read_link(format!("/proc/{p}/fd/{}", super::MARK))
@@ -623,6 +653,27 @@ mod tests {
         busy.wait().unwrap();
         assert!(usage(pid).is_none());
         assert!(t.members().is_empty());
+    }
+
+    /// SI-24: what its root started and left behind, nobody's child any more and never looked for,
+    /// ends with it, as long as it is in its group.
+    #[test]
+    fn what_its_root_left_ends_with_it() {
+        let mut sh = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 64 >/dev/null & echo $!"])
+            .stdout(std::process::Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut t = Tree::new(sh.id(), None);
+        let mut left = String::new();
+        io::Read::read_to_string(sh.stdout.as_mut().unwrap(), &mut left).unwrap();
+        sh.wait().unwrap();
+        let left: i32 = left.trim().parse().unwrap();
+        assert!(sys::started(left).is_some());
+        assert!(!t.known.contains_key(&left), "nobody looked");
+        assert_eq!(t.kill(), 1);
+        assert!(sys::started(left).is_none());
     }
 
     /// A number that is somebody else's by now: neither it nor its children are ended.
