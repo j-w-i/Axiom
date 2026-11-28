@@ -408,6 +408,7 @@ async fn what_is_protected_or_kept_is_not_sent() {
     let e = t.suggest(&[".envrc", ".env.local"]).await.unwrap_err();
     assert!(e.message.contains("may be sent"), "{e:?}");
     assert_eq!(server.heard().len(), 1);
+    let before = server.heard().len();
     // A repository inside the folder is held to the folder's rules too, not only to its own.
     let sub = w.join("sub");
     std::fs::create_dir(&sub).unwrap();
@@ -421,7 +422,8 @@ async fn what_is_protected_or_kept_is_not_sent() {
     let files = vec![seen("open.txt"), seen("secret.txt")];
     let call = Call::GitMessage { session: t.s.clone(), repository: Some("sub".into()), files };
     let got: Suggested = serde_json::from_value(t.c.call(call).await.unwrap()).unwrap();
-    let sent = server.bodies()[1].to_string();
+    assert_eq!(server.heard().len(), before + 1);
+    let sent = server.bodies().last().unwrap().to_string();
     assert!(sent.contains("+open") && !sent.contains("SECRET-FOUR"), "{sent}");
     let left: Vec<&str> = got.left.iter().map(|l| l.path.as_str()).collect();
     assert_eq!(left, ["secret.txt"]);

@@ -881,7 +881,10 @@ pub async fn for_message(
     ];
     args.extend(sent.iter().map(String::as_str));
     let status_said = git.run(&args).await?.map(|(s, _)| s).unwrap_or_default();
-    let (_, _, untracked) = status(&status_said);
+    let (_, _, mut untracked) = status(&status_said);
+    // Only what was chosen: a chosen file that has become a folder since does not bring in what is
+    // in it.
+    untracked.retain(|p| sent.contains(p));
     let mut args = vec![
         "--literal-pathspecs",
         "diff",
