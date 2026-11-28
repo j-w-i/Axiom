@@ -12,7 +12,7 @@ use axiom_proto::Outcome;
 use serde_json::{Value, json};
 
 use crate::{
-    Site, Start, Trust,
+    Server, Site, Start, Trust,
     event::*,
     talk::{Keep, Out, Talk, Word, id, list, owned, plain, text},
 };
@@ -52,6 +52,19 @@ pub(crate) fn launch(s: &Start) -> Result<Launch, Error> {
         return Err(Error::NoMode(s.access));
     }
     Ok(Launch { args: ARGS.map(String::from).into(), containment: Containment::None })
+}
+
+/// Its `mcp.json` (pi.dev, docs/mcp.md, read 2026-11-27). Its tools are declared to the model as its
+/// own are (`direct`), not reached through a search or a script first.
+pub(crate) fn servers(tools: Option<&Server>) -> String {
+    let all: serde_json::Map<String, Value> = tools
+        .map(|t| {
+            let one = json!({"command": t.command.as_str(), "args": t.args, "exposure": "direct"});
+            (t.name.clone(), one)
+        })
+        .into_iter()
+        .collect();
+    format!("{:#}\n", json!({"mcpServers": all}))
 }
 
 #[derive(Debug)]
@@ -300,6 +313,22 @@ const QUIET: &[&str] = &[
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    /// What one start was given is not there for the next, which is given nothing.
+    #[test]
+    fn its_servers_are_what_it_is_given_now() {
+        let t = Server {
+            name: "axiom".into(),
+            tools: vec!["agent".into()],
+            command: Place::new("/a/axiom-host").unwrap(),
+            args: vec!["--mcp".into(), "/t/grant".into()],
+        };
+        let v: Value = serde_json::from_str(&servers(Some(&t))).unwrap();
+        let one = json!({"command": "/a/axiom-host", "args": ["--mcp", "/t/grant"], "exposure": "direct"});
+        assert_eq!(v, json!({"mcpServers": {"axiom": one}}));
+        let v: Value = serde_json::from_str(&servers(None)).unwrap();
+        assert_eq!(v, json!({"mcpServers": {}}));
+    }
     use crate::test::{site, start};
 
     fn pi(s: Option<Start>) -> (Pi, Out) {

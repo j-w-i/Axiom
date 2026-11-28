@@ -188,11 +188,21 @@ impl Harness {
         }
     }
 
-    /// Whether it can be given a server of Axiom's own, by what it documents.
-    pub fn takes_tools(&self) -> bool {
-        // Codex: the form of what it takes at a thread's start is nowhere documented.
-        // Pi: by a file of its folder, which is not written yet.
-        !matches!(self, Harness::Codex | Harness::Pi)
+    /// Whether it can be given a server of Axiom's own, by what it documents, started with `given`.
+    pub fn takes_tools(&self, given: &given::Given) -> bool {
+        match self {
+            // The form of what it takes at a thread's start is nowhere documented.
+            Harness::Codex => false,
+            // By a file of its folder, which is Axiom's only where Axiom gave it one.
+            Harness::Pi => given.tools.is_some(),
+            Harness::Acp(_) | Harness::Claude(_) => true,
+        }
+    }
+
+    /// What the file that names its servers says, if it is given them by one (`Given::tools`): the
+    /// server it is given now, or none.
+    pub fn tools_file(&self, tools: Option<&Server>) -> Option<String> {
+        matches!(self, Harness::Pi).then(|| pi::servers(tools))
     }
 
     /// Whether it can be told how hard to try: low, medium or high, before it is started.

@@ -344,7 +344,7 @@ impl Worker {
         };
         // A key for it alone, gone with its attempt. Without one it works all the same.
         let grant = match &self.bridge {
-            Some(_) if self.known.harness.takes_tools() => {
+            Some(_) if self.known.harness.takes_tools(&self.site.given) => {
                 let f = &self.floor;
                 f.agents.grant(&f.session.id, &f.agent, &self.site.tmp).ok()
             }
@@ -356,6 +356,21 @@ impl Worker {
         }
         let failed = |e: Error| Halt::Failed(e.to_string());
         let launch = self.known.harness.launch(&start).map_err(failed)?;
+        // Where it reads what it is given from a file of its folder: what this start is given, not
+        // what one before was.
+        if let (Some(at), Some(text)) =
+            (&self.site.given.tools, self.known.harness.tools_file(start.tools.as_ref()))
+        {
+            let write = || {
+                if let Some(d) = at.as_path().parent() {
+                    std::fs::create_dir_all(d)?;
+                    crate::paths::private_dir(d)?;
+                }
+                crate::paths::private_file(at.as_path(), &text)
+            };
+            write()
+                .map_err(|e| Halt::Failed(format!("what it is given could not be written: {e}")))?;
+        }
         let given = self.how.shown();
         let subject = command(&given, self.site.program.place(), &launch.args);
         let ask = Ask {

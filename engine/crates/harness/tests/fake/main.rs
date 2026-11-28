@@ -1,8 +1,8 @@
 //! An agent that plays a script, for the tests. It is started under another name in a folder of its
 //! own, and finds there what to do: `script.jsonl`, a step on each line. What it was started with goes
 //! to `seen.json`, what it was told to `heard.jsonl`. A step `{"mcp": {"name", "arguments"}}` uses a
-//! tool of the first MCP server it was given with its session, as a harness would: started as it was
-//! told, once. The answer, `{"text", "ok"}`, is known as the step's `as` and goes to `used.jsonl`.
+//! tool of the first MCP server it was given with its session, or, as Pi is, in its folder's
+//! `mcp.json`, as a harness would: started as it was told, once. The answer, `{"text", "ok"}`, is known as the step's `as` and goes to `used.jsonl`.
 //! A step `{"sh": command}` changes files as a harness's own tool would: `/bin/sh` runs the command
 //! in the folder the program was started in, with nothing of its input or output, and is waited
 //! for; with `"wait": false` it is left to run. The command can be what was heard (`"$p/..."`), but
@@ -82,7 +82,7 @@ fn main() {
         if let Some(c) = s.get("mcp") {
             let mut c = c.clone();
             fill(&mut c, &known, 0);
-            let r = server.get_or_insert_with(|| Server::start(&given)).call(&c);
+            let r = server.get_or_insert_with(|| Server::start(&pi_given(&given, &env))).call(&c);
             let line = json!({"call": c, "text": r["text"], "ok": r["ok"]});
             let mut used = std::fs::OpenOptions::new()
                 .create(true)
@@ -175,6 +175,18 @@ struct Server {
     from: std::io::BufReader<ChildStdout>,
     n: u64,
 }
+/// What it was given; where that is not said with its session, as for Pi, the first server that its
+/// folder's `mcp.json` names.
+fn pi_given(given: &Value, env: &BTreeMap<String, String>) -> Value {
+    let Some(dir) = env.get("PI_CODING_AGENT_DIR").filter(|_| given.is_null()) else {
+        return given.clone();
+    };
+    let text = std::fs::read_to_string(std::path::Path::new(dir).join("mcp.json")).unwrap();
+    let all: Value = serde_json::from_str(&text).unwrap();
+    let (name, s) = all["mcpServers"].as_object().unwrap().iter().next().expect("a server");
+    json!({"name": name, "command": s["command"], "args": s["args"], "env": []})
+}
+
 impl Server {
     fn start(given: &Value) -> Self {
         let text = |v: &Value| v.as_str().expect("a server it was given").to_owned();

@@ -19,6 +19,8 @@ struct T {
     s: SessionId,
     /// All that was said, so far.
     log: Vec<Body>,
+    /// Its host gives agents its own tools, as the app's does.
+    bridge: bool,
 }
 
 const FAKE: &str = env!("CARGO_BIN_EXE_host-fake-agent");
@@ -32,7 +34,8 @@ impl T {
         for name in ["goose", "claude"] {
             std::fs::copy(FAKE, f.dir.path().join("bin").join(name)).unwrap();
         }
-        let t = Self { c: Self::host(&f).await, s: SessionId::new(), f, log: vec![] };
+        let c = Self::host(&f, false).await;
+        let t = Self { c, s: SessionId::new(), f, log: vec![], bridge: false };
         t.script(script);
         let mut t = t;
         let w = t.at("w");
@@ -42,8 +45,9 @@ impl T {
         t.c.call(Call::Follow { session: t.s.clone(), after: 0 }).await.unwrap();
         t
     }
-    async fn host(f: &Fixture) -> Client {
+    async fn host(f: &Fixture, bridge: bool) -> Client {
         let mut c = Config::new(f.paths.clone());
+        c.bridge = bridge.then(|| env!("CARGO_BIN_EXE_axiom-host").into());
         c.home = Some(f.dir.path().join("home"));
         c.programs = Some(vec![f.dir.path().join("bin")]);
         f.serve_with(c);
@@ -60,7 +64,7 @@ impl T {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        self.c = Self::host(&self.f).await;
+        self.c = Self::host(&self.f, self.bridge).await;
         let after =
             self.c.call(Call::SessionList { limit: 1, offset: 0 }).await.unwrap()[0]["last_seq"]
                 .as_u64()
@@ -492,7 +496,7 @@ async fn a_session_of_the_loop_is_read_and_its_agents_are_not_spoken_to() {
         let db = rusqlite::Connection::open(t.f.paths.journal()).unwrap();
         db.execute("insert into message values(?, 'a_loop', 0, '{}')", [&t.s.0]).unwrap();
     }
-    t.c = T::host(&t.f).await;
+    t.c = T::host(&t.f, t.bridge).await;
     t.c.call(Call::Follow { session: t.s.clone(), after: 0 }).await.unwrap();
     let (_, all) = t.until(|b| matches!(b, Body::AgentChanged { .. }).then_some(())).await;
     assert_eq!(all.len(), before.len() + 1, "{all:#?}");
@@ -1363,6 +1367,7 @@ async fn pi_runs_an_accounts_model_by_its_rpc_and_only_works() {
         json!({"hear": {"type": "prompt", "message": "go"}, "as": "p"}),
         json!({"say": {"type": "response", "id": "$p/id", "command": "prompt", "success": true}}),
         json!({"say": {"type": "agent_start"}}),
+        json!({"mcp": {"name": "agent", "arguments": {"do": "list"}}}),
         json!({"say": {"type": "message_start", "message": {"role": "assistant"}}}),
         json!({"say": {"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "Done."}}}),
         json!({"say": {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop"}}}),
@@ -1370,6 +1375,8 @@ async fn pi_runs_an_accounts_model_by_its_rpc_and_only_works() {
     ])
     .await;
     std::fs::copy(FAKE, t.f.dir.path().join("bin/pi")).unwrap();
+    t.bridge = true;
+    t.restart().await;
     let c = t.account("openai", None, Some(KEY)).await;
     // It never asks: it is offered to work, and nothing else.
     let e = t.c.call(t.runs("pi", &c, Access::Ask, true)).await.unwrap_err().to_string();
@@ -1393,6 +1400,17 @@ async fn pi_runs_an_accounts_model_by_its_rpc_and_only_works() {
     let dir = std::fs::canonicalize(t.f.paths.data.join("harnesses/pi")).unwrap();
     assert_eq!(seen["env"]["PI_CODING_AGENT_DIR"], dir.join("agents").join(&a.0).to_str().unwrap());
     assert!(!t.heard().contains(KEY));
+    // Axiom's tools, by the file of its folder, as its own are: it used one.
+    let file = std::fs::read_to_string(dir.join("agents").join(&a.0).join("mcp.json")).unwrap();
+    let file: Value = serde_json::from_str(&file).unwrap();
+    let axiom = &file["mcpServers"]["axiom"];
+    assert_eq!(
+        (axiom["exposure"].as_str(), axiom["args"][0].as_str()),
+        (Some("direct"), Some("--mcp"))
+    );
+    let used = std::fs::read_to_string(t.f.dir.path().join("bin/used.jsonl")).unwrap();
+    let used: Value = serde_json::from_str(used.trim()).unwrap();
+    assert_eq!(used["ok"], true, "{used}");
 }
 
 // What the host does for every agent, as an agent in a harness has it. These were tested with Axiom's
