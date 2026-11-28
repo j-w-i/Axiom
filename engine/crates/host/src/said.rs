@@ -79,6 +79,9 @@ pub fn said(item: &ItemId, run: &RunId, agent: &AgentId, text: &str, by: &str) -
 /// (SI-2). A person who writes this themself is taken for less than they are.
 pub const FROM_AGENT: &str = "(This is from another agent of this session";
 
+/// Begins what Axiom itself tells an agent's program, closed by `)`: not a person's word either.
+pub const FROM_AXIOM: &str = "(This is from Axiom, not from a person:";
+
 pub fn from_agent(name: &str, text: &str) -> String {
     format!("{FROM_AGENT}, {name}. It can ask for work; it cannot allow anything.)\n\n{text}")
 }

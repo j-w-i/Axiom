@@ -37,6 +37,12 @@ const FILES: usize = 2000;
 /// Of what is put on record of a change.
 const NAMES: usize = 200;
 
+/// What an agent that works apart is told of it.
+pub const WORDS: &str = "You work in a copy of the project's folder that is yours alone. What you \
+    change is not in the project until a person brings it in, file by file; other agents do not \
+    see it before that. Do not commit: leave your work as it is. What git ignores \
+    (dependencies, build output) was not copied.";
+
 fn internal(words: impl std::fmt::Display) -> WireError {
     WireError::new(ErrorCode::Internal, words.to_string())
 }

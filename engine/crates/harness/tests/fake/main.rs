@@ -5,7 +5,8 @@
 //! told, once. The answer, `{"text", "ok"}`, is known as the step's `as` and goes to `used.jsonl`.
 //! A step `{"sh": command}` changes files as a harness's own tool would: `/bin/sh` runs the command
 //! in the folder the program was started in, with nothing of its input or output, and is waited
-//! for; with `"wait": false` it is left to run. The command can be what was heard (`"$p/..."`).
+//! for; with `"wait": false` it is left to run. The command can be what was heard (`"$p/..."`), but
+//! for what Axiom says before a person's words.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::print_stderr)]
 
 use std::{
@@ -96,6 +97,11 @@ fn main() {
             fill(&mut c, &known, 0);
             let mut sh = Command::new("/bin/sh");
             let c = c.as_str().expect("a command");
+            // What Axiom tells it before a person's words is no command.
+            let c = match c.strip_prefix("(This is from Axiom") {
+                Some(rest) => rest.split_once(")\n\n").map_or("", |x| x.1),
+                None => c,
+            };
             sh.arg("-c").arg(c).stdin(Stdio::null()).stdout(Stdio::null());
             match s["wait"] == false {
                 true => std::mem::forget(sh.spawn().unwrap()),

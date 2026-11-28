@@ -292,6 +292,11 @@ async fn an_agent_works_apart_and_a_person_brings_it_in() {
         )
         .await;
     assert_eq!((o, e), (Outcome::Completed, None));
+    // Its program is told so, before the person's words and not as theirs; once.
+    t.does(&a, "true").await;
+    let note = "(This is from Axiom, not from a person: You work in a copy of the project's folder";
+    let told = |t: &T| t.heard(&a).matches(note).count();
+    assert_eq!(told(&t), 1, "{}", t.heard(&a));
     // Its program begins there.
     let copy = std::fs::canonicalize(t.copy_of(&a)).unwrap();
     assert_eq!(t.started_in(&a), copy.to_str().unwrap());
@@ -354,6 +359,7 @@ async fn an_agent_works_apart_and_a_person_brings_it_in() {
     t.restart().await;
     assert!(paths(&t.changes(&a).await).contains(&("a.txt", "changed")));
     t.does(&a, "cat a.txt >> again").await;
+    assert_eq!(told(&t), 2, "a program that begins anew is told again");
     assert_eq!(t.copied(&a, "again").as_deref(), Some("agent\n"));
     assert_eq!(t.started_in(&a), copy.to_str().unwrap());
 

@@ -29,9 +29,10 @@ use tokio::{
 
 use crate::{
     agents::{Floor, Grant, Setup, Slot},
+    copies,
     desk::Desk,
     programs::How,
-    said::{Deed, Ended, FROM_AGENT, Refused, Say, Word, said},
+    said::{Deed, Ended, FROM_AGENT, FROM_AXIOM, Refused, Say, Word, said},
 };
 
 /// A program that has nothing to do for this long is ended; it goes on where it was when it is
@@ -405,6 +406,8 @@ impl Worker {
             _grant: grant,
             ready: false,
             resumes: false,
+            untold: self.setup.apart.is_some(),
+            resume: self.setup.resume.clone(),
             run: None,
             items: HashMap::new(),
             asked: JoinSet::new(),
@@ -507,6 +510,11 @@ struct Attempt {
     _grant: Option<Grant>,
     ready: bool,
     resumes: bool,
+    /// It works in a copy and has not been told so: what it goes on with was not told it, or there
+    /// is nothing to go on with.
+    untold: bool,
+    /// What it was asked to go on with.
+    resume: Option<String>,
     run: Option<RunId>,
     /// By the program's own names.
     items: HashMap<String, Open>,
@@ -680,7 +688,12 @@ impl Attempt {
         if words.is_empty() {
             return Ok(Given::Nothing);
         }
-        let text: Vec<&str> = words.iter().map(|w| w.1.as_str()).collect();
+        let mut text: Vec<&str> = words.iter().map(|w| w.1.as_str()).collect();
+        // Before anything else, where it works: Axiom's word, not a person's.
+        let apart = format!("{FROM_AXIOM} {})", copies::WORDS);
+        if std::mem::take(&mut self.untold) {
+            text.insert(0, &apart);
+        }
         let text = text.join("\n\n");
         let handle = self.handle.clone();
         // Whatever another agent has a part in is not a person's own words.
@@ -966,6 +979,10 @@ impl Attempt {
     async fn is_ready(&mut self, r: Ready) -> Result<(), Stop> {
         self.ready = true;
         self.resumes = r.caps.resume;
+        // What it goes on with was told it.
+        if self.resume.as_deref() == Some(r.session.as_str()) {
+            self.untold = false;
+        }
         // Otherwise it begins anew when its program has ended, and says so.
         self.floor.resume(r.caps.resume.then_some(r.session)).await;
         self.runs_on.clone_from(&r.model);

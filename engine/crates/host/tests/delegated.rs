@@ -762,7 +762,12 @@ async fn it_goes_on_where_it_was_after_the_host_is_gone() {
 /// A program of the person's own starts in the copy; where it is gone on with, it is there too.
 #[tokio::test]
 async fn it_starts_in_its_own_copy() {
-    let mut t = T::new(&claude(&turn("go", "One."))).await;
+    // Told where it works before the person's words, and not as theirs; gone on with, not again.
+    let told = "(This is from Axiom, not from a person: You work in a copy of the project's folder \
+                that is yours alone. What you change is not in the project until a person brings \
+                it in, file by file; other agents do not see it before that. Do not commit: leave \
+                your work as it is. What git ignores (dependencies, build output) was not copied.)\n\ngo";
+    let mut t = T::new(&claude(&turn(told, "One."))).await;
     std::fs::write(t.f.dir.path().join("w/a.txt"), "a").unwrap();
     let mut call = t.add("claude", Access::Work, false);
     if let Call::AgentAdd { apart, .. } = &mut call {
@@ -785,7 +790,8 @@ async fn it_starts_in_its_own_copy() {
     t.prompt(&a, "more").await;
     let (subject, _) = t.allow_start().await;
     assert!(subject.contains("--resume "), "{subject}");
-    t.ended().await;
+    let (o, e, _) = t.ended().await;
+    assert_eq!((o, e), (Outcome::Completed, None), "{}", t.heard());
     assert_eq!(cwd(&t), copy);
 }
 
