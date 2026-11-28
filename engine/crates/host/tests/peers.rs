@@ -442,6 +442,46 @@ async fn who_is_told_by_another_is_told_only_with_a_yes() {
     assert!(builder.heard().contains("another agent of this session, Lead"));
 }
 
+/// SI-23: told while it works, what it then asks for is on record under who told it.
+#[tokio::test]
+async fn what_one_that_works_is_told_is_on_record_under_who_told_it() {
+    let mut t = T::new().await;
+    let lead = t.agent("Lead", &acp(&[hear("go"), tell("Looker", "Also this."), done()])).await;
+    let looker = t
+        .agent(
+            "Looker",
+            &acp(&[
+                hear("Work."),
+                sleep(1500),
+                done(),
+                prompted(),
+                json!({"say": {"jsonrpc": "2.0", "id": 7, "method": "session/request_permission",
+                    "params": {"sessionId": "s1", "toolCall": {"toolCallId": "c", "title": "Run it",
+                        "rawInput": {"command": "touch x"}},
+                    "options": [{"optionId": "yes", "name": "Yes", "kind": "allow_once"}]}}}),
+                json!({"hear": {"id": 7}}),
+                done(),
+            ]),
+        )
+        .await;
+    let run = t.prompt(&looker, "Work.").await;
+    // It works: what it is told now waits for it.
+    let mut since = std::time::Instant::now();
+    while !looker.heard().contains("Work.") {
+        assert!(since.elapsed() < Duration::from_secs(20));
+        t.hear_for(Duration::from_millis(50)).await;
+    }
+    let other = t.prompt(&lead, "go").await;
+    assert_eq!(t.end_of(&other).await, Outcome::Completed);
+    since = std::time::Instant::now();
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    assert!(since.elapsed() < Duration::from_secs(30));
+    assert!(looker.heard().contains("Also this."), "{}", looker.heard());
+    let log = T::audit_of(t.c.call(Call::Audit { after: 0, limit: 20 }).await.unwrap());
+    let asked = log.iter().find(|e| e.subject.starts_with("Run it")).expect("on record");
+    assert_eq!(asked.chain, [lead.id.clone(), looker.id.clone()]);
+}
+
 #[tokio::test]
 async fn several_at_once_each_told_once() {
     let mut t = T::new().await;
