@@ -156,8 +156,8 @@ impl Connections {
         private_file(&self.file, &text).map_err(internal)
     }
 
-    pub fn list(&self) -> Vec<Connection> {
-        let shown = |k: &Kept| Connection {
+    fn shown(&self, k: &Kept) -> Connection {
+        Connection {
             id: k.id.clone(),
             name: k.name.clone(),
             provider: k.provider.clone(),
@@ -166,8 +166,16 @@ impl Connections {
             lasts: k.secret && self.vault.lasts(),
             sign_in: self.sign_in(k),
             problem: k.account.is_some().then(|| SIGNED_IN.to_owned()),
-        };
-        self.lock().iter().map(shown).collect()
+        }
+    }
+
+    pub fn list(&self) -> Vec<Connection> {
+        self.lock().iter().map(|k| self.shown(k)).collect()
+    }
+
+    /// One, as it is listed.
+    pub fn find(&self, id: &str) -> Option<Connection> {
+        self.lock().iter().find(|k| k.id == id).map(|k| self.shown(k))
     }
 
     fn folder(&self, id: &str) -> PathBuf {
@@ -338,6 +346,18 @@ impl Connections {
             None
         };
         Ok(axiom_harness::given::Account { route, model: model.to_owned(), key })
+    }
+
+    /// A client for short texts (decision 0023): of an account with a key or a server on this
+    /// computer, never of a plan or of a program's own account.
+    pub fn for_texts(&self, id: &str) -> Result<Client, WireError> {
+        let k = self.one(id)?;
+        if PROGRAMS.iter().any(|p| p.0 == k.provider) {
+            return Err(bad(
+                "an account of a program signs in by itself and is used only by it: choose an account with a key, or a server on this computer",
+            ));
+        }
+        self.client(id)
     }
 
     /// A client for it.

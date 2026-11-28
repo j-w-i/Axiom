@@ -526,6 +526,14 @@ impl Answer {
     pub fn scope(&self) -> &Scope {
         &self.scope
     }
+    /// `text` without the secret the request was sent with, also as JSON would write it: a server
+    /// can put anything in what it answers.
+    pub fn sealed(&self, text: &str) -> String {
+        match &self.credential {
+            Some(c) => c.secret().strip(text),
+            None => text.to_owned(),
+        }
+    }
 
     /// The next event. After an error, or after [`Event::End`], there is none. A call that is
     /// dropped before it returns loses nothing.

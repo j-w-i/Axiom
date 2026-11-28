@@ -11,4 +11,5 @@ mod host;
 mod live;
 mod peers;
 mod terminals;
+mod texts;
 mod trouble;

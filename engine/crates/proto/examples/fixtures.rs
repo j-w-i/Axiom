@@ -479,6 +479,34 @@ fn main() -> Result<(), serde_json::Error> {
                 install: Some("npm install -g @deepseek-ai/dsh@0.2.2-rc.5".into()),
             }])?,
         },
+        Message::Ok {
+            id: 24,
+            result: serde_json::to_value(TextsModel {
+                connection: "c_3".into(),
+                name: "On my desk".into(),
+                provider: "lm-studio".into(),
+                url: Some("http://127.0.0.1:1234/v1".into()),
+                model: "qwen3-4b".into(),
+            })?,
+        },
+        Message::Ok {
+            id: 25,
+            result: serde_json::to_value(Suggested {
+                message: "Add a parser\n\nIt reads more.".into(),
+                to: TextsModel {
+                    connection: "c_4".into(),
+                    name: "Work".into(),
+                    provider: "anthropic".into(),
+                    url: None,
+                    model: "claude-haiku-4-5".into(),
+                },
+                whole: false,
+                left: vec![NotSent {
+                    path: ".envrc".into(),
+                    why: "it is protected: a shell runs what is written there".into(),
+                }],
+            })?,
+        },
         Message::Open { open: "/w".into() },
     ] {
         println!("{}", serde_json::to_string(&m)?);

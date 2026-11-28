@@ -37,6 +37,7 @@ use crate::{
     said::{self, Deed, Word},
     session::{Joined, Opened, Refused, Say, Session, encode, lines},
     store::Store,
+    texts::{self, Texts},
     waiting::{self, Waiting},
 };
 
@@ -141,6 +142,8 @@ struct State {
     /// The folder a person asked for last in a terminal.
     open: watch::Sender<String>,
     agents: Arc<Agents>,
+    /// What writes short texts (decision 0023).
+    texts: Arc<Texts>,
     folders: crate::folders::Folders,
     #[cfg(unix)]
     terminals: crate::terminals::Terminals,
@@ -333,6 +336,7 @@ impl Host {
             over: watch::Sender::new(false),
             open: watch::Sender::new(String::new()),
             folders: crate::folders::Folders::open(&p.data.join("folders.json"))?,
+            texts: Arc::new(Texts::open(&p.data.join("texts.json"))?),
             #[cfg(unix)]
             terminals: crate::terminals::Terminals::default(),
             cfg,
@@ -1084,6 +1088,9 @@ fn slow(c: &Call) -> bool {
             | Call::GitShow { .. }
             | Call::GitBranches { .. }
             | Call::GitCommit { .. }
+            | Call::GitMessage { .. }
+            | Call::TextsChoose { .. }
+            | Call::TextsOff {}
             | Call::GitPush { .. }
             | Call::GitPull { .. }
             | Call::CopyChanges { .. }
@@ -1811,6 +1818,16 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             blocking(move || a.programs.choose(&harness)).await??;
             Ok(json!({}))
         }
+        Call::TextsChosen {} => value(st.texts.chosen(&st.agents.connections)),
+        Call::TextsChoose { connection, model } => {
+            let (a, t) = (st.agents.clone(), st.texts.clone());
+            value(blocking(move || t.choose(&a.connections, connection, model)).await??)
+        }
+        Call::TextsOff {} => {
+            let t = st.texts.clone();
+            blocking(move || t.off()).await??;
+            Ok(json!({}))
+        }
         Call::Programs {} => {
             serde_json::to_value(st.agents.programs.list()).map_err(|e| internal(e.to_string()))
         }
@@ -1904,9 +1921,11 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             // To its end, also when who asked is gone.
             let leave = tokio::spawn(st.agents.connections.clone().leave(connection.clone()));
             leave.await.map_err(|e| internal(e.to_string()))??;
-            let a = st.agents.clone();
+            let (a, t) = (st.agents.clone(), st.texts.clone());
             let forget = move || {
                 a.catalogue.forget(|l| l.connection.as_deref() == Some(&connection));
+                // Nothing is left that points at what is gone.
+                t.forget(&connection)?;
                 a.programs.forget(&connection)
             };
             blocking(forget).await??;
@@ -2026,6 +2045,26 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             )
             .await?;
             value(done)
+        }
+        Call::GitMessage { session, repository, files } => {
+            // Before anything is looked at: there may be nobody to ask.
+            let (a, t) = (st.agents.clone(), st.texts.clone());
+            let (client, to) = blocking(move || t.client(&a.connections)).await??;
+            let folder = workspace(st, &session).await?;
+            let what =
+                changes::for_message(&st.agents, &session, folder.clone(), repository, files)
+                    .await?;
+            let subject = format!(
+                "the diff of {} and the last subjects of {folder} sent to {} ({}), model {}, for a commit message",
+                what.sent.join(", "),
+                to.name,
+                to.provider,
+                to.model
+            );
+            person(st, &session, &folder, "texts", subject).await?;
+            let prompt = texts::commit_prompt(&what.subjects, &what.diff, what.whole);
+            let message = texts::ask(&client, &to.model, texts::COMMIT, prompt).await?;
+            value(Suggested { message, to, whole: what.whole, left: what.left })
         }
         Call::GitPush { session, repository } => {
             let folder = workspace(st, &session).await?;

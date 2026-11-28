@@ -576,6 +576,41 @@ pub struct Committed {
     pub changed: Vec<String>,
 }
 
+/// The model that writes short texts (decision 0023): of an account with a key, or of a server on
+/// this computer, never of a plan. What it is sent goes there (PR-2).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextsModel {
+    pub connection: String,
+    /// The account's, as its person named it.
+    pub name: String,
+    pub provider: String,
+    /// Of a server of the person's own; a provider's own otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub model: String,
+}
+
+/// A commit message that the model for short texts wrote for what a person chose (W-43). Nothing
+/// was committed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Suggested {
+    pub message: String,
+    /// Where the diff and the subjects were sent.
+    pub to: TextsModel,
+    /// All of the diff of what was sent; false: it was cut at the host's limit.
+    pub whole: bool,
+    /// Files that were chosen and not sent, each with why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<NotSent>,
+}
+
+/// A file that was not sent anywhere, and why.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotSent {
+    pub path: String,
+    pub why: String,
+}
+
 /// A commit, as the log says it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitInfo {
@@ -1207,6 +1242,17 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         author: Option<Author>,
     },
+    /// A commit message for the files a person chose, each as they saw it, from the model for
+    /// short texts (W-43): it is sent their diff, cut at the host's limit, and the last subjects.
+    /// What is kept from agents or protected is not sent. Nothing is committed. Refused while no
+    /// model is chosen (`texts.choose`). Answers with a [`Suggested`].
+    #[serde(rename = "git.message")]
+    GitMessage {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<String>,
+        files: Vec<CopySeen>,
+    },
     /// Sends the branch that is out to its remote, only as a fast-forward, with the person's own
     /// credentials, outside the sandbox (decision 0018). Answers with what git said.
     #[serde(rename = "git.push")]
@@ -1256,6 +1302,17 @@ pub enum Call {
     /// [`HarnessInfo::runs`] has some. Agents that run already keep theirs.
     #[serde(rename = "harness.choose")]
     HarnessChoose { harness: String },
+    /// The model that writes short texts (decision 0023), a [`TextsModel`]; `null`: none, as
+    /// until a person chooses one.
+    #[serde(rename = "texts.chosen")]
+    TextsChosen {},
+    /// From now on short texts are written by this model of this connection: an account with a key
+    /// or a server on this computer, never a plan's or a program's own. Answers as `texts.chosen`.
+    #[serde(rename = "texts.choose")]
+    TextsChoose { connection: String, model: String },
+    /// Nothing writes short texts any more. So also when its connection is removed.
+    #[serde(rename = "texts.off")]
+    TextsOff {},
     /// What has been said of how programs are started: an array of [`ProgramInfo`].
     #[serde(rename = "program.list")]
     Programs {},

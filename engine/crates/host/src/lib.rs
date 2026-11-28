@@ -33,6 +33,7 @@ pub mod signal;
 mod store;
 #[cfg(unix)]
 mod terminals;
+mod texts;
 pub mod vault;
 mod waiting;
 

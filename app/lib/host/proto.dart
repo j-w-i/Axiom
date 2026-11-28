@@ -215,6 +215,48 @@ class Committed {
   final List<String> changed;
 }
 
+/// The model that writes short texts (decision 0023), and where what it is sent goes (PR-2): an
+/// account with a key, or a server on this computer.
+class TextsModel {
+  const TextsModel(this.connection, this.name, this.provider, this.model, {this.url});
+  TextsModel.decode(Json j)
+    : connection = j['connection']! as String,
+      name = j['name']! as String,
+      provider = j['provider']! as String,
+      url = j['url'] as String?,
+      model = j['model']! as String;
+  final String connection, provider, model;
+
+  /// The account's, as its person named it.
+  final String name;
+
+  /// Of a server of the person's own; none for a provider's own address.
+  final String? url;
+}
+
+/// A commit message the model for short texts wrote (W-43). Nothing was committed.
+class Suggested {
+  const Suggested(this.message, this.to, {this.whole = true, this.left = const []});
+  Suggested.decode(Json j)
+    : message = j['message']! as String,
+      to = TextsModel.decode(j['to']! as Json),
+      whole = j['whole'] != false,
+      left = [
+        for (final l in (j['left'] as List<Object?>? ?? const []).cast<Json>())
+          (path: l['path']! as String, why: l['why']! as String),
+      ];
+  final String message;
+
+  /// Where the diff and the subjects were sent.
+  final TextsModel to;
+
+  /// All of the diff was sent; false: it was cut at the host's limit.
+  final bool whole;
+
+  /// Files that were chosen and not sent, each with why.
+  final List<({String path, String why})> left;
+}
+
 class Changed {
   const Changed(this.path, this.what, {this.digest});
   final String path, what;

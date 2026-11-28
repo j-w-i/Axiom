@@ -188,6 +188,19 @@ void main() {
         ['a.rs'],
       ],
     );
+    final texts = TextsModel.decode(result(24)! as Json);
+    expect(
+      [texts.connection, texts.name, texts.provider, texts.url, texts.model],
+      ['c_3', 'On my desk', 'lm-studio', 'http://127.0.0.1:1234/v1', 'qwen3-4b'],
+    );
+    final suggested = Suggested.decode(result(25)! as Json);
+    expect(
+      [suggested.message, suggested.to.name, suggested.to.url, suggested.to.model, suggested.whole],
+      ['Add a parser\n\nIt reads more.', 'Work', null, 'claude-haiku-4-5', false],
+    );
+    expect(suggested.left, [
+      (path: '.envrc', why: 'it is protected: a shell runs what is written there'),
+    ]);
     final b = BrowserInfo.decode((result(20)! as List<Object?>).single! as Json);
     expect(
       [b.session, b.agent, b.url, b.title, b.person],

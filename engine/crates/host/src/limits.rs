@@ -13,6 +13,18 @@ pub fn program() -> axiom_harness::Limits {
     axiom_harness::Limits::default()
 }
 
+/// Of the client for short texts (decision 0023): one request, one answer. Bytes of a diff that is
+/// sent for a commit message (W-43).
+pub const TEXT_DIFF: usize = 64 * 1024;
+/// Subjects of the last commits that are sent with it, and bytes of each.
+pub const TEXT_SUBJECTS: usize = 10;
+pub const TEXT_SUBJECT: usize = 200;
+/// Tokens the model may answer with, and bytes of its answer that are kept.
+pub const TEXT_OUTPUT: u32 = 1024;
+pub const TEXT_ANSWER: usize = 8 * 1024;
+/// From the request to the end of its answer.
+pub const TEXT_TIME: Duration = Duration::from_secs(60);
+
 /// Of a copy of a folder.
 pub fn copied() -> copy::Most {
     copy::Most::default()
@@ -24,12 +36,13 @@ pub fn kept() -> Vec<Limit> {
     let bytes = |of: &str, what: &str, most: u64| one(of, what, most, Unit::Bytes);
     let time = |of: &str, what: &str, most: Duration| one(of, what, most.as_secs(), Unit::Seconds);
     let none = |l: Limit, there: bool| Limit { most: l.most.filter(|_| there), ..l };
-    let (p, a, s, f, h) = (
+    let (p, a, s, f, h, t) = (
         "An installed program's agent",
         "Agents together",
         "What is said and kept",
         "Files",
         "The host",
+        "Short texts",
     );
     vec![
         none(
@@ -63,6 +76,11 @@ pub fn kept() -> Vec<Limit> {
         bytes(f, "A file that is applied from a copy", copy::LARGEST),
         n(h, "Windows and terminals connected", server::CLIENTS),
         n(h, "Accounts and servers", connections::MOST),
+        bytes(t, "The diff a commit message is written from", TEXT_DIFF as u64),
+        n(t, "Subjects of the last commits sent with it", TEXT_SUBJECTS),
+        one(t, "Tokens the model may answer with", u64::from(TEXT_OUTPUT), Unit::Count),
+        bytes(t, "The answer that is kept", TEXT_ANSWER as u64),
+        time(t, "How long it may take to answer", TEXT_TIME),
     ]
 }
 
@@ -93,6 +111,11 @@ mod tests {
             ("Files in an agent's copy", copied().files as u64),
             ("An agent's copy of a folder", copied().bytes),
             ("applied from a copy", copy::LARGEST),
+            ("commit message is written from", TEXT_DIFF as u64),
+            ("Subjects of the last", TEXT_SUBJECTS as u64),
+            ("Tokens the model", u64::from(TEXT_OUTPUT)),
+            ("The answer that is kept", TEXT_ANSWER as u64),
+            ("may take to answer", TEXT_TIME.as_secs()),
         ] {
             let of: Vec<_> = all.iter().filter(|l| l.what.contains(what)).collect();
             assert_eq!(of.iter().map(|l| l.most).collect::<Vec<_>>(), [Some(most)], "{what}");

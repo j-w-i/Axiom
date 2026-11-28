@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use axiom_policy::{Caps, Place, Profile};
 use axiom_proto::{
-    AgentId, Author, Changed, Changes, CommitInfo, CommitShown, Committed, CopySeen, SessionId,
-    WireError,
+    AgentId, Author, Changed, Changes, CommitInfo, CommitShown, Committed, CopySeen, NotSent,
+    SessionId, WireError,
 };
 use axiom_spawn::{Contain, Env, Job, spawn};
 use axiom_tools::{Site, fs, text};
@@ -790,6 +790,134 @@ pub async fn commit(
         .map(|(f, _)| f.path.clone())
         .collect();
     Ok(Committed { commit, branch, hooks: has_hooks(&root), unsigned: signs, changed })
+}
+
+/// What is sent to the model for short texts for a commit message (W-43).
+pub struct ForMessage {
+    /// Of the files that may be sent, cut at the limit.
+    pub diff: String,
+    pub whole: bool,
+    pub sent: Vec<String>,
+    pub left: Vec<NotSent>,
+    /// The last subjects of the branch that is out, newest first.
+    pub subjects: Vec<String>,
+}
+
+/// Why a file of the folder is not sent to a model: what Axiom or the folder's rules keep from
+/// agents, or what is protected (SI-11), which can hold what signs someone in. `None`: it may be.
+fn not_sent(site: &Site, path: &str, at: &Place) -> Option<String> {
+    // Of its names below the folder: what the folder is in is not the person's choice here.
+    let protected = path.split(['/', '\\']).find_map(axiom_policy::paths::protected_name);
+    if let Some(why) = protected {
+        return Some(format!("it is protected: {why}"));
+    }
+    (!site.reads(at)).then(|| "Axiom or the folder's rules keep it from agents".to_owned())
+}
+
+/// The diff of the files a person chose, each as they saw it, and the last subjects, for a model
+/// to write a commit message from. Nothing is written.
+pub async fn for_message(
+    agents: &std::sync::Arc<Agents>,
+    session: &SessionId,
+    workspace: String,
+    repository: Option<String>,
+    files: Vec<CopySeen>,
+) -> Result<ForMessage, WireError> {
+    if files.is_empty() || files.len() > FILES {
+        return Err(bad(format!("choose between 1 and {FILES} files")));
+    }
+    let Some(git) = looking_at(agents, session, workspace, repository).await? else {
+        return Err(bad("the folder is not a git repository"));
+    };
+    let root = git.site.workspace.clone();
+    let (r, seen) = (root.clone(), files.clone());
+    let now = tokio::task::spawn_blocking(move || {
+        seen.iter().map(|f| digest_now(&r, &f.path)).collect::<Result<Vec<_>, _>>()
+    })
+    .await
+    .map_err(|e| bad(e.to_string()))??;
+    let (mut sent, mut left) = (Vec::new(), Vec::new());
+    for (f, d) in files.iter().zip(&now) {
+        if f.digest != *d {
+            return Err(bad(format!("{} has changed since you saw it: look again", f.path)));
+        }
+        let at = crate::files::below(&root, &f.path)?;
+        match not_sent(&git.site, &f.path, &at) {
+            Some(why) => left.push(NotSent { path: f.path.clone(), why }),
+            None => sent.push(f.path.clone()),
+        }
+    }
+    if sent.is_empty() {
+        return Err(bad("none of the files you chose may be sent to a model"));
+    }
+    let head = git.run(&["rev-parse", "--quiet", "--verify", "HEAD"]).await?;
+    let since = head
+        .map(|(h, _)| String::from_utf8_lossy(&h).trim().to_owned())
+        .unwrap_or_else(|| NOTHING.into());
+    // Names as they are, never patterns of git's.
+    let mut args = vec![
+        "--literal-pathspecs",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--no-renames",
+        "--ignore-submodules=all",
+        "--",
+    ];
+    args.extend(sent.iter().map(String::as_str));
+    let status_said = git.run(&args).await?.map(|(s, _)| s).unwrap_or_default();
+    let (_, _, untracked) = status(&status_said);
+    let mut args = vec![
+        "--literal-pathspecs",
+        "diff",
+        &since,
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--ignore-submodules=all",
+        "--src-prefix=",
+        "--dst-prefix=",
+        "--",
+    ];
+    args.extend(sent.iter().map(String::as_str));
+    let (diff, mut whole) = git.run_to(&args, crate::limits::TEXT_DIFF).await?.unwrap_or_default();
+    let mut diff = String::from_utf8_lossy(&diff).into_owned();
+    let site = git.site.clone();
+    let (more, all) = tokio::task::spawn_blocking(move || new_files(&site, untracked))
+        .await
+        .map_err(|e| bad(e.to_string()))?;
+    diff.push_str(&more);
+    whole &= all;
+    if diff.len() > crate::limits::TEXT_DIFF {
+        let mut end = crate::limits::TEXT_DIFF;
+        while !diff.is_char_boundary(end) {
+            end -= 1;
+        }
+        diff.truncate(end);
+        whole = false;
+    }
+    if diff.trim().is_empty() {
+        return Err(bad("nothing of what you chose has changed"));
+    }
+    let n = format!("-n{}", crate::limits::TEXT_SUBJECTS);
+    let log = git.run(&["log", "--no-color", FORMAT, &n]).await?;
+    let subjects = log
+        .map(|(l, _)| commits(&l))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| {
+            let mut s: String = c.subject.chars().filter(|c| !c.is_control()).collect();
+            let mut end = s.len().min(crate::limits::TEXT_SUBJECT);
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            s.truncate(end);
+            s
+        })
+        .collect();
+    Ok(ForMessage { diff, whole, sent, left, subjects })
 }
 
 /// The remote a branch talks to (its own, or `origin`), with its address.
