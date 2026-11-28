@@ -166,8 +166,8 @@ pub async fn ask(
     Ok(out)
 }
 
-/// Read beyond the answer that is kept: longer than any secret.
-const PAST: usize = 4096;
+/// Read beyond the answer that is kept: as long as any secret of a connection can be.
+const PAST: usize = crate::connections::SECRET;
 
 /// The largest end of `t` at most `n` that is between characters.
 fn floor(t: &str, n: usize) -> usize {

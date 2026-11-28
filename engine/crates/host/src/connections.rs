@@ -87,7 +87,7 @@ fn secret_of(t: &Text) -> Secret {
 /// Most connections.
 pub const MOST: usize = 200;
 const NAME: usize = 200;
-const SECRET: usize = 16 * 1024;
+pub(crate) const SECRET: usize = 16 * 1024;
 
 /// A program's own accounts, as providers.
 const PROGRAMS: &[(&str, &str, &str, &str)] =
