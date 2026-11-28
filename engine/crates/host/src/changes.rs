@@ -195,11 +195,22 @@ impl Git {
         let mut said = Vec::new();
         let mut first = out.take(most as u64 + 1);
         let mut words = [0; 4096];
+        let (cut, mut cut_seen) = tokio::sync::watch::channel(false);
         let read = async {
-            // What it complains of is not kept, and does not hold it up.
+            // What it complains of is not kept, and does not hold it up: nor once it has said more
+            // than is kept, when it is stopped.
             let quiet = async { while err.read(&mut words).await.is_ok_and(|n| n > 0) {} };
-            let (r, ()) = tokio::join!(first.read_to_end(&mut said), async {
-                tokio::select! { () = quiet => {}, () = tokio::time::sleep(LONGEST) => {} }
+            let all = async {
+                let r = first.read_to_end(&mut said).await;
+                let _ = cut.send(said.len() > most);
+                r
+            };
+            let (r, ()) = tokio::join!(all, async {
+                tokio::select! {
+                    () = quiet => {},
+                    () = tokio::time::sleep(LONGEST) => {},
+                    _ = cut_seen.wait_for(|c| *c) => {},
+                }
             });
             r
         };
