@@ -381,3 +381,43 @@ async fn the_limits_are_told_in_words_and_as_json() {
     assert!(line("An agent's copy of a folder").ends_with(" GiB"));
     assert_eq!(f.run(&["limits", "more"]).status.code(), Some(1));
 }
+
+/// An account's model runs in DeepSeek Harness, which reads a folder's own settings whatever it is
+/// told: it starts only where a person has said they may take effect.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_accounts_model_starts_where_the_folders_settings_are_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    for d in ["w", "home", "bin"] {
+        std::fs::create_dir(dir.path().join(d)).unwrap();
+    }
+    std::fs::copy(FAKE, dir.path().join("bin/dsh")).unwrap();
+    std::fs::write(dir.path().join("bin/script.jsonl"), "").unwrap();
+    let paths = Paths::new(dir.path().join("d"));
+    let mut config = Config::new(paths.clone());
+    config.home = Some(dir.path().join("home"));
+    config.programs = Some(vec![dir.path().join("bin")]);
+    tokio::spawn(Host::start(config).unwrap().serve());
+    let f = Fixture { dir, paths };
+    let w = std::fs::canonicalize(f.dir.path().join("w")).unwrap();
+    let call =
+        Call::SessionCreate { title: "t".into(), workspace: Some(w.to_str().unwrap().to_owned()) };
+    let s = f.client().await.call(call).await.unwrap()["session"].as_str().unwrap().to_owned();
+    let o = f.run(&["--json", "connect", "here", "lm-studio", "http://127.0.0.1:1/v1"]);
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let c = v["connection"].as_str().unwrap();
+    let add = |name: &str, more: &[&str]| {
+        let mut args = vec!["--json", "agent", &s, name, c, "m-1", "ask"];
+        args.extend_from_slice(more);
+        f.run(&args)
+    };
+    let o = add("Not", &[]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains("cannot be told to ignore the folder"), "{err}");
+    assert!(!add("X", &["--other"]).status.success());
+    let o = add("Yes", &["--trust"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    // A person is asked whether it may start.
+    let o = f.run(&["say", "--wait", &s, v["agent"].as_str().unwrap(), "go"]);
+    assert_eq!(o.status.code(), Some(3), "{}", String::from_utf8_lossy(&o.stderr));
+}

@@ -32,9 +32,10 @@ const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for eac
   axiom harnesses                               what can run agents, and what runs accounts' models
   axiom harness ID                              that runs the models of accounts from now on
   axiom texts [CONNECTION MODEL | off]          the model that writes short texts, or none
-  axiom agent SESSION NAME CONNECTION MODEL read|ask|work
+  axiom agent SESSION NAME CONNECTION MODEL read|ask|work [--trust]
                                                 the account's model, in the harness that runs
-                                                accounts' models (axiom harnesses)
+                                                accounts' models (axiom harnesses); --trust:
+                                                the folder's own settings for it may take effect
   axiom set SESSION AGENT read|ask|work
   axiom say [--wait] SESSION AGENT TEXT         --wait: prints the answer, and ends with
                                                 0 done, 2 failed or cut short,
@@ -158,19 +159,21 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
         ["texts"] => Call::TextsChosen {},
         ["texts", "off"] => Call::TextsOff {},
         ["texts", c, model] => Call::TextsChoose { connection: c.into(), model: model.into() },
-        ["agent", s, name, c, model, a] => Call::AgentAdd {
-            session: SessionId(s.into()),
-            name: name.into(),
-            // No harness: the one chosen to run accounts' models runs it (decision 0023).
-            execution: Execution {
-                model: Some(model.into()),
-                connection: Some(c.into()),
-                ..Execution::default()
-            },
-            access: access(a)?,
-            trust: false,
-            apart: false,
-        },
+        ["agent", s, name, c, model, a, ref rest @ ..] if rest.iter().all(|r| *r == "--trust") => {
+            Call::AgentAdd {
+                session: SessionId(s.into()),
+                name: name.into(),
+                // No harness: the one chosen to run accounts' models runs it (decision 0023).
+                execution: Execution {
+                    model: Some(model.into()),
+                    connection: Some(c.into()),
+                    ..Execution::default()
+                },
+                access: access(a)?,
+                trust: !rest.is_empty(),
+                apart: false,
+            }
+        }
         ["set", s, agent, a] => Call::AgentSet {
             session: SessionId(s.into()),
             agent: AgentId(agent.into()),
