@@ -1250,21 +1250,17 @@ async fn prompt(
     }
     let turnstile = match spoken {
         Spoken::Heard(ear) => {
-            // What it does from now on is also at the asking of those who told it (SI-23).
-            if let Some(t) = &told {
-                let mut now = slot.chain.lock().unwrap_or_else(PoisonError::into_inner);
-                now.clone_from(&t.chain);
-                now.push(agent.clone());
-            }
             // In the journal, and waiting to be heard, before it is said to be.
             let item = ItemId::new();
             let show = shown.as_ref().map_or(&text, |s| &s.1);
+            // What it does once it has it is at the asking of those who told it (SI-23).
+            let chain = told.map(|t| t.chain.into_iter().chain([agent.clone()]).collect());
             said(st, &session, said::said(&item, &ear.run, &agent, show, &by)).await?;
             st.store
                 .put_pending(session, agent, item.clone(), text.clone())
                 .await
                 .map_err(|e| internal(e.to_string()))?;
-            let answer = json!({ "run": ear.tell(text, item), "queued": true });
+            let answer = json!({ "run": ear.tell(text, item, chain), "queued": true });
             if let Some(k) = key {
                 slot.remember(k, answer.clone());
             }
@@ -1276,7 +1272,7 @@ async fn prompt(
         slot.wakes.store(0, Relaxed);
     }
     let chain = told.map(|t| t.chain).unwrap_or_default();
-    let word = Word { text, item: None, shown };
+    let word = Word { text, item: None, shown, chain: None };
     let run = start(st, session, agent, turnstile, Opening::Said { word, key, chain }).await?;
     Ok(json!({ "run": run, "queued": false }))
 }

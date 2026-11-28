@@ -565,6 +565,13 @@ struct Open {
 const HELD: usize = 256 * 1024;
 
 impl Attempt {
+    /// What it is told now by another agent, it does at that one's asking from now on (SI-23).
+    fn asked_by(&self, chain: Option<Vec<axiom_proto::AgentId>>) {
+        if let Some(c) = chain {
+            *self.slot.chain.lock().unwrap_or_else(PoisonError::into_inner) = c;
+        }
+    }
+
     /// Until nothing more is wanted of it.
     async fn stay(mut self, mut turns: mpsc::Receiver<Turn>) {
         let mut gone = false;
@@ -661,6 +668,7 @@ impl Attempt {
                 if let Some(item) = w.item
                     && noted.insert(item.clone())
                 {
+                    self.asked_by(w.chain);
                     words.push((item, w.text));
                 }
             }
@@ -788,6 +796,7 @@ impl Attempt {
                     if !noted.insert(item.clone()) {
                         continue;
                     }
+                    self.asked_by(w.chain);
                     words.push((item, w.text));
                     // What it cannot hear now it is told after this turn. If it began a turn of its
                     // own, the one it was given in had ended: that end, told now or still to come,

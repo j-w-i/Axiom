@@ -1101,12 +1101,12 @@ pub struct Ear {
 }
 
 impl Ear {
-    pub fn tell(mut self, text: String, item: ItemId) -> RunId {
+    pub fn tell(mut self, text: String, item: ItemId, chain: Option<Vec<AgentId>>) -> RunId {
         // Only what is said counts as said: whoever merely looks for room says nothing.
         if let Some(now) = self.slot.as_mut() {
             now.late |= *now.cancel.borrow();
         }
-        self.permit.send(Word { text, item: Some(item), shown: None });
+        self.permit.send(Word { text, item: Some(item), shown: None, chain });
         self.run
     }
 }
@@ -1322,11 +1322,11 @@ mod tests {
             let slot = Slot::default();
             let (tx, mut rx) = mpsc::channel(4);
             let (_stop, cancel) = watch::channel(true);
-            let before = Word { text: "before".into(), item: None, shown: None };
+            let before = Word { text: "before".into(), item: None, shown: None, chain: None };
             tx.send(before).await.unwrap();
             *slot.live.lock().await = Some(Now { run: RunId::new(), tx, cancel, late: false });
             match slot.speak().await {
-                Ok(Spoken::Heard(ear)) if speaks => drop(ear.tell("x".into(), ItemId::new())),
+                Ok(Spoken::Heard(ear)) if speaks => drop(ear.tell("x".into(), ItemId::new(), None)),
                 Ok(Spoken::Heard(ear)) => drop(ear),
                 _ => unreachable!(),
             }

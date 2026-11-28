@@ -47,6 +47,9 @@ pub struct Word {
     pub item: Option<ItemId>,
     /// If another agent says it: its name, and what is shown.
     pub shown: Option<(String, String)>,
+    /// If another agent says it while this one works: the agents from the session's own to this
+    /// one, for what it does once it has it (SI-23).
+    pub chain: Option<Vec<AgentId>>,
 }
 
 /// How a run ended.
