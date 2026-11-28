@@ -199,7 +199,8 @@ async fn judge(f: &Floor, args: &Value) -> Other {
     }
 }
 
-fn chain(f: &Floor, slot: &Slot) -> Vec<AgentId> {
+/// The agents from the session's own to this one: who asked, for the record (SI-23).
+pub(crate) fn chain(f: &Floor, slot: &Slot) -> Vec<AgentId> {
     let c = slot.chain.lock().unwrap_or_else(PoisonError::into_inner).clone();
     if c.is_empty() { vec![f.agent.clone()] } else { c }
 }

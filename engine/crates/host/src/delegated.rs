@@ -358,7 +358,7 @@ impl Worker {
         let given = self.how.shown();
         let subject = command(&given, self.site.program.place(), &launch.args);
         let ask = Ask {
-            chain: vec![self.floor.agent.clone()],
+            chain: crate::peers::chain(&self.floor, &self.slot),
             workspace: self.workspace.to_string(),
             tool: format!("harness/{}", self.known.id),
             schema: String::new(),
@@ -1080,7 +1080,7 @@ impl Attempt {
             }
         }
         let ask = Ask {
-            chain: vec![self.floor.agent.clone()],
+            chain: crate::peers::chain(&self.floor, &self.slot),
             workspace: self.workspace.clone(),
             tool: format!("{}/{}", self.id, q.tool.as_deref().unwrap_or("tool")),
             schema: String::new(),

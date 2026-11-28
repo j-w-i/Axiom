@@ -358,6 +358,9 @@ async fn one_gives_another_work_and_is_told_what_came_of_it() {
     assert_eq!((of[0].1, of[1], of[2].1), (true, ("agent", true), true));
     assert_eq!(log[1].subject, "Looker: Look at a.txt.");
     assert_eq!(log[1].chain, std::slice::from_ref(&lead.id));
+    // The other's program was started at its asking (SI-23).
+    assert_eq!(log[0].chain, std::slice::from_ref(&lead.id));
+    assert_eq!(log[2].chain, [lead.id.clone(), looker.id.clone()]);
     assert_eq!(axiom_policy::audit::broken(&log), None);
 }
 
