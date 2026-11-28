@@ -439,14 +439,19 @@ async fn only_the_chosen_files_are_in_the_diff() {
     std::fs::write(w.join("x/inside.txt"), "SECRET-SIX\n").unwrap();
     git(&w, &["add", "-A"]);
     git(&w, &["commit", "-q", "-m", "Add x"]);
+    std::fs::write(w.join("café.txt"), "before\n").unwrap();
+    git(&w, &["add", "-A"]);
+    git(&w, &["commit", "-q", "-m", "Add café"]);
     std::fs::remove_dir_all(w.join("x")).unwrap();
     std::fs::write(w.join("x"), "a file now\n").unwrap();
+    // A name git would write in quotes by default is sent all the same.
+    std::fs::write(w.join("café.txt"), "after\n").unwrap();
     let server = Server::saying("Plain").await;
     let c = t.account("openai-compatible", Some(&server.url), None).await;
     t.choose(&c, "m1").await.unwrap();
-    let got = t.suggest(&["x"]).await.unwrap();
+    let got = t.suggest(&["x", "café.txt"]).await.unwrap();
     let sent = server.bodies()[0].to_string();
-    assert!(sent.contains("+a file now"), "{sent}");
+    assert!(sent.contains("+a file now") && sent.contains("+after"), "{sent}");
     assert!(!sent.contains("SECRET-SIX") && !sent.contains("inside.txt"), "{sent}");
     assert!(!got.whole, "what was left of the diff is said");
 }

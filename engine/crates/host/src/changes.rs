@@ -886,6 +886,9 @@ pub async fn for_message(
     // in it.
     untracked.retain(|p| sent.contains(p));
     let mut args = vec![
+        // Names as they are in its headers, but for what it must still write in quotes.
+        "-c",
+        "core.quotePath=false",
         "--literal-pathspecs",
         "diff",
         &since,
@@ -945,7 +948,9 @@ fn only(diff: &str, files: &[String]) -> (String, bool) {
     for line in diff.split_inclusive('\n') {
         if let Some(header) = line.strip_prefix("diff --git ") {
             let header = header.trim_end_matches('\n');
-            keep = files.iter().any(|p| header.strip_prefix(p.as_str()) == Some(&format!(" {p}")));
+            // A name in quotes is spelled otherwise than chosen: it is not sent.
+            keep = !header.starts_with('"')
+                && files.iter().any(|p| header.strip_prefix(p.as_str()) == Some(&format!(" {p}")));
             exact &= keep;
         }
         if keep {
@@ -1221,6 +1226,19 @@ pub async fn pull(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the parts of exactly the chosen files, by the names git writes without quotes.
+    #[test]
+    fn only_what_was_chosen_of_a_diff() {
+        let part = |h: &str| format!("diff --git {h}\n--- a\n+++ b\n+{h}\n");
+        let diff = [part("x x"), part("x/in x/in"), part(r#""q\"x" "q\"x""#), part("é é")].concat();
+        let chosen = |all: &[&str]| all.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+        assert_eq!(only(&diff, &chosen(&["x", "é"])), (part("x x") + &part("é é"), false));
+        // What git spells in quotes is never taken for what was chosen, however that is spelled.
+        let (kept, exact) = only(&diff, &chosen(&[r#""q\"x""#, "q\"x"]));
+        assert_eq!((kept.as_str(), exact), ("", false));
+        assert_eq!(only(&part("é é"), &chosen(&["é"])), (part("é é"), true));
+    }
 
     #[test]
     fn a_status_is_read() {
