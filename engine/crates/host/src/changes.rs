@@ -826,6 +826,16 @@ pub async fn for_message(
     if files.is_empty() || files.len() > FILES {
         return Err(bad(format!("choose between 1 and {FILES} files")));
     }
+    // A repository inside the folder is held to the folder's rules as well as to its own.
+    let top = match repository.as_deref() {
+        Some(r) if !r.is_empty() => {
+            let (a, w) = (agents.clone(), workspace.clone());
+            let id = AgentId(format!("git_{}", session.0));
+            let site = tokio::task::spawn_blocking(move || a.looking(&w, &id));
+            Some(site.await.map_err(|e| bad(e.to_string()))??)
+        }
+        _ => None,
+    };
     let Some(git) = looking_at(agents, session, workspace, repository).await? else {
         return Err(bad("the folder is not a git repository"));
     };
@@ -842,7 +852,11 @@ pub async fn for_message(
             return Err(bad(format!("{} has changed since you saw it: look again", f.path)));
         }
         let at = crate::files::below(&root, &f.path)?;
-        match not_sent(&git.site, &f.path, &at) {
+        let kept = || {
+            let folder = top.as_ref().is_some_and(|t| !t.reads(&at));
+            folder.then(|| "Axiom or the folder's rules keep it from agents".to_owned())
+        };
+        match not_sent(&git.site, &f.path, &at).or_else(kept) {
             Some(why) => left.push(NotSent { path: f.path.clone(), why }),
             None => sent.push(f.path.clone()),
         }

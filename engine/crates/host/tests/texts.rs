@@ -379,8 +379,8 @@ async fn what_is_protected_or_kept_is_not_sent() {
     t.repository();
     let w = t.w();
     std::fs::create_dir(w.join(".axiom")).unwrap();
-    let rules =
-        "version = 1\n[[rule]]\nid='env'\ntool='read'\npaths=['**/.env*']\ndecision='ask'\n";
+    let rules = "version = 1\n[[rule]]\nid='env'\ntool='read'\npaths=['**/.env*']\ndecision='ask'\n\
+         [[rule]]\nid='sub'\ntool='read'\npaths=['sub/secret.txt']\ndecision='deny'\n";
     std::fs::write(w.join(".axiom/policy.toml"), rules).unwrap();
     std::fs::write(w.join("a.txt"), "Add one\nplain\n").unwrap();
     std::fs::write(w.join(".envrc"), "export TOKEN=SECRET-ONE\n").unwrap();
@@ -408,6 +408,23 @@ async fn what_is_protected_or_kept_is_not_sent() {
     let e = t.suggest(&[".envrc", ".env.local"]).await.unwrap_err();
     assert!(e.message.contains("may be sent"), "{e:?}");
     assert_eq!(server.heard().len(), 1);
+    // A repository inside the folder is held to the folder's rules too, not only to its own.
+    let sub = w.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    git(&sub, &["init", "-q", "-b", "main"]);
+    std::fs::write(sub.join("open.txt"), "open\n").unwrap();
+    std::fs::write(sub.join("secret.txt"), "SECRET-FOUR\n").unwrap();
+    let seen = |p: &str| {
+        let digest = Some(axiom_tools::fs::digest(&std::fs::read(sub.join(p)).unwrap()));
+        CopySeen { path: p.into(), digest, run: false, there: None }
+    };
+    let files = vec![seen("open.txt"), seen("secret.txt")];
+    let call = Call::GitMessage { session: t.s.clone(), repository: Some("sub".into()), files };
+    let got: Suggested = serde_json::from_value(t.c.call(call).await.unwrap()).unwrap();
+    let sent = server.bodies()[1].to_string();
+    assert!(sent.contains("+open") && !sent.contains("SECRET-FOUR"), "{sent}");
+    let left: Vec<&str> = got.left.iter().map(|l| l.path.as_str()).collect();
+    assert_eq!(left, ["secret.txt"]);
 }
 
 /// A server can say anything back, also the key it was sent: nothing that is said or kept has it.
