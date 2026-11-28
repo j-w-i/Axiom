@@ -136,15 +136,13 @@ pub async fn ask(
             .await
             .map_err(|e| bad(format!("the model for short texts was not asked: {e}")))?;
         let mut out = String::new();
+        // Read past where it is cut, so that a secret said across the cut is whole to be taken out.
+        let most = limits::TEXT_ANSWER + PAST;
         while let Some(e) = answer.next().await {
             match e.map_err(|e| bad(format!("the model for short texts failed: {e}")))? {
                 Event::Delta { delta: Delta::Text(t), .. } => {
-                    if out.len() + t.len() > limits::TEXT_ANSWER {
-                        let mut end = limits::TEXT_ANSWER - out.len();
-                        while !t.is_char_boundary(end) {
-                            end -= 1;
-                        }
-                        out.push_str(&t[..end]);
+                    if out.len() + t.len() > most {
+                        out.push_str(&t[..floor(&t, most - out.len())]);
                         break;
                     }
                     out.push_str(&t);
@@ -154,7 +152,9 @@ pub async fn ask(
             }
         }
         // Dropped here: what more there was is not read.
-        Ok::<_, WireError>(answer.sealed(&out))
+        let mut out = answer.sealed(&out);
+        out.truncate(floor(&out, limits::TEXT_ANSWER));
+        Ok::<_, WireError>(out)
     };
     let out = tokio::time::timeout(limits::TEXT_TIME, answer)
         .await
@@ -164,6 +164,18 @@ pub async fn ask(
         return Err(bad("the model for short texts answered nothing"));
     }
     Ok(out)
+}
+
+/// Read beyond the answer that is kept: longer than any secret.
+const PAST: usize = 4096;
+
+/// The largest end of `t` at most `n` that is between characters.
+fn floor(t: &str, n: usize) -> usize {
+    let mut end = n.min(t.len());
+    while !t.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
 }
 
 /// Without space around it, and without the fence a model may put round all of it.

@@ -434,9 +434,15 @@ async fn the_key_is_in_nothing_that_is_said_or_kept() {
     t.repository();
     std::fs::write(t.w().join("a.txt"), "Add one\nkeyed\n").unwrap();
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let f2 = fail.clone();
+    let (f2, cut) = (fail.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let cut2 = cut.clone();
     let echo = Arc::new(move |all: &str| {
         let auth = all.lines().find(|l| l.to_lowercase().starts_with("authorization")).unwrap();
+        // The key across where the answer is cut.
+        if cut2.load(std::sync::atomic::Ordering::SeqCst) {
+            let pad = "w ".repeat((8 * 1024 - KEY.len() / 2) / 2);
+            return (200, stream(&format!("{pad}{KEY}"), false));
+        }
         if f2.load(std::sync::atomic::Ordering::SeqCst) {
             let e = json!({"error": {"message": format!("refused {auth} and {all}"), "type": "x"}});
             return (401, e.to_string());
@@ -449,6 +455,10 @@ async fn the_key_is_in_nothing_that_is_said_or_kept() {
     let got = t.suggest(&["a.txt"]).await.unwrap();
     assert!(server.heard()[0].contains(KEY), "the key went where it belongs");
     assert!(got.message.starts_with("Fix it with") && !got.message.contains(KEY), "{got:?}");
+    cut.store(true, std::sync::atomic::Ordering::SeqCst);
+    let got = t.suggest(&["a.txt"]).await.unwrap();
+    assert!(!got.message.contains(&KEY[..KEY.len() / 2]), "{}", &got.message[8000..]);
+    cut.store(false, std::sync::atomic::Ordering::SeqCst);
     fail.store(true, std::sync::atomic::Ordering::SeqCst);
     let e = t.suggest(&["a.txt"]).await.unwrap_err();
     assert!(e.message.contains("refused") && !format!("{e:?}").contains(KEY), "{e:?}");
