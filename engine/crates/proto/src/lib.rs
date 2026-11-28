@@ -1025,6 +1025,9 @@ pub struct HarnessInfo {
     pub problem: Option<String>,
     /// It cannot be told to ignore a folder's own settings for it.
     pub needs_trust: bool,
+    /// Nor where it runs the model of an account, as Axiom sets it up for that.
+    #[serde(default)]
+    pub accounts_need_trust: bool,
     /// What it has a mode for.
     pub access: Vec<Access>,
     /// It can be told how hard to try (`low`, `medium`, `high`).

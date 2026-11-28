@@ -794,6 +794,7 @@ class HarnessInfo {
     this.program,
     this.problem,
     this.needsTrust = false,
+    this.accountsNeedTrust = false,
     this.access = const [],
     this.accounts,
     this.effort = false,
@@ -808,6 +809,7 @@ class HarnessInfo {
       program = j['program'] as String?,
       problem = j['problem'] as String?,
       needsTrust = j['needs_trust'] as bool? ?? true,
+      accountsNeedTrust = j['accounts_need_trust'] as bool? ?? true,
       accounts = j['accounts'] as String?,
       effort = j['effort'] as bool? ?? false,
       own = j['own'] as bool? ?? false,
@@ -834,6 +836,9 @@ class HarnessInfo {
 
   /// It cannot be told to ignore a folder's own settings for it.
   final bool needsTrust;
+
+  /// Nor where it runs the model of an account, as Axiom sets it up for that.
+  final bool accountsNeedTrust;
   final List<Access> access;
 
   /// The providers whose accounts it can run the models of (decision 0023); none: only its own.

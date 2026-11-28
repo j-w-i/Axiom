@@ -277,6 +277,12 @@ class StartDraft extends ChangeNotifier {
   /// The folder's own settings for that may take effect.
   bool trust = false;
 
+  /// Whether what runs it cannot be told to ignore the folder's own settings, as it is set up now.
+  bool get needsTrust {
+    final h = delegated;
+    return h != null && (ofAccounts ? h.accountsNeedTrust : h.needsTrust);
+  }
+
   /// What it may be, as it is set up now.
   List<Access> get can => delegated?.access ?? Access.values;
 
@@ -495,7 +501,7 @@ class StartDraft extends ChangeNotifier {
           into == null ? 'Lead' : name.text.trim(),
           x,
           access,
-          trust: other && trust,
+          trust: needsTrust || other ? trust : false,
           apart: worksApart,
         );
         m

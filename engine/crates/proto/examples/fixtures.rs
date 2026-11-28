@@ -470,6 +470,7 @@ fn main() -> Result<(), serde_json::Error> {
                 program: None,
                 problem: Some("dsh is not in any of the folders that are looked in".into()),
                 needs_trust: true,
+                accounts_need_trust: true,
                 access: vec![Access::Read, Access::Ask, Access::Work],
                 effort: false,
                 accounts: None,

@@ -143,7 +143,7 @@ impl Known {
         let program = self.find(how, path, written);
         let missing = matches!(program, Err(NotFound::Missing(_)));
         let here = path.first().cloned();
-        let access = |trust| {
+        let access = |trust, configured| {
             [
                 (Access::Read, axiom_proto::Access::Read),
                 (Access::Ask, axiom_proto::Access::Ask),
@@ -151,12 +151,15 @@ impl Known {
             ]
             .into_iter()
             .filter(|(a, _)| {
-                here.clone().is_some_and(|w| self.harness.launch(&self.start(w, *a, trust)).is_ok())
+                here.clone().is_some_and(|w| {
+                    let start = Start { configured, ..self.start(w, *a, trust) };
+                    self.harness.launch(&start).is_ok()
+                })
             })
             .map(|(_, a)| a)
             .collect::<Vec<_>>()
         };
-        let (trusted, not) = (access(true), access(false));
+        let (trusted, not) = (access(true, false), access(false, false));
         HarnessInfo {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -164,6 +167,8 @@ impl Known {
             program: program.as_ref().ok().map(|p| p.place().to_string()),
             problem: program.err().map(|e| e.to_string()),
             needs_trust: not.is_empty(),
+            // As it runs an account's model, set up by Axiom.
+            accounts_need_trust: self.runs.is_some() && access(false, true).is_empty(),
             effort: self.harness.takes_effort(),
             accounts: crate::connections::provider_of(&self.id).map(str::to_owned),
             access: trusted,

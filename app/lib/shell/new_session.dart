@@ -104,8 +104,8 @@ class _StartPageState extends State<StartPage> {
         ? '${other.name} is not on this computer: Settings says how to install it.'
         : !adds && !filled(d.folder)
         ? 'Choose a folder to begin.'
-        : !own && other!.needsTrust && !d.trust
-        ? '${other.name} cannot ignore the folder\'s own settings: allow them to begin.'
+        : d.needsTrust && !d.trust
+        ? '${other?.name ?? 'It'} cannot ignore the folder\'s own settings: allow them to begin.'
         : adds && !filled(d.name)
         ? 'Name it to begin.'
         : null;
@@ -223,7 +223,7 @@ class _StartPageState extends State<StartPage> {
                   value: d.apart,
                   onChanged: (v) => d.change(() => d.apart = v),
                 ),
-              if (!own) _SettingsKey(d),
+              if (!own || d.needsTrust) _SettingsKey(d),
             ],
           ),
         ),
@@ -541,7 +541,7 @@ class _SettingsKey extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final other = d.delegated;
-    final must = (other?.needsTrust ?? false) && !d.trust;
+    final must = d.needsTrust && !d.trust;
     final words = d.trust ? 'Folder settings' : 'No folder settings';
     return AxPopover(
       width: 440,
@@ -562,7 +562,7 @@ class _SettingsKey extends StatelessWidget {
             label: 'Use this folder\'s agent settings',
             note: other == null
                 ? 'It is not on this computer any more.'
-                : other.needsTrust
+                : d.needsTrust
                 ? '${other.name} cannot be told to ignore them. They can name programs that '
                       'it starts.'
                 : 'They can name programs that it starts.',

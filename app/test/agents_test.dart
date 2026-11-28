@@ -77,6 +77,7 @@ class Asked extends HostStore {
     name,
     // An account's model is sent with no harness: the host's choice (decision 0023).
     if (x.harness.isNotEmpty) (x.harness, trust) else x.connection,
+    if (x.harness.isEmpty && trust) 'trusted',
     ?x.environment,
     if (x.effort case final e?) 'effort $e',
     if (x.harness.isNotEmpty && x.connection != null) x.connection,
@@ -588,6 +589,7 @@ void main() {
         access: [Access.read, Access.ask, Access.work],
         runs: ['anthropic', 'lm-studio'],
         chosen: true,
+        accountsNeedTrust: true,
       ),
     ];
     await t.tap(find.bySemanticsLabel('New session').first);
@@ -596,6 +598,16 @@ void main() {
     await t.enterText(field('Task'), 'x');
     await runs(t, 'Model', 'GPT-5.6');
     // Who runs it is said, and that its person is asked.
+    expect(find.text('Runs in DeepSeek Harness. You approve each start.'), findsNothing);
+    // It reads the folder's own settings whatever it is told: not without a yes to them.
+    AxButton start() => t.widget<AxButton>(
+      find.byWidgetPredicate((w) => w is AxButton && w.label == 'Start session'),
+    );
+    expect(start().onPressed, isNull);
+    expect(find.textContaining('DeepSeek Harness cannot ignore'), findsOneWidget);
+    await press(t, find.bySemanticsLabel('Folder settings: No folder settings'));
+    await press(t, check('Use this folder'));
+    await leave(t);
     expect(find.text('Runs in DeepSeek Harness. You approve each start.'), findsOneWidget);
     await t.ensureVisible(find.bySemanticsLabel('Start session'));
     await t.tap(find.bySemanticsLabel('Start session'));
@@ -605,6 +617,7 @@ void main() {
       's_new',
       'Lead',
       'c1',
+      'trusted',
       'gpt-5.6',
       Access.ask,
     ]);
