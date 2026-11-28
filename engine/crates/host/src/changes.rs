@@ -904,7 +904,8 @@ pub async fn for_message(
     args.extend(sent.iter().map(String::as_str));
     let (diff, mut whole) = git.run_to(&args, crate::limits::TEXT_DIFF).await?.unwrap_or_default();
     // A path also names what is below it, as where a folder was there is a file now.
-    let (mut diff, exact) = only(&String::from_utf8_lossy(&diff), &sent);
+    let (diff, exact) = only(&diff, &sent);
+    let mut diff = String::from_utf8_lossy(&diff).into_owned();
     whole &= exact;
     let site = git.site.clone();
     let (more, all) = tokio::task::spawn_blocking(move || new_files(&site, untracked))
@@ -943,18 +944,19 @@ pub async fn for_message(
 }
 
 /// Of a diff without prefixes, the parts of exactly these files; and whether there was nothing else.
-fn only(diff: &str, files: &[String]) -> (String, bool) {
-    let (mut out, mut keep, mut exact) = (String::new(), false, true);
-    for line in diff.split_inclusive('\n') {
-        if let Some(header) = line.strip_prefix("diff --git ") {
-            let header = header.trim_end_matches('\n');
+/// By its bytes: a name that is not UTF-8 is not taken for another that is.
+fn only(diff: &[u8], files: &[String]) -> (Vec<u8>, bool) {
+    let (mut out, mut keep, mut exact) = (Vec::new(), false, true);
+    for line in diff.split_inclusive(|b| *b == b'\n') {
+        if let Some(header) = line.strip_prefix(b"diff --git ") {
+            let header = header.strip_suffix(b"\n").unwrap_or(header);
             // A name in quotes is spelled otherwise than chosen: it is not sent.
-            keep = !header.starts_with('"')
-                && files.iter().any(|p| header.strip_prefix(p.as_str()) == Some(&format!(" {p}")));
+            keep = !header.starts_with(b"\"")
+                && files.iter().any(|p| header == format!("{p} {p}").as_bytes());
             exact &= keep;
         }
         if keep {
-            out.push_str(line);
+            out.extend_from_slice(line);
         }
     }
     (out, exact)
@@ -1230,14 +1232,17 @@ mod tests {
     /// Only the parts of exactly the chosen files, by the names git writes without quotes.
     #[test]
     fn only_what_was_chosen_of_a_diff() {
-        let part = |h: &str| format!("diff --git {h}\n--- a\n+++ b\n+{h}\n");
+        let part = |h: &str| format!("diff --git {h}\n--- a\n+++ b\n+{h}\n").into_bytes();
         let diff = [part("x x"), part("x/in x/in"), part(r#""q\"x" "q\"x""#), part("é é")].concat();
         let chosen = |all: &[&str]| all.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
-        assert_eq!(only(&diff, &chosen(&["x", "é"])), (part("x x") + &part("é é"), false));
+        assert_eq!(only(&diff, &chosen(&["x", "é"])), ([part("x x"), part("é é")].concat(), false));
         // What git spells in quotes is never taken for what was chosen, however that is spelled.
         let (kept, exact) = only(&diff, &chosen(&[r#""q\"x""#, "q\"x"]));
-        assert_eq!((kept.as_str(), exact), ("", false));
+        assert_eq!((kept.as_slice(), exact), (&b""[..], false));
         assert_eq!(only(&part("é é"), &chosen(&["é"])), (part("é é"), true));
+        // A byte that is no UTF-8 is not the character that stands for it when it is read.
+        let odd = b"diff --git a\xff a\xff\n+secret\n".to_vec();
+        assert_eq!(only(&odd, &chosen(&["a\u{fffd}"])), (Vec::new(), false));
     }
 
     #[test]
