@@ -429,6 +429,28 @@ async fn what_is_protected_or_kept_is_not_sent() {
     assert_eq!(left, ["secret.txt"]);
 }
 
+/// A file chosen where a folder was brings in nothing of what the folder held.
+#[tokio::test]
+async fn only_the_chosen_files_are_in_the_diff() {
+    let mut t = T::new().await;
+    t.repository();
+    let w = t.w();
+    std::fs::create_dir(w.join("x")).unwrap();
+    std::fs::write(w.join("x/inside.txt"), "SECRET-SIX\n").unwrap();
+    git(&w, &["add", "-A"]);
+    git(&w, &["commit", "-q", "-m", "Add x"]);
+    std::fs::remove_dir_all(w.join("x")).unwrap();
+    std::fs::write(w.join("x"), "a file now\n").unwrap();
+    let server = Server::saying("Plain").await;
+    let c = t.account("openai-compatible", Some(&server.url), None).await;
+    t.choose(&c, "m1").await.unwrap();
+    let got = t.suggest(&["x"]).await.unwrap();
+    let sent = server.bodies()[0].to_string();
+    assert!(sent.contains("+a file now"), "{sent}");
+    assert!(!sent.contains("SECRET-SIX") && !sent.contains("inside.txt"), "{sent}");
+    assert!(!got.whole, "what was left of the diff is said");
+}
+
 /// A server can say anything back, also the key it was sent: nothing that is said or kept has it.
 #[tokio::test]
 async fn the_key_is_in_nothing_that_is_said_or_kept() {

@@ -900,7 +900,9 @@ pub async fn for_message(
     ];
     args.extend(sent.iter().map(String::as_str));
     let (diff, mut whole) = git.run_to(&args, crate::limits::TEXT_DIFF).await?.unwrap_or_default();
-    let mut diff = String::from_utf8_lossy(&diff).into_owned();
+    // A path also names what is below it, as where a folder was there is a file now.
+    let (mut diff, exact) = only(&String::from_utf8_lossy(&diff), &sent);
+    whole &= exact;
     let site = git.site.clone();
     let (more, all) = tokio::task::spawn_blocking(move || new_files(&site, untracked))
         .await
@@ -935,6 +937,22 @@ pub async fn for_message(
         })
         .collect();
     Ok(ForMessage { diff, whole, sent, left, subjects })
+}
+
+/// Of a diff without prefixes, the parts of exactly these files; and whether there was nothing else.
+fn only(diff: &str, files: &[String]) -> (String, bool) {
+    let (mut out, mut keep, mut exact) = (String::new(), false, true);
+    for line in diff.split_inclusive('\n') {
+        if let Some(header) = line.strip_prefix("diff --git ") {
+            let header = header.trim_end_matches('\n');
+            keep = files.iter().any(|p| header.strip_prefix(p.as_str()) == Some(&format!(" {p}")));
+            exact &= keep;
+        }
+        if keep {
+            out.push_str(line);
+        }
+    }
+    (out, exact)
 }
 
 /// The remote a branch talks to (its own, or `origin`), with its address.
