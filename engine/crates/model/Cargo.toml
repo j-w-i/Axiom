@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+# One test program for all of tests/ (tests/main.rs): each is linked on its own otherwise.
+autotests = false
 
 [lints]
 workspace = true
@@ -23,3 +25,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+
+[[test]]
+name = "model"
+path = "tests/main.rs"

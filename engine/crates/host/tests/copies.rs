@@ -17,7 +17,7 @@ use axiom_host::{Config, client::Client, connections::MemoryVault};
 use axiom_proto::*;
 use serde_json::{Value, json};
 
-mod common;
+use crate::common;
 use common::*;
 
 fn git(dir: &Path, args: &[&str]) {

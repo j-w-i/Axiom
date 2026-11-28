@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use axiom_host::{Config, client::Client};
 use axiom_proto::*;
 
-mod common;
+use crate::common;
 use common::*;
 
 async fn start(f: &Fixture) -> (Client, SessionId) {

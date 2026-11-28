@@ -1,7 +1,7 @@
 //! Amazon's event streams: the vectors of AWS's own SDK, frames made here, and damage of every kind.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
+use crate::common;
 
 use axiom_model::eventstream::{Decoder, FrameError, Message, Value};
 use common::*;

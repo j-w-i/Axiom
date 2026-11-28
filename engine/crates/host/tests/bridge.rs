@@ -10,7 +10,7 @@ use axiom_proto::*;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines as Said};
 
-mod common;
+use crate::common;
 use common::*;
 
 struct T {

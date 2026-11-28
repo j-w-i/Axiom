@@ -2,7 +2,7 @@
 //! lost is said.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
+use crate::common;
 
 use axiom_model::{
     Accumulator, Block, Codec, Encoded, Event, Loss, Message, Profile, Quirks, Request, Role,

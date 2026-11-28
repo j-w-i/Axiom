@@ -10,7 +10,7 @@ use axiom_host::{Config, client::Client, connections::MemoryVault};
 use axiom_proto::*;
 use serde_json::{Value, json};
 
-mod common;
+use crate::common;
 use common::*;
 
 const FAKE: &str = env!("CARGO_BIN_EXE_host-fake-agent");

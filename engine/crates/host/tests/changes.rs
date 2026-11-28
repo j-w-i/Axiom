@@ -7,7 +7,7 @@ use std::{path::Path, process::Command};
 use axiom_host::{Config, client::Client};
 use axiom_proto::*;
 
-mod common;
+use crate::common;
 use common::*;
 
 fn git(dir: &Path, args: &[&str]) {

@@ -10,7 +10,7 @@ use axiom_host::{Config, client::Client};
 use axiom_proto::*;
 use serde_json::{Value, json};
 
-mod common;
+use crate::common;
 use common::*;
 
 struct T {

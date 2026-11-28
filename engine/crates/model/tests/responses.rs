@@ -2,7 +2,7 @@
 //! what may come besides.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
+use crate::common;
 
 use axiom_model::{
     Args, Block, Cache, Class, Codec, Content, Delta, EncodeError, Error, Event, Json, Loss, Lost,

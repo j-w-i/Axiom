@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+# One test program for all of tests/ (tests/main.rs): each is linked on its own otherwise.
+autotests = false
 
 [lints]
 workspace = true
@@ -57,3 +59,7 @@ windows-native-keyring-store = { version = "1", default-features = false }
 # Tests damage and lock the journal behind the host's back.
 rusqlite.workspace = true
 tempfile.workspace = true
+
+[[test]]
+name = "host"
+path = "tests/main.rs"

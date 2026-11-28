@@ -2,7 +2,7 @@
 //! was not whole.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
+use crate::common;
 
 use axiom_model::{
     Accumulator, Args, Block, Codec, Content, Delta, Event, Json, OutOfOrder, Quirks, Reply, Start,
