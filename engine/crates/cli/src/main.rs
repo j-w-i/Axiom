@@ -31,6 +31,7 @@ const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for eac
   axiom models CONNECTION
   axiom harnesses                               what can run agents, and what runs accounts' models
   axiom harness ID                              that runs the models of accounts from now on
+  axiom texts [CONNECTION MODEL | off]          the model that writes short texts, or none
   axiom agent SESSION NAME CONNECTION MODEL read|ask|work
                                                 the account's model, in the harness that runs
                                                 accounts' models (axiom harnesses)
@@ -154,6 +155,9 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
         ["models", c] => Call::Models { connection: c.into() },
         ["harnesses"] => Call::Harnesses {},
         ["harness", id] => Call::HarnessChoose { harness: id.into() },
+        ["texts"] => Call::TextsChosen {},
+        ["texts", "off"] => Call::TextsOff {},
+        ["texts", c, model] => Call::TextsChoose { connection: c.into(), model: model.into() },
         ["agent", s, name, c, model, a] => Call::AgentAdd {
             session: SessionId(s.into()),
             name: name.into(),
