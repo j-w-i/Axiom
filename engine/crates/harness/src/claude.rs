@@ -91,9 +91,12 @@ pub(crate) fn launch(p: Prompts, s: &Start) -> Result<Launch, Error> {
     }
     let mut containment = Containment::None;
     match s.access {
-        // Nothing that changes anything: no commands, no edits, no tools of servers.
+        // Nothing that changes anything: no commands, no edits, no servers but Axiom's. Telling
+        // another agent asks a person first (SI-23), and the browser reaches only what the agent
+        // itself serves, which one that only looks has not started.
         Access::Read => {
-            add(&["--tools", "Read,Glob,Grep", "--disallowedTools", "AskUserQuestion,mcp__*"]);
+            add(&["--tools", "Read,Glob,Grep", "--disallowedTools", "AskUserQuestion"]);
+            add(&["--strict-mcp-config"]);
         }
         Access::Ask => add(&["--disallowedTools", "AskUserQuestion"]),
         Access::Work => {
@@ -104,8 +107,8 @@ pub(crate) fn launch(p: Prompts, s: &Start) -> Result<Launch, Error> {
     if let Some(all) = settings(s.access == Access::Work, s)? {
         add(&["--settings", &all]);
     }
-    // Who only looks has no tools of servers; whoever is asked about none of them could not use it.
-    if let Some(t) = s.tools.as_ref().filter(|_| s.access == Access::Work) {
+    // In every mode: an agent that cannot reach the others cannot be one of several.
+    if let Some(t) = &s.tools {
         let server = json!({"mcpServers": {t.name.as_str():
             {"type": "stdio", "command": t.command.as_str(), "args": t.args}}});
         add(&["--mcp-config", &server.to_string()]);
