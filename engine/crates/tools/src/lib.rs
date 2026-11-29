@@ -78,6 +78,7 @@ pub struct Output {
 }
 
 impl Output {
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn ok(text: String) -> Self {
         Self { ok: true, text, rest: None, detail: Value::Null }
     }
