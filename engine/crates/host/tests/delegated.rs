@@ -1319,6 +1319,10 @@ async fn who_runs_accounts_models_is_chosen_kept_and_said() {
     assert_eq!(dsh.install.as_deref(), Some("npm install -g @deepseek-ai/dsh@0.2.2-rc.5"));
     // What it needs a person's word on as it runs an account's model: dsh reads the folder's own
     // settings whatever it is told; OpenCode and Pi are told not to.
+    let modes = |id: &str| of(&all, id).access;
+    assert_eq!(modes("dsh"), [Access::Read, Access::Ask, Access::Work]);
+    assert_eq!(modes("opencode"), [Access::Read, Access::Ask, Access::Work]);
+    assert_eq!(modes("pi"), [Access::Work]);
     let need = |id: &str| of(&all, id).accounts_need_trust;
     assert_eq!(
         (need("dsh"), need("opencode"), need("pi"), need("goose")),
