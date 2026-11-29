@@ -315,6 +315,7 @@ mod tests {
     use super::*;
 
     /// What one start was given is not there for the next, which is given nothing.
+    #[cfg(unix)]
     #[test]
     fn its_servers_are_what_it_is_given_now() {
         let t = Server {
