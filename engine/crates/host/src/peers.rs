@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::{
     agents::{Agents, Debt, Finished, Floor, Setup, Slot, Told},
     desk::Desk,
-    said::{Deed, Say, said_no},
+    said::{Deed, FROM_AXIOM, Say, said_no},
 };
 
 /// A call, as it was judged. The same call is then performed.
@@ -338,6 +338,30 @@ async fn perform(f: &Floor, args: &Value) -> Output {
             }
         }
     }
+}
+
+/// Others named in what an agent is told at its start, at most; `list` has them all.
+const NAMED: usize = 16;
+
+/// What an agent that can reach the others is told before it begins: who it is, who else is here,
+/// and how to reach them. Without it, one asked to tell another plays that one itself.
+pub(crate) async fn introduction(f: &Floor) -> Option<String> {
+    let (mine, others) = peers(f).await.ok()?;
+    let names: Vec<&str> = others.iter().take(NAMED).map(|p| p.setup.name.as_str()).collect();
+    let now = match (names.as_slice(), others.len()) {
+        ([], _) => "There are no others now; a person can add some.".to_owned(),
+        (n, all) if all > n.len() => {
+            format!("The others now: {}, and {} more.", n.join(", "), all - n.len())
+        }
+        (n, _) => format!("The others now: {}.", n.join(", ")),
+    };
+    Some(format!(
+        "{FROM_AXIOM} You are {}, one of the agents of this session. {now} You reach them with \
+         Axiom's tool `{TOOL}`: list says who is here and what they do, tell gives one work, wait \
+         and read get what it answered. A person allows each tell first. When a person asks you \
+         to tell another agent something, use the tool; do not answer in its place.)",
+        mine.name
+    ))
 }
 
 async fn list(f: &Floor) -> Output {

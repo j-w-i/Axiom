@@ -299,6 +299,24 @@ fn wait() -> Value {
     uses(json!({"do": "wait", "seconds": 20}))
 }
 
+/// Without being told, one asked to tell another plays that one itself.
+#[tokio::test]
+async fn it_is_told_who_else_is_here_before_anything_else() {
+    let mut t = T::new().await;
+    let lead = t.agent("Lead", &acp(&turn(&[words("ok")]))).await;
+    t.agent("Looker", &acp(&turn(&[words("x")]))).await;
+    let run = t.prompt(&lead, "tell Looker hello").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let note = "(This is from Axiom, not from a person: You are Lead, one of the agents of this \
+                session. The others now: Looker. You reach them with Axiom's tool `agent`";
+    let heard = lead.heard();
+    let (before, after) = heard.split_once(note).unwrap_or_else(|| panic!("{heard}"));
+    // Before the person's words, in the same prompt, once.
+    assert!(!before.contains("tell Looker hello"), "{heard}");
+    assert!(after.contains("do not answer in its place.)\\n\\ntell Looker hello"), "{heard}");
+    assert_eq!(lead.told("You are Lead"), 1);
+}
+
 #[tokio::test]
 async fn one_gives_another_work_and_is_told_what_came_of_it() {
     let mut t = T::new().await;

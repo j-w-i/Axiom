@@ -98,10 +98,10 @@ fn main() {
             let mut sh = Command::new("/bin/sh");
             let c = c.as_str().expect("a command");
             // What Axiom tells it before a person's words is no command.
-            let c = match c.strip_prefix("(This is from Axiom") {
-                Some(rest) => rest.split_once(")\n\n").map_or("", |x| x.1),
-                None => c,
-            };
+            let mut c = c;
+            while let Some(rest) = c.strip_prefix("(This is from Axiom") {
+                c = rest.split_once(")\n\n").map_or("", |x| x.1);
+            }
             sh.arg("-c").arg(c).stdin(Stdio::null()).stdout(Stdio::null());
             match s["wait"] == false {
                 true => std::mem::forget(sh.spawn().unwrap()),
@@ -253,6 +253,19 @@ fn fits(p: &Value, v: &Value) -> bool {
         }
         (Value::Array(p), Value::Array(v)) => {
             p.len() == v.len() && p.iter().zip(v).all(|(p, v)| fits(p, v))
+        }
+        // What Axiom tells it before what it was told may be passed over, one note after another.
+        (Value::String(p), Value::String(v)) => {
+            let mut v = v.as_str();
+            loop {
+                if p == v {
+                    break true;
+                }
+                match v.strip_prefix("(This is from Axiom").and_then(|r| r.split_once(")\n\n")) {
+                    Some((_, rest)) => v = rest,
+                    None => break false,
+                }
+            }
         }
         _ => p == v,
     }

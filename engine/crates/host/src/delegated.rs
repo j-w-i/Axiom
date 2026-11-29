@@ -424,6 +424,7 @@ impl Worker {
             handle: live.handle,
             events: live.events,
             containment: launch.containment,
+            unmet: grant.is_some(),
             _grant: grant,
             ready: false,
             resumes: false,
@@ -534,6 +535,9 @@ struct Attempt {
     /// It works in a copy and has not been told so: what it goes on with was not told it, or there
     /// is nothing to go on with.
     untold: bool,
+    /// It can reach the other agents and has not been told of them since it was started. Told again
+    /// when it goes on with a session: who is here may have changed.
+    unmet: bool,
     /// What it was asked to go on with.
     resume: Option<String>,
     run: Option<RunId>,
@@ -722,6 +726,13 @@ impl Attempt {
         let apart = format!("{FROM_AXIOM} {})", copies::WORDS);
         if std::mem::take(&mut self.untold) {
             text.insert(0, &apart);
+        }
+        let met = match std::mem::take(&mut self.unmet) {
+            true => crate::peers::introduction(&self.floor).await,
+            false => None,
+        };
+        if let Some(met) = &met {
+            text.insert(0, met);
         }
         let text = text.join("\n\n");
         let handle = self.handle.clone();
