@@ -80,7 +80,3 @@ The frames are checked with the vectors of AWS's SDK for Go (`tests/eventstream.
 errors are from its list, `APIReference/CommonErrors` and `userguide/troubleshooting-api-error-codes`.
 
 The APIs' real behaviour has not been tested.
-
-## chatgpt/
-
-`test-only.pk8` is an RSA key made with `openssl genpkey` for `src/chatgpt_tests.rs`, which signs identity tokens with it. It is nobody's and good for nothing else.

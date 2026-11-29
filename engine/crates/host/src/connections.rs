@@ -8,18 +8,13 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use axiom_model::{
-    Client, Credential, Endpoint, Options, Profile, Secret,
-    chatgpt::{Known, Places, Signed},
-};
+use axiom_model::{Client, Credential, Endpoint, Options, Profile, Secret};
 use axiom_proto::{Connection, ErrorCode, Lane, WireError, limits};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use zeroize::Zeroizing;
 
-use crate::{
-    paths::{private_dir, private_file},
-    plan::Plans,
-};
+use crate::paths::{private_dir, private_file};
 
 /// Cleared when it is dropped.
 pub type Text = Zeroizing<String>;
@@ -76,20 +71,14 @@ struct Kept {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     url: Option<String>,
     secret: bool,
+    /// Of an account of a ChatGPT plan that was signed in to before decision 0023 (0013): whose it
+    /// was. Axiom signs in with ChatGPT no more, and uses no such account; it can only be removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    account: Option<Whose>,
+    account: Option<Value>,
 }
 
-/// Of a plan that was signed in to.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Whose {
-    /// What Axiom is called for this account.
-    client: String,
-    subject: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    email: Option<String>,
-}
+/// Why an account of a plan that was signed in to before cannot be used.
+const SIGNED_IN: &str = "Axiom does not sign in with ChatGPT any more: a ChatGPT plan runs in Codex, which signs in by itself. Remove this account.";
 
 fn secret_of(t: &Text) -> Secret {
     Secret::new(t.to_string())
@@ -98,7 +87,7 @@ fn secret_of(t: &Text) -> Secret {
 /// Most connections.
 pub const MOST: usize = 200;
 const NAME: usize = 200;
-const SECRET: usize = 16 * 1024;
+pub(crate) const SECRET: usize = 16 * 1024;
 
 /// A program's own accounts, as providers.
 const PROGRAMS: &[(&str, &str, &str, &str)] =
@@ -109,11 +98,7 @@ pub fn provider_of(harness: &str) -> Option<&'static str> {
     PROGRAMS.iter().find(|p| p.1 == harness).map(|p| p.0)
 }
 
-/// What a plan is called as a provider. There is one only by signing in.
-const PLAN: &str = "chatgpt";
-
 pub struct Connections {
-    pub plans: Arc<Plans>,
     /// Where programs keep accounts beside their first: a folder for each. What is in them is the
     /// programs' own; nothing here reads it.
     accounts: PathBuf,
@@ -151,7 +136,7 @@ fn keyed(provider: &str) -> bool {
 
 impl Connections {
     /// As they were kept. A file that cannot be read is an error: nothing is written over it.
-    pub fn open(file: &Path, vault: Arc<dyn Vault>, places: Places) -> io::Result<Self> {
+    pub fn open(file: &Path, vault: Arc<dyn Vault>) -> io::Result<Self> {
         let all = match std::fs::read_to_string(file) {
             Ok(t) => serde_json::from_str(&t)
                 .map_err(|e| io::Error::other(format!("{}: {e}", file.display())))?,
@@ -159,9 +144,7 @@ impl Connections {
             Err(e) => return Err(e),
         };
         let accounts = file.with_file_name("accounts");
-        let name = file.with_file_name("installation");
-        let plans = Arc::new(Plans::new(places, vault.clone(), name));
-        Ok(Self { plans, accounts, file: file.into(), vault, all: Mutex::new(all) })
+        Ok(Self { accounts, file: file.into(), vault, all: Mutex::new(all) })
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<Kept>> {
@@ -173,18 +156,26 @@ impl Connections {
         private_file(&self.file, &text).map_err(internal)
     }
 
-    pub fn list(&self) -> Vec<Connection> {
-        let shown = |k: &Kept| Connection {
+    fn shown(&self, k: &Kept) -> Connection {
+        Connection {
             id: k.id.clone(),
             name: k.name.clone(),
             provider: k.provider.clone(),
             url: k.url.clone(),
             secret: k.secret,
-            lasts: k.secret && self.vault.lasts() && self.plans.saved(&k.id),
+            lasts: k.secret && self.vault.lasts(),
             sign_in: self.sign_in(k),
-            problem: self.plans.problem(&k.id),
-        };
-        self.lock().iter().map(shown).collect()
+            problem: k.account.is_some().then(|| SIGNED_IN.to_owned()),
+        }
+    }
+
+    pub fn list(&self) -> Vec<Connection> {
+        self.lock().iter().map(|k| self.shown(k)).collect()
+    }
+
+    /// One, as it is listed.
+    pub fn find(&self, id: &str) -> Option<Connection> {
+        self.lock().iter().find(|k| k.id == id).map(|k| self.shown(k))
     }
 
     fn folder(&self, id: &str) -> PathBuf {
@@ -239,7 +230,7 @@ impl Connections {
                     "the program signs in by itself: it is given no address and no key",
                 ));
             }
-            return self.keep(name, provider, None, None, None);
+            return self.keep(name, provider, None, None);
         }
         let p = profile(&provider, url.as_deref()).ok_or_else(|| {
             bad(match provider.as_str() {
@@ -264,7 +255,7 @@ impl Connections {
             Credential::new(endpoint.origin(), &p.auth, secret_of(s))
                 .map_err(|e| bad(e.to_string()))?;
         }
-        self.keep(name, provider, url, secret, None)
+        self.keep(name, provider, url, secret)
     }
 
     fn keep(
@@ -273,7 +264,6 @@ impl Connections {
         provider: String,
         url: Option<String>,
         secret: Option<Text>,
-        account: Option<Whose>,
     ) -> Result<String, WireError> {
         let program = PROGRAMS.iter().any(|p| p.0 == provider);
         let mut all = self.lock();
@@ -290,7 +280,8 @@ impl Connections {
             private_dir(&self.folder(&id)).map_err(internal)?;
         }
         let mut next = all.clone();
-        let kept = Kept { id: id.clone(), name, provider, url, secret: secret.is_some(), account };
+        let kept =
+            Kept { id: id.clone(), name, provider, url, secret: secret.is_some(), account: None };
         next.push(kept);
         if let Err(e) = self.write(&next) {
             let _ = self.vault.remove(&id);
@@ -316,77 +307,9 @@ impl Connections {
         }
     }
 
-    /// An account that is to be signed in to again.
-    pub fn known(&self, id: &str) -> Result<Known, WireError> {
-        let k = self.one(id)?.account.ok_or_else(|| bad("this is not an account of a plan"))?;
-        Ok(Known { client: k.client, subject: k.subject, email: k.email })
-    }
-
-    /// Keeps what a sign-in gave, for an account there is or as another.
-    pub async fn signed_in(
-        self: Arc<Self>,
-        again: Option<String>,
-        s: Signed,
-    ) -> Result<String, WireError> {
-        let account = Whose { client: s.client, subject: s.person.subject, email: s.person.email };
-        let mut held = match &again {
-            Some(id) => Some(self.plans.hold(id).await),
-            None => None,
-        };
-        let (this, refresh) = (self.clone(), s.tokens.refresh.clone());
-        let keep = move || match again {
-            Some(id) => this.signed_in_again(id, &refresh, account),
-            None => {
-                let mut name = account.email.clone().unwrap_or_else(|| "ChatGPT".into());
-                limits::clip(&mut name, NAME);
-                this.keep(name, PLAN.into(), None, Some(refresh), Some(account))
-            }
-        };
-        let id = tokio::task::spawn_blocking(keep).await.map_err(internal)??;
-        let mut live = match held.take() {
-            Some(l) => l,
-            None => self.plans.hold(&id).await,
-        };
-        self.plans.begin(&id, &mut live, s.tokens).map_err(internal)?;
-        Ok(id)
-    }
-
-    fn signed_in_again(
-        &self,
-        id: String,
-        refresh: &Text,
-        account: Whose,
-    ) -> Result<String, WireError> {
-        let mut all = self.lock();
-        let Some(at) = all.iter().position(|k| k.id == id && k.account.is_some()) else {
-            return Err(WireError::new(ErrorCode::NotFound, "the account was removed"));
-        };
-        self.vault.put(&id, refresh).map_err(internal)?;
-        let mut next = all.clone();
-        next[at].account = Some(account);
-        self.write(&next)?;
-        *all = next;
-        Ok(id)
-    }
-
-    /// Takes a connection out. Of an account that was signed in to: whether it is certain that it
-    /// is signed out of there too.
-    pub async fn leave(self: Arc<Self>, id: String) -> Result<Option<bool>, WireError> {
-        let account = self.one(&id)?.account;
-        let mut live = match &account {
-            Some(_) => Some(self.plans.hold(&id).await),
-            None => None,
-        };
-        let mut ended = None;
-        if let (Some(live), Some(a)) = (&mut live, &account) {
-            ended = Some(self.plans.end(&id, live, &a.client).await);
-        }
-        let (this, name) = (self.clone(), id.clone());
-        tokio::task::spawn_blocking(move || this.remove(&name)).await.map_err(internal)??;
-        if let Some(live) = &mut live {
-            self.plans.forget(&id, live);
-        }
-        Ok(ended)
+    /// Takes a connection out, off the runtime's threads: the system's store may be slow.
+    pub async fn leave(self: Arc<Self>, id: String) -> Result<(), WireError> {
+        tokio::task::spawn_blocking(move || self.remove(&id)).await.map_err(internal)?
     }
 
     /// The secret goes first: one without a connection would stay for good.
@@ -425,16 +348,23 @@ impl Connections {
         Ok(axiom_harness::given::Account { route, model: model.to_owned(), key })
     }
 
+    /// A client for short texts (decision 0023): of an account with a key or a server on this
+    /// computer, never of a plan or of a program's own account.
+    pub fn for_texts(&self, id: &str) -> Result<Client, WireError> {
+        let k = self.one(id)?;
+        if PROGRAMS.iter().any(|p| p.0 == k.provider) {
+            return Err(bad(
+                "an account of a program signs in by itself and is used only by it: choose an account with a key, or a server on this computer",
+            ));
+        }
+        self.client(id)
+    }
+
     /// A client for it.
     pub fn client(&self, id: &str) -> Result<Client, WireError> {
         let k = self.one(id)?;
-        if let Some(a) = k.account {
-            let plans = self.plans.clone();
-            let endpoint =
-                Endpoint::parse(&plans.places.resource).map_err(|e| bad(e.to_string()))?;
-            let account = Arc::new(plans.account(k.id, a.client));
-            return Client::renewed(Profile::chatgpt(), endpoint, account, Options::default())
-                .map_err(|e| bad(e.to_string()));
+        if k.account.is_some() {
+            return Err(bad(SIGNED_IN));
         }
         let p = profile(&k.provider, k.url.as_deref())
             .ok_or_else(|| bad("the provider is not known"))?;
@@ -472,7 +402,7 @@ mod tests {
             self.d.path().join("connections.json")
         }
         fn open(&self) -> Connections {
-            Connections::open(&self.file(), self.vault.clone(), Places::default()).unwrap()
+            Connections::open(&self.file(), self.vault.clone()).unwrap()
         }
     }
     const CANARY: &str = "sk-canary-81723";
@@ -584,7 +514,7 @@ mod tests {
         }
         assert!(c.list().is_empty() && t.vault.lock().is_empty() && !t.file().exists());
         std::fs::write(t.file(), "{").unwrap();
-        assert!(Connections::open(&t.file(), t.vault.clone(), Places::default()).is_err());
+        assert!(Connections::open(&t.file(), t.vault.clone()).is_err());
     }
 
     /// A store that takes nothing: the connection is not made.
@@ -603,9 +533,32 @@ mod tests {
             }
         }
         let t = T::new();
-        let c = Connections::open(&t.file(), Arc::new(No), Places::default()).unwrap();
+        let c = Connections::open(&t.file(), Arc::new(No)).unwrap();
         let e = c.add("x".into(), "anthropic".into(), None, Some(CANARY.into())).unwrap_err();
         assert!(e.message.contains("locked") && c.list().is_empty());
+    }
+
+    /// An account of a ChatGPT plan that was signed in to before decision 0023 is read, says why it
+    /// cannot be used, is used for nothing, and is removed with what renewed it.
+    #[test]
+    fn a_plan_signed_in_to_before_can_only_be_removed() {
+        let t = T::new();
+        let kept = r#"[{"id":"c_plan","name":"me@example.com","provider":"chatgpt","secret":true,
+            "account":{"client":"app_1","subject":"s","email":"me@example.com"}}]"#;
+        std::fs::write(t.file(), kept).unwrap();
+        t.vault.put("c_plan", &Text::new(CANARY.into())).unwrap();
+        let c = t.open();
+        let all = c.list();
+        assert_eq!((all.len(), all[0].provider.as_str(), all[0].secret), (1, "chatgpt", true));
+        assert!(all[0].problem.as_deref().is_some_and(|p| p.contains("Remove this account")));
+        let refused = [c.client("c_plan").map(drop), c.given("c_plan", "gpt-6").map(drop)];
+        for (e, why) in refused.into_iter().zip(["sign in with ChatGPT", "its own program"]) {
+            let e = format!("{:?}", e.unwrap_err());
+            assert!(e.contains(why) && !e.contains(CANARY), "{e}");
+        }
+        c.remove("c_plan").unwrap();
+        assert!(c.list().is_empty() && t.vault.get("c_plan").unwrap().is_none());
+        assert!(!std::fs::read_to_string(t.file()).unwrap().contains("c_plan"));
     }
 
     /// One place says how, another where: they are of one mind.

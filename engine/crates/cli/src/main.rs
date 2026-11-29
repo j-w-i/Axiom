@@ -9,8 +9,8 @@ use std::{
 
 use axiom_host::{client::Client, paths::Paths, signal};
 use axiom_proto::{
-    Access, AgentId, Answer, Answerable, Body, Call, Event, Execution, ItemId, ItemKind, Limit,
-    Message, Outcome, RequestId, RunId, SecretText, SessionId, Unit,
+    Access, AgentId, Answer, Answerable, Body, Call, Event, Execution, ItemKind, Limit, Message,
+    Outcome, RequestId, RunId, SecretText, SessionId, Unit,
 };
 use plain::{block, json, line};
 use serde_json::Value;
@@ -31,15 +31,15 @@ const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for eac
   axiom models CONNECTION
   axiom harnesses                               what can run agents, and what runs accounts' models
   axiom harness ID                              that runs the models of accounts from now on
-  axiom agent SESSION NAME CONNECTION MODEL read|ask|work
+  axiom texts [CONNECTION MODEL | off]          the model that writes short texts, or none
+  axiom agent SESSION NAME CONNECTION MODEL read|ask|work [--trust]
+                                                the account's model, in the harness that runs
+                                                accounts' models (axiom harnesses); --trust:
+                                                the folder's own settings for it may take effect
   axiom set SESSION AGENT read|ask|work
   axiom say [--wait] SESSION AGENT TEXT         --wait: prints the answer, and ends with
                                                 0 done, 2 failed or cut short,
                                                 3 a person is asked; 1 as ever
-  axiom compact SESSION AGENT
-  axiom branch [--files] SESSION AGENT ITEM NAME    another agent, from before a prompt or after an
-                                                answer on; --files: with its copy's files then.
-                                                Items: axiom --json follow SESSION
   axiom open FOLDER                             in the window, ready for a new session
   axiom answer SESSION REQUEST DIGEST once|session|deny
   axiom cancel SESSION RUN
@@ -127,10 +127,6 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
     if wait {
         args.remove(1);
     }
-    let files = args.starts_with(&["branch", "--files"]);
-    if files {
-        args.remove(1);
-    }
     let call = match args[..] {
         ["status"] => Call::Status {},
         ["limits"] => Call::Limits {},
@@ -160,45 +156,34 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
         ["models", c] => Call::Models { connection: c.into() },
         ["harnesses"] => Call::Harnesses {},
         ["harness", id] => Call::HarnessChoose { harness: id.into() },
-        ["agent", s, name, c, model, a] => Call::AgentAdd {
-            session: SessionId(s.into()),
-            name: name.into(),
-            execution: Execution {
-                harness: "axiom".into(),
-                provider: None,
-                model: Some(model.into()),
-                connection: Some(c.into()),
-                effort: None,
-                environment: None,
-                ..Execution::default()
-            },
-            access: access(a)?,
-            trust: false,
-            instructions: Vec::new(),
-            apart: false,
-            plan: false,
-        },
+        ["texts"] => Call::TextsChosen {},
+        ["texts", "off"] => Call::TextsOff {},
+        ["texts", c, model] => Call::TextsChoose { connection: c.into(), model: model.into() },
+        ["agent", s, name, c, model, a, ref rest @ ..] if rest.iter().all(|r| *r == "--trust") => {
+            Call::AgentAdd {
+                session: SessionId(s.into()),
+                name: name.into(),
+                // No harness: the one chosen to run accounts' models runs it (decision 0023).
+                execution: Execution {
+                    model: Some(model.into()),
+                    connection: Some(c.into()),
+                    ..Execution::default()
+                },
+                access: access(a)?,
+                trust: !rest.is_empty(),
+                apart: false,
+            }
+        }
         ["set", s, agent, a] => Call::AgentSet {
             session: SessionId(s.into()),
             agent: AgentId(agent.into()),
             execution: None,
             access: Some(access(a)?),
-            plan: None,
         },
         ["open", path] => {
             let path = std::fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))?;
             Call::Open { path: path.display().to_string() }
         }
-        ["compact", s, agent] => {
-            Call::Compact { session: SessionId(s.into()), agent: AgentId(agent.into()) }
-        }
-        ["branch", s, agent, item, name] => Call::Branch {
-            session: SessionId(s.into()),
-            agent: AgentId(agent.into()),
-            item: ItemId(item.into()),
-            name: name.into(),
-            files,
-        },
         ["say", s, agent, text] => Call::Prompt {
             session: SessionId(s.into()),
             agent: AgentId(agent.into()),

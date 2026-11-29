@@ -317,17 +317,6 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
           detail: oneLine(m.title, 60),
           icon: AxIcon.plus,
         ),
-      if (m.agents[_agent] ?? m.agents.values.firstOrNull case final a?
-          when a.access != null &&
-              a.execution.harness == 'axiom' &&
-              a.run == null &&
-              a.last != null)
-        Found(
-          'Summarise the conversation to make room',
-          () => _do('The conversation was not summarised', () => widget.store.compact(m.id, a.id)),
-          detail: oneLine(literal(a.name), 40),
-          icon: AxIcon.list,
-        ),
       for (final a in m.agents.values)
         Found(
           oneLine(literal(a.name), 40),
@@ -836,11 +825,7 @@ AgentView viewOf(AgentModel a, HostStore s) {
     name: a.name,
     state: stateOf(a),
     // What chooses its model itself is named instead.
-    model: oneLine(
-      modelOf(a.execution, s) ??
-          (a.execution.harness == 'axiom' ? '' : s.harnessName(a.execution.harness)),
-      60,
-    ),
+    model: oneLine(modelOf(a.execution, s) ?? s.harnessName(a.execution.harness), 60),
     harness: s.harnessName(a.execution.harness),
     service: markOf(a.execution.provider, a.execution.model, a.execution.harness),
     connection: _accountOf(a.execution, s) ?? '',
@@ -1491,24 +1476,6 @@ class _Display extends StatelessWidget {
   final bool stale;
   final VoidCallback onAgain;
 
-  /// What is written next to an agent goes to a branch of it.
-  Future<void> _branchAt(AgentModel a, ItemModel i) async {
-    final d = drafts.of(session.id, a.id)..problem.value = null;
-    try {
-      final info = await store.lookBranch(session.id, a.id, i.id);
-      d.branchAt(
-        Branching(
-          i.id,
-          apart: info.apart,
-          files: info.files,
-          words: i.kind == ItemKind.prompt ? i.source : null,
-        ),
-      );
-    } on Object catch (e) {
-      d.problem.value = wordsOf(e);
-    }
-  }
-
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: session,
@@ -1613,8 +1580,7 @@ class _Display extends StatelessWidget {
                                 onPath(path, line, a.apart ? a.id : null);
                               }
                             },
-                      onQuote: acts ? (q) => drafts.of(session.id, a.id).add(q) : null,
-                      onBranch: acts && !stale ? (i) => unawaited(_branchAt(a, i)) : null,
+                      onQuote: acts && !a.loop ? (q) => drafts.of(session.id, a.id).add(q) : null,
                     ),
                   ),
                 ),
@@ -1813,7 +1779,8 @@ class _Display extends StatelessWidget {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (!acts)
+          // What it runs on is not chosen beside its words: it is said here.
+          if (!acts || a.loop)
             Flexible(
               child: Text(
                 [

@@ -17,14 +17,39 @@ class Offer {
   final ModelInfo model;
   bool get byDefault => model.id.isEmpty;
 
-  /// What it is kept by, in favourites and the like.
-  String get key => offerKey(harness, connection, model.id);
+  /// What it is kept by, in favourites and the like: an account's, whoever runs it.
+  String get key => offerKey(provider != null ? listedAs : harness, connection, model.id);
 
   String get name => byDefault ? 'Default model' : modelName(model.id, model.name);
 }
 
 String offerKey(String harness, String? connection, String model) =>
     '$harness\n${connection ?? ''}\n$model';
+
+/// The harness of a model of an account that nobody chose one for: whichever runs them, as chosen in
+/// Settings (decision 0023). The host keeps the agent as the one that does.
+const chosenRunner = '';
+
+/// What the models of accounts are kept by, in the host's lists and in a person's favourites: as
+/// when Axiom ran them itself.
+const listedAs = 'axiom';
+
+/// Who runs the models of accounts for [harness]: the one chosen in Settings for [chosenRunner].
+HarnessInfo? runnerOf(HostStore s, String harness) => harness == chosenRunner
+    ? s.harnesses.where((h) => h.chosen).firstOrNull
+    : s.harnesses.where((h) => h.id == harness && h.runsAccounts).firstOrNull;
+
+/// Whether [harness] runs a model of an account and not a program's own. Axiom's loop did, in
+/// sessions of before.
+bool runsAccounts(HostStore s, String harness) =>
+    harness == chosenRunner || harness == listedAs || runnerOf(s, harness) != null;
+
+/// Why [runner] cannot run the models of [c], if it cannot.
+String? cannotRun(Connection c, HarnessInfo? runner) => c.plan
+    ? 'A plan runs only in Codex.'
+    : runner != null && !runner.runs.contains(c.provider)
+    ? '${runner.name} cannot run its models.'
+    : null;
 
 /// An account or a program, and the models it has.
 class Source {
@@ -35,11 +60,15 @@ class Source {
     this.name,
     this.note,
     this.models,
-    this.at,
-  );
+    this.at, {
+    this.why,
+  });
   final String harness, name, note;
   final String? connection, provider;
   final List<Offer> models;
+
+  /// Why none of its models can be run, if that is so; it has none then.
+  final String? why;
 
   /// When they were said to be there; 0 if that is from a program's documentation, null if it was just
   /// now or never.
@@ -47,13 +76,32 @@ class Source {
 }
 
 /// What is known of all accounts and programs that are there, or of one [harness] only. Nobody is
-/// asked.
-List<Source> sourcesOf(HostStore s, {String? harness}) {
-  ModelList? kept(String h, String? c) =>
+/// asked. The models of accounts are offered as [runner]'s, or [harness]'s where that runs them; a
+/// harness that runs them is not offered with models of its own.
+List<Source> sourcesOf(HostStore s, {String? harness, String runner = chosenRunner}) {
+  ModelList? listed(String h, String? c) =>
       s.lists.where((l) => l.harness == h && l.connection == c).firstOrNull;
+  Source account(Connection c, String h) {
+    final why = cannotRun(c, runnerOf(s, h));
+    final all = s.modelsOf(c.id) ?? listed(listedAs, c.id)?.models ?? const <ModelInfo>[];
+    return Source(
+      h,
+      c.id,
+      c.provider,
+      c.name,
+      providerName(c.provider),
+      [
+        if (why == null)
+          for (final m in all) Offer(h, c.id, c.provider, m),
+      ],
+      s.modelsOf(c.id) == null ? listed(listedAs, c.id)?.at : null,
+      why: why,
+    );
+  }
+
   Source program(HarnessInfo h, Connection? c) {
     // Another account has the same, until it has said otherwise.
-    final l = (c == null ? null : kept(h.id, c.id)) ?? kept(h.id, null);
+    final l = (c == null ? null : listed(h.id, c.id)) ?? listed(h.id, null);
     return Source(
       h.id,
       c?.id,
@@ -73,14 +121,10 @@ List<Source> sourcesOf(HostStore s, {String? harness}) {
   }
 
   return [
-    if (harness == null || harness == 'axiom')
-      for (final c in s.own)
-        Source('axiom', c.id, c.provider, c.name, providerName(c.provider), [
-          for (final m in s.modelsOf(c.id) ?? kept('axiom', c.id)?.models ?? const <ModelInfo>[])
-            Offer('axiom', c.id, c.provider, m),
-        ], s.modelsOf(c.id) == null ? kept('axiom', c.id)?.at : null),
+    if (harness == null || runsAccounts(s, harness))
+      for (final c in s.own) account(c, harness ?? runner),
     for (final h in s.harnesses)
-      if (h.program != null && (harness == null || harness == h.id)) ...[
+      if (h.program != null && !h.runsAccounts && (harness == null || harness == h.id)) ...[
         program(h, null),
         for (final c in s.accountsOf(h.id)) program(h, c),
       ],

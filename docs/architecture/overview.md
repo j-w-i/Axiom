@@ -4,12 +4,12 @@
 ┌────────────────────────┐        local socket            ┌──────────────────────────────────────┐
 │ axiom (Flutter)        │   peer identity + launch token  │ axiom-host (Rust)                    │
 │ design system, stores, │ ◀────── JSON lines ───────────▶ │ journal · sessions · policy          │
-│ transcript, deck       │                                 │ native engine · adapters · tools     │
+│ transcript, deck       │                                 │ harness adapters · MCP · copies      │
 └────────────────────────┘                                 └──┬──────────┬──────────┬─────────────┘
-┌────────────────────────┐                                    │ spawn    │ spawn    │ HTTPS
+┌────────────────────────┐                                    │ spawn    │ MCP      │ HTTPS
 │ axiom (CLI)            │ ◀──────────── same wire ──────────┤          │          │
-└────────────────────────┘                              sandboxed    vendor      providers,
-                                                        tool procs   harnesses   local servers
+└────────────────────────┘                              harnesses,   axiom       providers'
+                                                        git, browser --mcp       model lists
 ```
 
 Two kinds of process. The **client** draws and takes input: it opens no network connection, touches no workspace file, and
@@ -22,8 +22,8 @@ Why two processes, why Rust, why this wire: decisions 0002–0004, measured in `
 |-------|----|---------|--------|
 | **Provider** | who serves inference, and its wire codec + quirk profile | Anthropic, OpenRouter, the LM Studio on this Mac | a login |
 | **Model** | a capability set at a provider | `claude-opus-5-5` | a provider |
-| **Connection** | one account or key, with a lane (key, plan sign-in, installed harness), identity and limits; any number per provider | "Claude Max, personal" | a provider setting |
-| **Harness** | who runs the loop | Axiom native, Codex, Claude Code | a model |
+| **Connection** | one account or key, with a lane (key, server on this computer, a program's own sign-in), identity and limits; any number per provider | "Claude Max, personal" | a provider setting |
+| **Harness** | who runs the loop: always a program (decision 0023) | DeepSeek Harness, OpenCode, Pi, Codex, Claude Code | a model |
 | **Environment** | where effects happen: folder, copy of it, sandbox, network policy | its own copy, no network | a permission mode |
 
 An **agent** is one choice of each, plus effort, tools, access and a parent. Illegal combinations are
@@ -43,12 +43,13 @@ computed from declared capabilities and explained in the menu, never silently re
 
 State changes are **events** in an append-only journal, committed in one transaction with the
 projections they change (decision 0004): the session's row and what is open in it. Anything shown can be
-rebuilt by replay. Before an effect its intent is on the drive: the tool call's event, and its entry in the
-audit record (a chain: each entry holds the digest of the one before). The conversation as the model has it
-is kept turn by turn beside the events, each result alone. A host that is killed goes on from that: a call
-without a result is told to the model as unknown, and never done again. A branch begins as another agent
-with a copy of those turns, cut between two runs (decision 0015). There is no outbox: nothing is
-ordered that has not been begun.
+rebuilt by replay. Before an effect its intent is on the drive: what a person said and allowed, and its
+entry in the audit record (a chain: each entry holds the digest of the one before). The conversation as the
+model has it is each harness's own, and so is never doing a call twice after a crash (decision 0023); the
+journal keeps what was said to an agent and what its harness told, and what was said and not yet heard.
+Sessions of Axiom's own loop, which kept the conversation turn by turn and could be branched (0015), stay
+readable, and their agents cannot be spoken to. There is no outbox: nothing is ordered that has not been
+begun.
 
 ## Crates (engine/)
 
@@ -60,14 +61,16 @@ ordered that has not been begun.
 | `axiom-spawn` | the only way to start a process; sandbox profiles, process trees | policy |
 | `axiom-model` | codecs, transports, quirk profiles, usage | – |
 | `axiom-browser` | an agent's browser (decision 0021): Chromium over the DevTools pipe, and the proxy that decides and makes its every request | spawn, policy |
-| `axiom-tools` | native tools: planned, judged, then done exactly so | spawn, policy, proto, browser |
-| `axiom-engine` | native loop: context, compaction, asking a person | model, tools, policy, proto |
-| `axiom-harness` | adapter contract, ACP client, native adapters (M3) | spawn, policy, proto |
-| `axiom-orchestra` | delegation, tasks, worktrees (M5) | engine, harness |
-| `axiom-host` | sockets, subscriptions, lifecycle | all |
+| `axiom-tools` | what the host does in a folder: finding, reading, walking and searching files, copies for agents that work apart, an agent's browser | spawn, policy, proto, browser |
+| `axiom-harness` | adapter contract, ACP client, adapters of the programs it drives | spawn, policy, proto |
+| `axiom-orchestra` | delegation, tasks, worktrees (M5) | harness |
+| `axiom-host` | sockets, subscriptions, lifecycle; agents and their programs, asking a person (`desk`), what a run says (`said`), Axiom's MCP server | all |
 | `axiom-cli` | command line | proto, host (its client and paths) |
 
 A crate is created when its first real code is written. Edges not in this table need a decision.
+`axiom-engine`, Axiom's own loop, was removed with decision 0023; what of it the harness path uses (asking a
+person, how a run's words are said) moved into the host, which was its only user. `axiom-model` stays for the
+model lists of accounts and, later, a client for short texts without tools.
 
 ## The stream to the screen
 
@@ -75,8 +78,7 @@ Source → item delta in memory → coalesced (per item, ≤ 33 ms) → journal 
 Each subscriber has a byte budget (8 MiB); one that falls behind is told to resynchronise: it follows again
 from the last event it has, and reads the journal at its own pace. Nothing is buffered without limit.
 There are no snapshots: a new client reads the history, in which ended items' deltas are folded into
-their text. Of a command's output the journal keeps its beginning and its end, and a file in the agent's
-scratch folder all of it up to 32 MiB; it is shown when the command ends.
+their text.
 In the client one isolate reads and decodes, the UI isolate applies a batch per frame, and the
 transcript lays out only visible blocks (decision 0010).
 
@@ -90,7 +92,6 @@ transcript lays out only visible blocks (decision 0010).
 | The journal cannot be read or written | While another process locks it, writing waits: 10 s for all together, then every session that wants to write stops with a fault in words, in the client and in `host.status`. Other errors are tried a few times and cost only the session they meet. The next use opens a session again from the journal |
 | The host's files are removed | It looks every 3 s and puts its socket, token, endpoint and locks back; if another host has them or the journal has gone, it stops in order |
 | Harness dies or speaks nonsense | Attempt fails with the raw frames kept; the agent is resumable if the adapter said so |
-| Provider interrupts a stream | Partial item kept and marked; retry policy per error class; tool calls cut short are never executed |
 
 ## Alternatives considered
 

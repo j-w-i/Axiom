@@ -14,6 +14,5 @@ Future<void> testExecutable(FutureOr<void> Function() main) async {
   // No test opens anything.
   folders = (at) => throw StateError('a test would have opened a window');
   window = (what) => throw StateError('a test would have asked the window to $what');
-  opens = (u) => throw StateError('a test would have opened $u');
   await main();
 }

@@ -4,13 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+# One test program for all of tests/ (tests/main.rs): each is linked on its own otherwise.
+autotests = false
 
 [lints]
 workspace = true
 
 [dependencies]
 reqwest.workspace = true
-# Signatures and digests of a sign-in. rustls has it in the tree anyway.
+# Digests, for names Bedrock takes. rustls has it in the tree anyway.
 ring = "0.17"
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
@@ -23,3 +25,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+
+[[test]]
+name = "model"
+path = "tests/main.rs"

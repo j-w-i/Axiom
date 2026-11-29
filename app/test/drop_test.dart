@@ -50,10 +50,8 @@ class Asked extends HostStore {
     String name,
     Execution x,
     Access access, {
-    List<Instructions> instructions = const [],
     bool trust = false,
     bool apart = false,
-    bool plan = false,
   }) async {
     did.add('add');
     return 'a';
@@ -74,7 +72,7 @@ Asked store() => Asked()
       const Event(
         2,
         2,
-        AgentAdded('a', 'Lead', Execution(harness: 'axiom'), null, access: Access.ask),
+        AgentAdded('a', 'Lead', Execution(harness: 'dsh'), null, access: Access.ask),
       ),
       const Event(3, 3, RunStarted('r', 'a')),
       const Event(4, 4, ItemStarted('i', 'r', 'a', ItemKind.prose, '', null)),

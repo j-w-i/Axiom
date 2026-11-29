@@ -11,7 +11,7 @@ use axiom_host::{
 };
 use axiom_proto::*;
 
-mod common;
+use crate::common;
 use common::*;
 
 #[tokio::test]

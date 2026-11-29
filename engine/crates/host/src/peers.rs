@@ -8,7 +8,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use axiom_engine::{Deed, Desk, Other, Say, Stage};
 use axiom_policy::{Ask, audit::Containment, rules::Decision};
 use axiom_proto::{
     Access, AgentId, AgentState, Answerable, Body, Outcome, RequestId, RunId, SessionId,
@@ -16,7 +15,24 @@ use axiom_proto::{
 use axiom_tools::{Output, Spec};
 use serde_json::{Value, json};
 
-use crate::agents::{Agents, Debt, Finished, Floor, Setup, Slot, Told};
+use crate::{
+    agents::{Agents, Debt, Finished, Floor, Setup, Slot, Told},
+    desk::Desk,
+    said::{Deed, Say, said_no},
+};
+
+/// A call, as it was judged. The same call is then performed.
+struct Other {
+    decision: Decision,
+    /// As a person is asked: what, about exactly what, with what it could reach.
+    what: String,
+    subject: String,
+    scope: String,
+    /// Why it is asked about or refused.
+    why: String,
+    /// It is put on record before it is done.
+    changes: bool,
+}
 
 pub const TOOL: &str = "agent";
 
@@ -115,27 +131,18 @@ async fn understand(f: &Floor, args: &Value) -> Result<(Setup, Asked), String> {
     Ok((mine, asked))
 }
 
-fn rank(a: Access) -> u8 {
-    match a {
-        Access::Read => 0,
-        Access::Ask => 1,
-        Access::Work => 2,
-        // Whatever it is, more.
-        Access::Unknown => 3,
-    }
-}
-
 fn runs_on(f: &Floor, s: &Setup) -> String {
-    if s.execution.harness == "axiom" {
-        s.execution.model.clone().unwrap_or_default()
+    if s.of_the_loop() {
+        "Axiom's own loop, which is no more: it cannot be told anything".into()
     } else {
         let k = f.agents.programs.known_as(&s.execution.harness);
         k.map_or_else(|| s.execution.harness.clone(), |k| k.name)
     }
 }
 
-/// Whether a call may be done: what it would be is worked out, and nothing is begun.
-pub async fn judge(f: &Floor, args: &Value) -> Other {
+/// Whether a call may be done: what it would be is worked out, and nothing is begun. Every agent
+/// runs in a program outside Axiom's sandbox (decision 0023): telling one is always asked about.
+async fn judge(f: &Floor, args: &Value) -> Other {
     let free = |why: &str| Other {
         decision: Decision::Allow,
         what: String::new(),
@@ -145,11 +152,17 @@ pub async fn judge(f: &Floor, args: &Value) -> Other {
         changes: false,
     };
     let no = |why: String| Other { decision: Decision::Deny, why, ..free("") };
-    let (mine, asked) = match understand(f, args).await {
+    let (_, asked) = match understand(f, args).await {
         Ok(a) => a,
         Err(why) => return no(why),
     };
     let Asked::Tell(p, text) = asked else { return free("it looks and waits") };
+    if p.setup.of_the_loop() {
+        let name = &p.setup.name;
+        return no(format!(
+            "{name} ran in Axiom's own loop, which is no more: it cannot be told anything"
+        ));
+    }
     let slot = f.agents.slot(&f.session.id, &f.agent);
     let chain = chain(f, &slot);
     if chain.contains(&p.id) {
@@ -165,11 +178,6 @@ pub async fn judge(f: &Floor, args: &Value) -> Other {
     if known.as_ref().is_some_and(|k| k.harness.person_only()) {
         return no(format!("{} may only be given a person's own words", p.setup.name));
     }
-    let other = p.setup.execution.harness != "axiom";
-    // In a copy of its own it changes nothing of the folder; who tells one that does, does more.
-    let leaves = mine.apart.is_some() && p.setup.apart.is_none();
-    let more =
-        rank(p.setup.access) > rank(mine.access) || (leaves && p.setup.access != Access::Read);
     let may = match p.setup.access {
         Access::Read => "only looks",
         Access::Ask => "asks before each change",
@@ -180,24 +188,19 @@ pub async fn judge(f: &Floor, args: &Value) -> Other {
     if p.setup.apart.is_some() {
         scope.push_str(", in a copy of its own");
     }
-    if other {
-        scope.push_str(", outside Axiom's sandbox");
-    }
+    scope.push_str(", outside Axiom's sandbox");
     Other {
-        decision: if other || more { Decision::Ask } else { Decision::Allow },
+        decision: Decision::Ask,
         what: format!("asks to give {} work", p.setup.name),
         subject: format!("{}: {text}", p.setup.name),
         scope,
-        why: if other {
-            "it runs outside Axiom's sandbox".into()
-        } else {
-            "it may do more than the agent that asks".into()
-        },
+        why: "it runs outside Axiom's sandbox".into(),
         changes: true,
     }
 }
 
-fn chain(f: &Floor, slot: &Slot) -> Vec<AgentId> {
+/// The agents from the session's own to this one: who asked, for the record (SI-23).
+pub(crate) fn chain(f: &Floor, slot: &Slot) -> Vec<AgentId> {
     let c = slot.chain.lock().unwrap_or_else(PoisonError::into_inner).clone();
     if c.is_empty() { vec![f.agent.clone()] } else { c }
 }
@@ -209,8 +212,8 @@ fn good(text: String, summary: String) -> Output {
     Output { ok: true, text, rest: None, detail: json!({ "summary": summary }) }
 }
 
-/// A call that did not come through Axiom's own loop: judged, asked about, put on record and done in
-/// the same way. Dropped, nothing more of it is done.
+/// A call of the tool, from an agent's program through Axiom's MCP server: judged, asked about, put
+/// on record and done. Dropped, nothing more of it is done.
 pub async fn call(f: &Floor, desk: &Desk, args: &Value) -> Output {
     let o = judge(f, args).await;
     let slot = f.agents.slot(&f.session.id, &f.agent);
@@ -309,10 +312,10 @@ async fn asked(f: &Floor, desk: &Desk, ask: &Ask, what: &str) -> Result<RequestI
         Say::Event(Body::AgentState { agent: f.agent.clone(), state: AgentState::Running }),
     ];
     f.say(closed).await.map_err(|e| no(&e))?;
-    if yes { Ok(id) } else { Err(axiom_engine::said_no(&open.why)) }
+    if yes { Ok(id) } else { Err(said_no(&open.why)) }
 }
 
-pub async fn perform(f: &Floor, args: &Value) -> Output {
+async fn perform(f: &Floor, args: &Value) -> Output {
     let (mine, asked) = match understand(f, args).await {
         Ok(a) => a,
         Err(why) => return bad(why),

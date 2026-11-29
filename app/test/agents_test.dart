@@ -26,7 +26,6 @@ import 'package:axiom/ui/icons.dart';
 import 'package:axiom/ui/marks.dart';
 import 'package:axiom/ui/prefs.dart';
 import 'package:axiom/ui/press.dart';
-import 'package:axiom/ui/status.dart';
 import 'package:axiom/ui/surface.dart';
 import 'package:axiom/ui/tokens.dart';
 import 'package:flutter/services.dart';
@@ -39,6 +38,7 @@ import 'shot.dart';
 class Asked extends HostStore {
   Asked() : super(paths: HostPaths('/nonexistent'), binary: null, spawn: false) {
     phase = HostPhase.connected;
+    harnesses = const [dsh];
   }
   final calls = <List<Object?>>[];
   Object? failure;
@@ -69,23 +69,21 @@ class Asked extends HostStore {
     String name,
     Execution x,
     Access access, {
-    List<Instructions> instructions = const [],
     bool trust = false,
     bool apart = false,
-    bool plan = false,
   }) => _do([
     'add',
     session,
     name,
-    if (x.harness != 'axiom') (x.harness, trust) else x.connection,
+    // An account's model is sent with no harness: the host's choice (decision 0023).
+    if (x.harness.isNotEmpty) (x.harness, trust) else x.connection,
+    if (x.harness.isEmpty && trust) 'trusted',
     ?x.environment,
     if (x.effort case final e?) 'effort $e',
-    if (x.harness != 'axiom' && x.connection != null) x.connection,
+    if (x.harness.isNotEmpty && x.connection != null) x.connection,
     x.model,
     access,
-    for (final i in instructions) i.digest,
     if (apart) 'apart',
-    if (plan) 'plan',
     if (x.speed case final v?) 'speed $v',
   ], 'a_new');
 
@@ -290,8 +288,6 @@ class Asked extends HostStore {
   // Asked again and again while shown: not among the calls.
   @override
   Future<List<JobInfo>> jobs() async => running;
-  @override
-  Future<void> stopJob(String session, String agent, int job) => _do(['stop', agent, job], null);
 
   CopyChanges copy = const CopyChanges();
   @override
@@ -312,10 +308,6 @@ class Asked extends HostStore {
   Future<void> removeCopy(String session, String agent, {required bool lose}) =>
       _do(['throw away', session, agent, lose], null);
 
-  Map<String, List<Instructions>> words = const {};
-  @override
-  Future<List<Instructions>> look(String path) async =>
-      words[path] ?? (throw const Failed(1, 'bad', 'x'));
   @override
   void seen(String session, String agent) => calls.add(['seen', session, agent]);
   Changes now = const Changes();
@@ -334,38 +326,6 @@ class Asked extends HostStore {
     return _do(['prompt', session, agent, text], null);
   }
 
-  BranchInfo place = const BranchInfo(apart: false);
-  @override
-  Future<BranchInfo> lookBranch(String session, String agent, String item) =>
-      _do(['look branch', session, agent, item], place);
-  @override
-  Future<String> branch(
-    String session,
-    String agent,
-    String item,
-    String name, {
-    bool files = false,
-  }) async {
-    await _do(['branch', session, agent, item, name, if (files) 'files'], null);
-    // As the host says it before it answers.
-    current?.apply([
-      Event(
-        current!.seq + 1,
-        1,
-        AgentAdded(
-          'a_new',
-          name,
-          current!.agents[agent]!.execution,
-          null,
-          access: Access.ask,
-          apart: place.apart,
-          from: Branched(agent, item),
-        ),
-      ),
-    ]);
-    return 'a_new';
-  }
-
   /// Of each prompt.
   final keys = <String?>[];
   @override
@@ -374,32 +334,18 @@ class Asked extends HostStore {
   @override
   Future<void> cancel(String session, String run) => _do(['cancel', session, run], null);
   @override
-  Future<void> setAgent(
-    String session,
-    String agent, {
-    Execution? execution,
-    Access? access,
-    bool? plan,
-  }) => _do([
-    'set',
-    session,
-    agent,
-    execution?.model,
-    execution?.connection,
-    ?execution?.environment,
-    ?execution?.effort,
-    access,
-    if (plan ?? false) 'plan',
-    if (execution?.speed case final v?) 'speed $v',
-  ], null);
-  @override
-  Future<void> acceptPlan(
-    String session,
-    String agent,
-    String item,
-    Access access, {
-    String? text,
-  }) => _do(['accept', session, agent, item, access, ?text], null);
+  Future<void> setAgent(String session, String agent, {Execution? execution, Access? access}) =>
+      _do([
+        'set',
+        session,
+        agent,
+        execution?.model,
+        execution?.connection,
+        ?execution?.environment,
+        ?execution?.effort,
+        access,
+        if (execution?.speed case final v?) 'speed $v',
+      ], null);
   @override
   Future<String> connect(String name, String provider, {String? url, String? secret}) async {
     final id = await _do(['connect', name, provider, url, secret], 'c_new');
@@ -435,33 +381,9 @@ class Asked extends HostStore {
       _do(['remove program', harness, account], null);
 
   @override
-  Future<bool?> disconnect(String id) async {
+  Future<void> disconnect(String id) async {
     await _do(['disconnect', id], null);
     connections = connections.where((c) => c.id != id).toList();
-    notifyListeners();
-    return ended;
-  }
-
-  /// What the host says of signing out.
-  bool? ended;
-
-  @override
-  Future<Signin> beginSignin({String? again}) async {
-    final n = await _do(['sign in', again], '${calls.length}');
-    signin = Signin('n$n', 'https://auth.openai.com/api/accounts/authorize?state=x', again);
-    notifyListeners();
-    return signin!;
-  }
-
-  void toldOfSignin(Json j) {
-    signin = signin!.told(j);
-    notifyListeners();
-  }
-
-  @override
-  Future<void> cancelSignin() async {
-    await _do(['cancel sign-in', signin?.id], null);
-    signin = null;
     notifyListeners();
   }
 
@@ -492,8 +414,20 @@ class Asked extends HostStore {
 }
 
 const key = Connection('c1', 'Mine', 'anthropic', secret: true);
+
+/// Who runs the models of accounts unless another is chosen (decision 0023).
+const dsh = HarnessInfo(
+  'dsh',
+  'DeepSeek Harness',
+  program: '/usr/local/bin/dsh',
+  access: [Access.read, Access.ask, Access.work],
+  runs: ['anthropic', 'openai', 'openrouter', 'gemini', 'deepseek', 'lm-studio'],
+  chosen: true,
+);
+
+/// An account's model, as the host keeps an agent of it: by the harness that runs it.
 const x = Execution(
-  harness: 'axiom',
+  harness: 'dsh',
   provider: 'anthropic',
   model: 'claude-opus-5-5',
   connection: 'c1',
@@ -645,48 +579,58 @@ void main() {
     expect(find.byType(StartPage), findsNothing);
   });
 
-  testWidgets('a project\'s words for agents are followed only if a person says so', (t) async {
+  testWidgets('an account\'s model begins in the harness chosen in Settings', (t) async {
     final s = await shell(t);
-    s.words = const {
-      '/p': [Instructions('AGENTS.md', 'd1', 'Use tabs.\nAlways.')],
-      '/q': [Instructions('AGENTS.md', 'd2', 'Other.')],
-    };
+    s.harnesses = const [
+      HarnessInfo(
+        'dsh',
+        'DeepSeek Harness',
+        program: '/usr/local/bin/dsh',
+        access: [Access.read, Access.ask, Access.work],
+        runs: ['anthropic', 'lm-studio'],
+        chosen: true,
+        accountsNeedTrust: true,
+      ),
+    ];
     await t.tap(find.bySemanticsLabel('New session').first);
     await settled(t);
-    await folder(t, '/none');
-    expect(find.bySemanticsLabel(RegExp('^Instructions')), findsNothing);
     await folder(t, '/p');
-    await press(t, find.bySemanticsLabel('Instructions: No instructions'));
-    expect(find.textContaining('Use tabs'), findsNothing);
-    await t.tap(find.text('Follow AGENTS.md'));
-    await settled(t);
-    expect(find.textContaining('Use tabs'), findsOneWidget, reason: 'what is followed is shown');
-    await snap(t, 'instructions');
-    await leave(t);
-    expect(find.bySemanticsLabel('Instructions: AGENTS.md'), findsOneWidget);
-    // Another folder's are other words.
-    await folder(t, '/q');
-    await press(t, find.bySemanticsLabel('Instructions: No instructions'));
-    expect(t.widget<AxCheck>(check('Follow')).value, isFalse);
-    await leave(t);
-    await folder(t, '/p');
-    await press(t, find.bySemanticsLabel('Instructions: No instructions'));
-    await t.tap(find.text('Follow AGENTS.md'));
-    await settled(t);
-    await leave(t);
     await t.enterText(field('Task'), 'x');
     await runs(t, 'Model', 'GPT-5.6');
+    // Who runs it is said, and that its person is asked.
+    expect(find.text('Runs in DeepSeek Harness. You approve each start.'), findsNothing);
+    // It reads the folder's own settings whatever it is told: not without a yes to them.
+    AxButton start() => t.widget<AxButton>(
+      find.byWidgetPredicate((w) => w is AxButton && w.label == 'Start session'),
+    );
+    expect(start().onPressed, isNull);
+    expect(find.textContaining('DeepSeek Harness cannot ignore'), findsOneWidget);
+    Future<void> allow() async {
+      await press(t, find.bySemanticsLabel('Folder settings: No folder settings'));
+      await press(t, check('Use this folder'));
+      await leave(t);
+    }
+
+    await allow();
+    expect(find.text('Runs in DeepSeek Harness. You approve each start.'), findsOneWidget);
+    // Said for that folder, not for another.
+    await folder(t, '/q');
+    expect(start().onPressed, isNull);
+    expect(find.textContaining('DeepSeek Harness cannot ignore'), findsOneWidget);
+    await allow();
+    expect(start().onPressed, isNotNull);
     await t.ensureVisible(find.bySemanticsLabel('Start session'));
     await t.tap(find.bySemanticsLabel('Start session'));
     await settled(t);
+    expect(s.calls.firstWhere((c) => c.first == 'create'), ['create', 'x', '/q']);
     expect(s.calls.firstWhere((c) => c.first == 'add'), [
       'add',
       's_new',
       'Lead',
       'c1',
+      'trusted',
       'gpt-5.6',
       Access.ask,
-      'd1',
     ]);
   });
 
@@ -887,7 +831,7 @@ void main() {
         AgentChanged(
           'a',
           Execution(
-            harness: 'axiom',
+            harness: 'dsh',
             provider: 'anthropic',
             model: 'claude-haiku-5-5',
             connection: 'c1',
@@ -1165,205 +1109,52 @@ void main() {
     ),
     HarnessInfo('codex', 'Codex', problem: 'codex is not in any of the folders'),
     HarnessInfo('qwen', 'Qwen Code', problem: 'qwen is not in any of the folders'),
+    // Those that run the models of accounts (decision 0023).
+    HarnessInfo(
+      'dsh',
+      'DeepSeek Harness',
+      program: '/usr/local/bin/dsh',
+      access: [Access.read, Access.ask, Access.work],
+      runs: ['anthropic', 'openai', 'openrouter', 'gemini', 'deepseek', 'lm-studio'],
+      chosen: true,
+    ),
+    HarnessInfo(
+      'pi',
+      'Pi',
+      program: '/usr/local/bin/pi',
+      access: [Access.work],
+      runs: ['anthropic', 'openai'],
+    ),
   ];
 
-  group('a ChatGPT plan', () {
-    const mine = Connection('c7', 'me@example.com', 'chatgpt', secret: true, lasts: true);
-    final opened = <String>[];
-    var can = true;
-    setUp(() {
-      opened.clear();
-      can = true;
-      opens = (u) async {
-        opened.add('$u');
-        return can;
-      };
-    });
-    tearDown(() => opens = (u) => throw StateError('a test would have opened $u'));
-
-    Future<Asked> page(WidgetTester t) async {
-      final s = await shell(t, accounts: false);
-      await t.tap(find.bySemanticsLabel('Accounts').first);
-      await settled(t);
-      return s;
-    }
-
-    Future<void> choose(WidgetTester t) async {
-      await t.tap(find.bySemanticsLabel(RegExp('^Add: ')));
-      await settled(t);
-      await t.tap(find.bySemanticsLabel('ChatGPT plan').last);
-      await settled(t);
-    }
-
-    testWidgets('is signed in to in the person\'s own browser, when they say so', (t) async {
-      final s = await page(t);
-      await choose(t);
-      expect(find.byType(AxField), findsNothing, reason: 'no name and no key');
-      expect(find.widgetWithText(AxButton, 'Add'), findsNothing);
-      expect(opened, isEmpty);
-      await snap(t, 'accounts-plan');
-      await press(t, find.widgetWithText(AxButton, 'Continue with ChatGPT'));
-      expect(s.calls, [
-        ['sign in', null],
-      ]);
-      expect(opened, ['https://auth.openai.com/api/accounts/authorize?state=x']);
-      expect(find.text('Continue in your browser'), findsOneWidget);
-      final again = t.widget<AxButton>(find.widgetWithText(AxButton, 'Continue with ChatGPT'));
-      expect(again.onPressed, isNull, reason: 'one at a time');
-      await snap(t, 'accounts-plan-waits');
-      await press(t, find.widgetWithText(AxButton, 'Open again'));
-      expect((opened.length, s.calls.length), (2, 1));
-      String? copied;
-      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (m) async {
-        if (m.method == 'Clipboard.setData') copied = (m.arguments as Map)['text'] as String;
-        return null;
-      });
-      await press(t, find.widgetWithText(AxButton, 'Copy link'));
-      expect(copied, opened.first);
-      expect(find.text('Copied'), findsOneWidget);
-
-      s.toldOfSignin({'state': 'finishing'});
-      await settled(t);
-      expect(find.text('Signing in…'), findsOneWidget);
-      s.connections = [mine];
-      s.toldOfSignin({'state': 'done', 'connection': 'c7'});
-      await settled(t);
-      expect(find.text('You\'re using your ChatGPT plan'), findsOneWidget);
-      expect(find.text('ChatGPT plan · signed in'), findsOneWidget);
-      await snap(t, 'accounts-plan-done');
-      await press(t, find.widgetWithText(AxButton, 'Got it'));
-      expect(find.text('You\'re using your ChatGPT plan'), findsNothing);
-      expect(markOf('chatgpt', null), ServiceMark.openai);
-    });
-
-    testWidgets('a sign-in can be given up, fail, and be left for later', (t) async {
-      final s = await page(t);
-      await choose(t);
-      await press(t, find.widgetWithText(AxButton, 'Continue with ChatGPT'));
-      await press(t, find.widgetWithText(AxButton, 'Cancel'));
-      expect(s.calls.last, ['cancel sign-in', 'n0']);
-      expect(find.text('Continue in your browser'), findsNothing);
-      // What cannot be opened from here is opened by hand.
-      can = false;
-      await press(t, find.widgetWithText(AxButton, 'Continue with ChatGPT'));
-      expect(find.text('Open the link in your browser'), findsOneWidget);
-      s.toldOfSignin({'state': 'failed', 'problem': 'the sign-in was not allowed'});
-      await settled(t);
-      expect(find.text('the sign-in was not allowed'), findsOneWidget);
-      await press(t, find.widgetWithText(AxButton, 'Close'));
-      expect(find.text('You are not signed in'), findsNothing);
-      // Another page, and back: it is on still.
-      await press(t, find.widgetWithText(AxButton, 'Continue with ChatGPT'));
-      await press(t, find.bySemanticsLabel('New session').first);
-      await press(t, find.bySemanticsLabel('Accounts').first);
-      s.toldOfSignin({'state': 'done', 'connection': 'c7'});
-      await settled(t);
-      expect(find.text('You\'re using your ChatGPT plan'), findsOneWidget);
-      // The host does not begin one.
-      await press(t, find.widgetWithText(AxButton, 'Got it'));
-      await choose(t);
-      s.failure = const Failed(1, 'busy', 'other sign-ins are waiting');
-      await press(t, find.widgetWithText(AxButton, 'Continue with ChatGPT'));
-      expect(find.text('other sign-ins are waiting'), findsOneWidget);
-    });
-
-    testWidgets('is signed in to again, and out of', (t) async {
-      final s = await page(t);
-      s
-        ..connections = const [
-          Connection('c7', 'me', 'chatgpt', secret: true, problem: 'it has ended; sign in again'),
-        ]
-        ..notifyListeners();
-      await settled(t);
-      expect(find.text('ChatGPT plan · signed in until the host stops'), findsOneWidget);
-      expect(find.text('it has ended; sign in again'), findsOneWidget);
-      await snap(t, 'accounts-plan-ended');
-      await press(t, find.widgetWithText(AxButton, 'Sign in again'));
-      expect(s.calls.last, ['sign in', 'c7']);
-      // Also with another provider chosen below.
-      expect(find.text('Continue in your browser'), findsOneWidget);
-      s.toldOfSignin({'state': 'done', 'connection': 'c7'});
-      await settled(t);
-      expect(find.text('You are signed in again'), findsOneWidget);
-      await press(t, find.widgetWithText(AxButton, 'Got it'));
-      s.ended = false;
-      await press(t, find.text('Remove'));
-      await press(t, find.text('Remove me'));
-      expect(find.textContaining('OpenAI did not confirm'), findsOneWidget);
-    });
-
-    testWidgets('what it is used for says so, and where its limit is', (t) async {
-      final s = await shell(t, session: working());
-      expect(find.text('Using ChatGPT plan'), findsNothing);
-      s.connections = [key, mine];
-      s.current!.apply([
-        const Event(91, 91, AgentStateChanged('a', AgentPhase.done)),
-        const Event(
-          92,
-          92,
-          AgentChanged(
-            'a',
-            Execution(harness: 'axiom', provider: 'chatgpt', model: 'gpt-5.6', connection: 'c7'),
-            Access.ask,
-          ),
-        ),
-      ]);
-      s.notifyListeners();
-      await settled(t);
-      expect(find.text('Using ChatGPT plan'), findsOneWidget);
-      await snap(t, 'plan-in-use');
-      await press(t, find.text('Manage usage'));
-      expect(opened, ['https://chatgpt.com/settings/usage']);
-      can = false;
-      await press(t, find.text('Manage usage'));
-      expect(find.textContaining('https://chatgpt.com/settings/usage'), findsOneWidget);
-      can = true;
-      await press(t, find.text('Manage usage'));
-      expect(find.textContaining('https://chatgpt.com'), findsNothing);
-      // At the limit it is the first thing to do.
-      s.current!.apply([
-        const Event(93, 93, RunStarted('r2', 'a')),
-        const Event(
-          94,
-          94,
-          RunEnded('r2', Outcome.failed, 'billing (429): You have reached your usage limit.'),
-        ),
-      ]);
-      s.notifyListeners();
-      await settled(t);
-      final manage = find.widgetWithText(AxButton, 'Manage usage');
-      await snap(t, 'plan-used-up');
-      expect(manage, findsOneWidget);
-      expect(t.widget<AxButton>(manage).tone, AxTone.primary);
-      // Seen as failed wherever the agent is, and said once.
-      expect(find.textContaining('Stopped with an error'), findsOneWidget);
-      expect(find.textContaining('You have reached your usage limit'), findsOneWidget);
-      expect(
-        t.widgetList<AxLamp>(find.byType(AxLamp)).where((l) => l.state == AgentState.failed),
-        hasLength(2),
-      );
-    });
-
-    test('only OpenAI\'s own pages are opened', () async {
-      expect(await browse(planUsage), isTrue);
-      for (final bad in [
-        'http://auth.openai.com/x',
-        'https://auth.openai.com.evil.example/x',
-        'https://evil.example/auth.openai.com',
-        'https://auth.openai.com@evil.example/',
-        'https://u:p@auth.openai.com/',
-        'https://auth.openai.com:444/',
-        'file:///etc/passwd',
-        'javascript:alert(1)',
-        'auth.openai.com',
-        ':',
-      ]) {
-        expect(await browse(bad), isFalse, reason: bad);
-      }
-      expect(opened, [planUsage]);
-      opens = (u) => throw PlatformException(code: 'x');
-      expect(await browse(planUsage), isFalse);
-    });
+  testWidgets('a ChatGPT plan of before is listed with why, and can only be removed', (t) async {
+    // Axiom does not sign in with ChatGPT any more (decision 0023); the host says why.
+    const why =
+        'Axiom does not sign in with ChatGPT any more: a ChatGPT plan runs in Codex, which '
+        'signs in by itself. Remove this account.';
+    final s = await shell(t, accounts: false);
+    await t.tap(find.bySemanticsLabel('Accounts').first);
+    await settled(t);
+    s
+      ..connections = const [
+        Connection('c7', 'me', 'chatgpt', secret: true, lasts: true, problem: why),
+      ]
+      ..notifyListeners();
+    await settled(t);
+    expect(find.text('ChatGPT plan · signed in before'), findsOneWidget);
+    expect(find.text(why), findsOneWidget);
+    expect(find.textContaining('Sign in'), findsNothing);
+    expect(markOf('chatgpt', null), ServiceMark.openai);
+    await snap(t, 'accounts-plan-before');
+    await t.tap(find.bySemanticsLabel(RegExp('^Add: ')));
+    await settled(t);
+    expect(find.bySemanticsLabel('ChatGPT plan'), findsNothing, reason: 'none is added');
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await settled(t);
+    await press(t, find.text('Remove'));
+    await press(t, find.text('Remove me'));
+    expect(s.calls.last, ['disconnect', 'c7']);
+    expect(find.text(why), findsNothing);
   });
 
   testWidgets('a session can run with a program of the person\'s own', (t) async {
@@ -1376,7 +1167,11 @@ void main() {
     expect(find.bySemanticsLabel('Qwen Code'), findsNothing);
     await t.tap(find.text('Codex'), warnIfMissed: false);
     await settled(t);
-    expect(find.bySemanticsLabel('Harness: Axiom'), findsOneWidget, reason: 'nothing happens');
+    expect(
+      find.bySemanticsLabel('Harness: DeepSeek Harness'),
+      findsOneWidget,
+      reason: 'nothing happens',
+    );
     await runs(t, 'Harness', 'Claude Code');
     // No account is needed, and what it has no mode for is not offered.
     expect(find.text('Add an account or server'), findsNothing);
@@ -1396,6 +1191,42 @@ void main() {
       ['prompt', 's_new', 'a_new', 'Do it.'],
     ]);
   });
+
+  testWidgets(
+    'a model of an account runs in the harness its person chooses, or the one chosen for it',
+    (t) async {
+      final s = await shell(t, harnesses: true);
+      s.harnesses = harnesses;
+      await press(t, find.bySemanticsLabel('New session').first);
+      // Who runs it is as in Settings until its person says otherwise.
+      await part(t, 'Harness');
+      expect(find.bySemanticsLabel('Harness: DeepSeek Harness'), findsOneWidget);
+      expect(find.text('your accounts, as in Settings'), findsOneWidget);
+      await press(t, find.bySemanticsLabel('Pi').last);
+      await leave(t);
+      await part(t, 'Model');
+      // What Pi cannot run is said, and has nothing to choose.
+      await press(t, find.bySemanticsLabel(RegExp('^Here, ')));
+      expect(find.text('Pi cannot run its models.'), findsOneWidget);
+      expect(find.bySemanticsLabel('List its models'), findsNothing);
+      await press(t, find.bySemanticsLabel(RegExp('^Mine, ')));
+      await press(t, find.bySemanticsLabel('GPT-5.6').last);
+      await leave(t);
+      await t.enterText(field('Task'), 'Do it.');
+      await folder(t, '/w');
+      expect(find.text('Runs in Pi. You approve each start.'), findsOneWidget);
+      await press(t, find.bySemanticsLabel('Start session'));
+      expect(s.calls.where((c) => c.first == 'add').single, [
+        'add',
+        's_new',
+        'Lead',
+        ('pi', false),
+        'c1',
+        'gpt-5.6',
+        Access.work,
+      ]);
+    },
+  );
 
   const work = Connection(
     'c9',
@@ -1661,11 +1492,7 @@ void main() {
 
   testWidgets('another agent joins a session', (t) async {
     final s = await shell(t, session: working(), harnesses: true);
-    s
-      ..harnesses = harnesses
-      ..words = const {
-        '/w': [Instructions('AGENTS.md', 'd1', 'Use tabs.')],
-      };
+    s.harnesses = harnesses;
     await press(t, find.bySemanticsLabel('Add an agent to Fix the cache'));
     expect(find.text('New agent'), findsOneWidget);
     expect(
@@ -1673,7 +1500,6 @@ void main() {
       findsNothing,
       reason: 'it is the session\'s',
     );
-    expect(find.bySemanticsLabel('Instructions: No instructions'), findsOneWidget);
     await t.enterText(field('Name'), 'Reviewer');
     await runs(t, 'Harness', 'Claude Code');
     await snap(t, 'add-agent');
@@ -2672,7 +2498,7 @@ void main() {
           const AgentChanged(
             'a',
             Execution(
-              harness: 'axiom',
+              harness: 'dsh',
               provider: 'anthropic',
               model: 'claude-opus-5-5',
               connection: 'c1',
@@ -2783,7 +2609,7 @@ void main() {
             9,
             const AgentChanged(
               'a',
-              Execution(harness: 'axiom', model: 'claude-opus-5-5', connection: 'c1'),
+              Execution(harness: 'dsh', model: 'claude-opus-5-5', connection: 'c1'),
               Access.ask,
             ),
           ),
@@ -2836,129 +2662,80 @@ void main() {
     });
   });
 
-  group('a plan first', () {
-    testWidgets('is asked for when it is begun', (t) async {
-      final s = await shell(t);
-      s.harnesses = harnesses;
-      await press(t, find.bySemanticsLabel('New session').first);
-      await t.enterText(field('Task'), 'Think it over.');
-      await folder(t, '/home/me/project');
-      await runs(t, 'Model', 'GPT-5.6');
-      await press(t, find.bySemanticsLabel('Access: Ask first'));
-      await snap(t, 'plan-access');
-      await press(t, find.bySemanticsLabel('Plan first').last);
-      expect(find.bySemanticsLabel('Access: Plan first'), findsOneWidget);
-      await press(t, find.bySemanticsLabel(RegExp('^Works in')));
-      await press(t, find.bySemanticsLabel('In a separate copy').last);
-      await press(t, find.bySemanticsLabel('Start session'));
-      expect(s.calls.where((c) => c.first == 'add').single, [
-        'add',
-        's_new',
-        'Lead',
-        'c1',
-        'gpt-5.6',
-        Access.read,
-        'apart',
-        'plan',
-      ]);
-    });
-
-    testWidgets('and not of a program with its own tools', (t) async {
-      final s = await shell(t);
-      s.harnesses = harnesses;
-      await press(t, find.bySemanticsLabel('New session').first);
-      await press(t, find.bySemanticsLabel('Access: Ask first'));
-      await press(t, find.bySemanticsLabel('Plan first').last);
-      await part(t, 'Model');
-      await press(t, find.bySemanticsLabel('Goose'));
-      await press(t, find.bySemanticsLabel('Default model').last);
-      await leave(t);
-      expect(find.bySemanticsLabel('Access: Plan first'), findsNothing);
-      await press(t, find.bySemanticsLabel(RegExp('^Access: ')));
-      expect(find.bySemanticsLabel('Plan first'), findsNothing);
-    });
-
-    Future<Asked> proposed(WidgetTester t) async {
-      final s = await shell(t, session: working(access: Access.read));
-      final m = s.current!, run = m.agents['a']!.run!;
-      var n = m.seq + 1;
-      Event e(Body b) => Event(n, n++, b);
-      m.apply([
-        e(const AgentChanged('a', x, Access.read, plan: true)),
-        e(ItemStarted('p9', run, 'a', ItemKind.plan, '', null)),
+  testWidgets('an agent of Axiom\'s own loop is read as it was, and cannot be spoken to', (
+    t,
+  ) async {
+    // Decision 0023 removed the loop. What its agents did is read: a plan it handed in, its list,
+    // what it used; what said it was asked for a plan first is decoded and left.
+    final s = await shell(t);
+    var n = 0;
+    Event e(Body b) => Event(++n, n, b);
+    final m = SessionModel('s')
+      ..apply([
+        e(const SessionCreated('Fix the cache', '/w')),
+        e(
+          Body.decode({
+            'type': 'agent.added',
+            'agent': 'a',
+            'name': 'Lead',
+            'execution': {
+              'harness': 'axiom',
+              'provider': 'anthropic',
+              'model': 'claude-opus-5-5',
+              'connection': 'c1',
+            },
+            'access': 'read',
+            'plan': true,
+          }),
+        ),
+        e(const RunStarted('r', 'a')),
+        e(const ItemStarted('p', 'r', 'a', ItemKind.prompt, '', null)),
+        e(const ItemEnded('p', Outcome.completed, 'Make the cache forget.', null)),
+        e(const ItemStarted('p9', 'r', 'a', ItemKind.plan, '', null)),
         e(const ItemEnded('p9', Outcome.completed, '## First\n\n1. Make `n.txt`.', null)),
+        e(const TodoSaid('a', [Todo('Forget the old keys', TodoState.doing)])),
+        e(
+          UsageReported(
+            'a',
+            Usage.decode({'input': 10, 'context': .42}),
+            Known.reported,
+            aside: true,
+          ),
+        ),
+        e(const RunEnded('r', Outcome.completed, null)),
       ]);
-      await settled(t);
-      expect(
-        find.textContaining('Plan ready', findRichText: true),
-        findsNothing,
-        reason: 'it is still at work',
-      );
-      m.apply([e(RunEnded(run, Outcome.completed, null))]);
-      await settled(t);
-      await t.pump(const Duration(seconds: 1));
-      return s;
-    }
-
-    testWidgets('is shown whole and accepted as it is', (t) async {
-      final s = await proposed(t);
-      expect(find.textContaining('Plan ready', findRichText: true), findsOneWidget);
-      expect(find.text('Plan'), findsOneWidget);
-      expect(find.textContaining('First', findRichText: true), findsWidgets);
-      expect(find.text('What should be different'), findsOneWidget);
-      await snap(t, 'plan-ready');
-      await press(t, find.bySemanticsLabel('Then: Ask first'));
-      await press(t, find.bySemanticsLabel('Work without asking').last);
-      await press(t, find.widgetWithText(AxButton, 'Accept'));
-      expect(s.calls.last, ['accept', 's', 'a', 'p9', Access.work]);
-    });
-
-    testWidgets('or as its person has it', (t) async {
-      final s = await proposed(t);
-      await press(t, find.widgetWithText(AxButton, 'Edit plan'));
-      await t.pump(const Duration(seconds: 1));
-      expect(find.widgetWithText(AxButton, 'Accept'), findsOneWidget, reason: 'it is the same');
-      await t.enterText(field('Plan'), '  ');
-      await settled(t);
-      AxButton accept() =>
-          t.widget(find.byWidgetPredicate((w) => w is AxButton && w.label.startsWith('Accept')));
-      expect(accept().onPressed, isNull);
-      await t.enterText(field('Plan'), '## Mine');
-      await settled(t);
-      await snap(t, 'plan-edited');
-      s.failure = const Failed(1, 'bad_request', 'this is not the plan');
-      await press(t, find.widgetWithText(AxButton, 'Accept as edited'));
-      expect(find.text('this is not the plan'), findsOneWidget);
-      s.failure = null;
-      await press(t, find.widgetWithText(AxButton, 'Accept as edited'));
-      expect(s.calls.last, ['accept', 's', 'a', 'p9', Access.ask, '## Mine']);
-      // What was written is given up by a press, and not otherwise.
-      await press(t, find.widgetWithText(AxButton, 'Discard edits'));
-      expect(field('Plan'), findsNothing);
-    });
-
-    testWidgets('waits until something else is said', (t) async {
-      final s = await proposed(t);
-      final m = s.current!;
-      var n = m.seq + 1;
-      m.apply([
-        Event(n, n++, const RunStarted('r8', 'a')),
-        Event(n, n++, const ItemStarted('w9', 'r8', 'a', ItemKind.prompt, '', null)),
-        Event(n, n++, const ItemEnded('w9', Outcome.completed, 'another way', null)),
-        Event(n, n++, const RunEnded('r8', Outcome.completed, null)),
-      ]);
-      await settled(t);
-      expect(find.textContaining('Plan ready', findRichText: true), findsNothing);
-      // Who may do something else is not asked for one any more.
-      await press(t, find.bySemanticsLabel('Access: Plan first'));
-      await press(t, find.bySemanticsLabel('Ask first').last);
-      expect(s.calls.last, ['set', 's', 'a', null, null, Access.ask]);
-      m.apply([Event(n, n++, const AgentChanged('a', x, Access.ask))]);
-      await settled(t);
-      await press(t, find.bySemanticsLabel('Access: Ask first'));
-      await press(t, find.bySemanticsLabel('Plan first').last);
-      expect(s.calls.last, ['set', 's', 'a', null, null, null, 'plan']);
-    });
+    s
+      ..current = m
+      ..notifyListeners();
+    await settled(t);
+    await t.pump(const Duration(seconds: 1));
+    expect(m.unknown, 0);
+    expect(m.agents['a']!.loop, isTrue);
+    expect(find.text('Plan'), findsOneWidget);
+    expect(find.textContaining('First', findRichText: true), findsWidgets);
+    expect(find.textContaining('Plan ready', findRichText: true), findsNothing);
+    expect(find.widgetWithText(AxButton, 'Accept'), findsNothing);
+    // It is said plainly where it would be written to, and nothing there offers to send.
+    const plainly =
+        'This agent ran in Axiom\'s own loop, which is no more. It can be read, and not spoken to.';
+    expect(find.bySemanticsLabel(plainly), findsOneWidget);
+    expect(find.byType(ExecutionKey), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('^Access: ')), findsNothing);
+    await snap(t, 'loop-of-before');
+    expect(find.text('Opus 5.5   Axiom\'s own, of before   Mine'), findsOneWidget);
+    await t.enterText(field(plainly), 'Go on.');
+    await settled(t);
+    final send = find.byWidgetPredicate((w) => w is AxButton && w.label == 'Send');
+    expect(t.widget<AxButton>(send).onPressed, isNull);
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await settled(t);
+    expect(s.calls.where((c) => c.first == 'prompt' || c.first == 'set'), isEmpty);
+    expect(find.text('Quote'), findsNothing);
+    // Its list is beside it, as it was.
+    expect(find.textContaining('Forget the old keys', findRichText: true), findsNothing);
+    await press(t, find.bySemanticsLabel('Show the panel'));
+    expect(find.textContaining('Forget the old keys', findRichText: true), findsWidgets);
   });
 
   testWidgets('what an agent says it means to do ticks off beside it', (t) async {
@@ -3329,10 +3106,9 @@ void main() {
             'c1',
             'a-rather-long-name@example.com',
             'chatgpt',
-            problem: 'it has ended; sign in again',
+            problem: 'Axiom does not sign in with ChatGPT any more. Remove this account.',
           ),
-        ]
-        ..signin = const Signin('n', 'https://auth.openai.com/x', 'c1');
+        ];
       addTearDown(s.dispose);
       await mount(
         t,

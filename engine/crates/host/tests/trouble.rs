@@ -15,7 +15,7 @@ use axiom_proto::*;
 #[cfg(unix)]
 use std::process::Command;
 
-mod common;
+use crate::common;
 use common::*;
 
 fn item(name: &str, text: &str) -> String {

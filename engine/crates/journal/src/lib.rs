@@ -59,9 +59,10 @@ const OPEN_TABLE: &str = "create table open(
        session text not null references session(id) on delete cascade,
        kind integer not null, id text not null, seq integer not null,
        primary key(session, kind, id)) without rowid;";
-/// Beside the events, what only the host needs: how each agent is set up, its conversation as the
-/// model has it (its own words must go back to it byte for byte), and the audit record. A message
-/// or a setup goes with its session; the audit record stays.
+/// Beside the events, what only the host needs: how each agent is set up, and the audit record. A
+/// setup goes with its session; the audit record stays. `message` held the conversation of an agent
+/// of Axiom's own loop as its model had it, before decision 0023: nothing writes it any more, and
+/// it goes with its session.
 const HOST_TABLES: &str = "create table agent(
        session text not null references session(id) on delete cascade,
        id text not null, setup text not null,
@@ -92,8 +93,8 @@ const OWED_TABLES: &str = "create table owed(
        session text not null references session(id) on delete cascade,
        agent text not null, kind text not null, words text not null, at integer not null,
        primary key(session, agent)) without rowid;";
-/// Where a conversation can be branched from: what was said there, and how many turns come before
-/// the next.
+/// Where a conversation of Axiom's own loop could be branched from (decision 0015, which 0023
+/// reversed). Nothing writes it any more; it is there so that every journal has the same tables.
 const CUT_TABLE: &str = "create table cut(
        session text not null references session(id) on delete cascade,
        agent text not null, item text not null, n integer not null, kept integer not null,
@@ -391,63 +392,6 @@ impl Journal {
     pub fn remove_agent(&mut self, id: &SessionId, agent: &AgentId) -> Result<()> {
         self.commit(Durability::Stream, |j| {
             j.db.execute("delete from agent where session=? and id=?", params![id.0, agent.0])?;
-            // Of a branch.
-            j.db.execute(
-                "delete from message where session=? and agent=?",
-                params![id.0, agent.0],
-            )?;
-            j.db.execute("delete from cut where session=? and agent=?", params![id.0, agent.0])?;
-            Ok(())
-        })
-    }
-
-    /// A conversation can be branched at `item`: then it has the first `n` turns, with the item in
-    /// them or not.
-    pub fn put_cut(
-        &mut self,
-        id: &SessionId,
-        agent: &AgentId,
-        item: &ItemId,
-        n: u64,
-        with: bool,
-    ) -> Result<()> {
-        self.commit(Durability::Stream, |j| {
-            j.db.prepare_cached(
-                "insert or replace into cut(session, agent, item, n, kept) values(?,?,?,?,?)",
-            )?
-            .execute(params![id.0, agent.0, item.0, as_i64(n), with])?;
-            Ok(())
-        })
-    }
-
-    /// Keeps a new agent whose conversation is the first `n` turns of another's, with the places in
-    /// them where that can be branched again. All of it or nothing.
-    pub fn branch(
-        &mut self,
-        id: &SessionId,
-        from: &AgentId,
-        n: u64,
-        to: &AgentId,
-        setup: &str,
-    ) -> Result<()> {
-        self.commit(Durability::Intent, |j| {
-            j.db.prepare_cached("insert into agent(session, id, setup) values(?,?,?)")?
-                .execute(params![id.0, to.0, setup])?;
-            let turns =
-                j.db.prepare_cached(
-                    "insert into message(session, agent, n, body)
-                     select session, ?, n, body from message where session=? and agent=? and n<?",
-                )?
-                .execute(params![to.0, id.0, from.0, as_i64(n)])?;
-            if turns as u64 != n {
-                return Err(Error::Damaged(format!("{n} turns are to be there, and {turns} are")));
-            }
-            j.db.prepare_cached(
-                "insert into cut(session, agent, item, n, kept)
-                 select session, ?1, item, n, kept from cut
-                 where session=?2 and agent=?3 and (n<?4 or (n=?4 and kept))",
-            )?
-            .execute(params![to.0, id.0, from.0, as_i64(n)])?;
             Ok(())
         })
     }
@@ -648,39 +592,6 @@ impl Journal {
         })
     }
 
-    /// Adds to an agent's conversation. `n` is its next number, from 0: a gap or a repeat is refused.
-    /// What was `heard` with it waits no longer: both or neither. Whether it was added: what has been
-    /// taken back is not.
-    pub fn put_message(
-        &mut self,
-        id: &SessionId,
-        agent: &AgentId,
-        n: u64,
-        body: &str,
-        heard: Option<&ItemId>,
-    ) -> Result<bool> {
-        self.commit(Durability::Intent, |j| {
-            let have =
-                j.db.prepare_cached("select count(*) from message where session=? and agent=?")?
-                    .query_row(params![id.0, agent.0], |r| r.get(0).map(as_u64))?;
-            if have != n {
-                return Err(Error::Damaged(format!("message {n} where {have} is next")));
-            }
-            if let Some(i) = heard {
-                let waited = j
-                    .db
-                    .prepare_cached("delete from pending where session=? and agent=? and item=?")?
-                    .execute(params![id.0, agent.0, i.0])?;
-                if waited == 0 {
-                    return Ok(false);
-                }
-            }
-            j.db.prepare_cached("insert into message(session, agent, n, body) values(?,?,?,?)")?
-                .execute(params![id.0, agent.0, as_i64(n), body])?;
-            Ok(true)
-        })
-    }
-
     /// Adds to the audit record, on the drive before this returns. `seq` follows the last.
     pub fn put_audit(&mut self, seq: u64, body: &str) -> Result<()> {
         self.commit(Durability::Intent, |j| {
@@ -744,41 +655,6 @@ impl Reader {
             self.db.prepare_cached("select id, setup from agent where session=? order by id")?;
         let rows = q.query_map([&id.0], |r| Ok((AgentId(r.get(0)?), r.get(1)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
-    }
-    /// An agent's conversation, in order.
-    pub fn messages(&self, id: &SessionId, agent: &AgentId) -> Result<Vec<String>> {
-        let mut q = self
-            .db
-            .prepare_cached("select n, body from message where session=? and agent=? order by n")?;
-        let rows = q.query_map(params![id.0, agent.0], |r| Ok((as_u64(r.get(0)?), r.get(1)?)))?;
-        let mut out = Vec::new();
-        for r in rows {
-            let (n, body) = r?;
-            if n != out.len() as u64 {
-                return Err(Error::Damaged(format!("message {} is missing", out.len())));
-            }
-            out.push(body);
-        }
-        Ok(out)
-    }
-    /// How many turns an agent's conversation has.
-    pub fn turns(&self, id: &SessionId, agent: &AgentId) -> Result<u64> {
-        let mut q =
-            self.db.prepare_cached("select count(*) from message where session=? and agent=?")?;
-        Ok(q.query_row(params![id.0, agent.0], |r| r.get(0).map(as_u64))?)
-    }
-    /// How many turns a branch at `item` has, and whether the item is in them, if there can be one.
-    pub fn cut(
-        &self,
-        id: &SessionId,
-        agent: &AgentId,
-        item: &ItemId,
-    ) -> Result<Option<(u64, bool)>> {
-        let mut q = self
-            .db
-            .prepare_cached("select n, kept from cut where session=? and agent=? and item=?")?;
-        Ok(q.query_row(params![id.0, agent.0, item.0], |r| Ok((as_u64(r.get(0)?), r.get(1)?)))
-            .optional()?)
     }
     /// What was said on an agent's wire, as far as it is kept, in order.
     pub fn frames(&self, id: &SessionId, agent: &AgentId) -> Result<Vec<String>> {

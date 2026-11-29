@@ -2,7 +2,7 @@
 //! are known to send (research/providers.md §2.3).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
+use crate::common;
 
 use axiom_model::{
     Args, Block, Cache, Class, Codec, Content, Cost, EncodeError, Event, Json, Loss, Lost, Message,

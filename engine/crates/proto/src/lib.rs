@@ -130,7 +130,8 @@ pub enum ItemKind {
     Reasoning,
     Tool,
     Notice,
-    /// A plan an agent has handed in, for its person to accept: Markdown.
+    /// A plan an agent of Axiom's own loop handed in, for its person to accept: Markdown. Only in
+    /// sessions of before decision 0023.
     Plan,
     #[serde(other)]
     Unknown,
@@ -197,7 +198,8 @@ impl Covers {
 pub enum Lane {
     /// By use.
     Key,
-    /// A plan that was signed in to: a cost is what it would have been by use.
+    /// A plan: a cost is what it would have been by use. Of a plan signed in to here, only in
+    /// sessions of before decision 0023.
     Plan,
     /// A program of the person's own, which signs in by itself. Which way is its own.
     Program,
@@ -275,7 +277,8 @@ fn not(b: &bool) -> bool {
     !*b
 }
 
-/// Where a branch begins.
+/// Where a branch of Axiom's own loop began (decision 0015, which 0023 reversed): in sessions of
+/// before.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Branched {
     pub agent: AgentId,
@@ -283,16 +286,6 @@ pub struct Branched {
     /// The item is the last of it; otherwise it is the first that is not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub with: bool,
-}
-
-/// Whether there can be a branch, and what of.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BranchInfo {
-    /// It would work in a copy of its own.
-    pub apart: bool,
-    /// What the files were there is kept.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub files: bool,
 }
 
 fn none(n: &u64) -> bool {
@@ -322,10 +315,11 @@ pub enum Body {
         /// It works in a copy of the folder of its own.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         apart: bool,
-        /// It goes on from another's conversation, whose items are its own up to there.
+        /// It goes on from another's conversation, whose items are its own up to there. Of an agent of
+        /// Axiom's own loop, in sessions of before decision 0023.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<Box<Branched>>,
-        /// It only reads, and hands in a plan.
+        /// It only reads, and hands in a plan. As `from`.
         #[serde(default, skip_serializing_if = "not")]
         plan: bool,
     },
@@ -424,7 +418,8 @@ pub enum Body {
         /// The answer broke off or was stopped: there may have been more than was told by then.
         #[serde(default, skip_serializing_if = "not")]
         cut: bool,
-        /// Not for the conversation itself, but to summarise it.
+        /// Not for the conversation itself, but to summarise it: room made in the conversation of an
+        /// agent of Axiom's own loop, in sessions of before decision 0023.
         #[serde(default, skip_serializing_if = "not")]
         aside: bool,
     },
@@ -579,6 +574,41 @@ pub struct Committed {
     /// Files that changed while git read them: what was committed is what git read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed: Vec<String>,
+}
+
+/// The model that writes short texts (decision 0023): of an account with a key, or of a server on
+/// this computer, never of a plan. What it is sent goes there (PR-2).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextsModel {
+    pub connection: String,
+    /// The account's, as its person named it.
+    pub name: String,
+    pub provider: String,
+    /// Of a server of the person's own; a provider's own otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub model: String,
+}
+
+/// A commit message that the model for short texts wrote for what a person chose (W-43). Nothing
+/// was committed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Suggested {
+    pub message: String,
+    /// Where the diff and the subjects were sent.
+    pub to: TextsModel,
+    /// All of the diff of what was sent; false: it was cut at the host's limit.
+    pub whole: bool,
+    /// Files that were chosen and not sent, each with why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<NotSent>,
+}
+
+/// A file that was not sent anywhere, and why.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotSent {
+    pub path: String,
+    pub why: String,
 }
 
 /// A commit, as the log says it.
@@ -751,7 +781,8 @@ pub struct Hit {
     pub text: String,
 }
 
-/// A command an agent left running.
+/// What an agent's program runs. (Until decision 0023: a command one of Axiom's own agents left
+/// running.)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobInfo {
     pub session: SessionId,
@@ -994,6 +1025,9 @@ pub struct HarnessInfo {
     pub problem: Option<String>,
     /// It cannot be told to ignore a folder's own settings for it.
     pub needs_trust: bool,
+    /// Nor where it runs the model of an account, as Axiom sets it up for that.
+    #[serde(default)]
+    pub accounts_need_trust: bool,
     /// What it has a mode for.
     pub access: Vec<Access>,
     /// It can be told how hard to try (`low`, `medium`, `high`).
@@ -1005,9 +1039,10 @@ pub struct HarnessInfo {
     /// The person added it themself.
     #[serde(default, skip_serializing_if = "not")]
     pub own: bool,
-    /// It can run the models of accounts of Axiom's (decision 0023).
-    #[serde(default, skip_serializing_if = "not")]
-    pub runs_accounts: bool,
+    /// The providers whose accounts of Axiom's it can run the models of (decision 0023); none: it
+    /// runs only its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<String>,
     /// It is the one that runs them now.
     #[serde(default, skip_serializing_if = "not")]
     pub chosen: bool,
@@ -1144,24 +1179,20 @@ pub enum Call {
     AgentAdd {
         session: SessionId,
         name: String,
-        /// With the harness `axiom`, `connection` and `model` are needed. Another is a program of the
-        /// person's own that signs in by itself ([`HarnessInfo`]): its connection, if it has one, is
-        /// another account of that program.
+        /// A harness this host knows ([`HarnessInfo`]). One that runs accounts' models is given one
+        /// with `connection` and `model`; with no harness, that is the one chosen for it
+        /// (`harness.choose`). Another is a program of the person's own that signs in by itself: its
+        /// connection, if it has one, is another account of that program. Axiom runs no model
+        /// itself (decision 0023): `axiom` is refused.
         execution: Execution,
         access: Access,
         /// The folder's own settings for such a program may take effect (SI-5).
         #[serde(default)]
         trust: bool,
-        /// Instructions of the workspace a person has read and wants followed, by what they were.
-        #[serde(default)]
-        instructions: Vec<Instructions>,
         /// It works in a copy of the folder, made when it is first spoken to; what it changes there
         /// gets into the folder by `copy.bring` only.
         #[serde(default)]
         apart: bool,
-        /// It is to hand in a plan first, with the access `read`. Of Axiom's own.
-        #[serde(default, skip_serializing_if = "not")]
-        plan: bool,
     },
     /// What has been changed in a session's folder since its last commit, or since `against` (a
     /// branch or a commit; with `base`, since where it and the branch that is out parted).
@@ -1214,6 +1245,17 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         author: Option<Author>,
     },
+    /// A commit message for the files a person chose, each as they saw it, from the model for
+    /// short texts (W-43): it is sent their diff, cut at the host's limit, and the last subjects.
+    /// What is kept from agents or protected is not sent. Nothing is committed. Refused while no
+    /// model is chosen (`texts.choose`). Answers with a [`Suggested`].
+    #[serde(rename = "git.message")]
+    GitMessage {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<String>,
+        files: Vec<CopySeen>,
+    },
     /// Sends the branch that is out to its remote, only as a fast-forward, with the person's own
     /// credentials, outside the sandbox (decision 0018). Answers with what git said.
     #[serde(rename = "git.push")]
@@ -1260,9 +1302,20 @@ pub enum Call {
     #[serde(rename = "harness.list")]
     Harnesses {},
     /// Which of them runs the models of accounts of Axiom's from now on (decision 0023): one whose
-    /// [`HarnessInfo::runs_accounts`]. Agents that run already keep theirs.
+    /// [`HarnessInfo::runs`] has some. Agents that run already keep theirs.
     #[serde(rename = "harness.choose")]
     HarnessChoose { harness: String },
+    /// The model that writes short texts (decision 0023), a [`TextsModel`]; `null`: none, as
+    /// until a person chooses one.
+    #[serde(rename = "texts.chosen")]
+    TextsChosen {},
+    /// From now on short texts are written by this model of this connection: an account with a key
+    /// or a server on this computer, never a plan's or a program's own. Answers as `texts.chosen`.
+    #[serde(rename = "texts.choose")]
+    TextsChoose { connection: String, model: String },
+    /// Nothing writes short texts any more. So also when its connection is removed.
+    #[serde(rename = "texts.off")]
+    TextsOff {},
     /// What has been said of how programs are started: an array of [`ProgramInfo`].
     #[serde(rename = "program.list")]
     Programs {},
@@ -1291,10 +1344,6 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account: Option<String>,
     },
-    /// What a folder's owner would have agents told. For a person to read: nothing of it is followed
-    /// unless they say so.
-    #[serde(rename = "workspace.look")]
-    Look { path: String },
     /// Changes what an agent runs on or may do, for its next run.
     #[serde(rename = "agent.set")]
     AgentSet {
@@ -1304,20 +1353,6 @@ pub enum Call {
         execution: Option<Execution>,
         #[serde(default)]
         access: Option<Access>,
-        /// Whether it is to hand in a plan first. If it is, it only reads; another access ends it.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        plan: Option<bool>,
-    },
-    /// Accepts an agent's plan, the last it handed in, between its runs: from here on it may do what
-    /// `access` says, and is told to begin. `text`: the plan as its person has changed it.
-    #[serde(rename = "plan.accept")]
-    PlanAccept {
-        session: SessionId,
-        agent: AgentId,
-        item: ItemId,
-        access: Access,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        text: Option<String>,
     },
     /// Says something to an agent. Starts a run, or is heard by the one that runs, before its next
     /// step. Answers with the run.
@@ -1330,25 +1365,6 @@ pub enum Call {
         #[serde(default)]
         key: Option<String>,
     },
-    /// Whether a conversation can be branched at an item, and whether the files there are kept.
-    #[serde(rename = "branch.look")]
-    BranchLook { session: SessionId, agent: AgentId, item: ItemId },
-    /// Adds an agent that begins with another's conversation, as it was before what a person said
-    /// (`item`, a prompt that began a run), or after an answer that ended one. `files`: with the
-    /// files of its copy as they were. Nothing is said to it. Answers with its id.
-    #[serde(rename = "agent.branch")]
-    Branch {
-        session: SessionId,
-        agent: AgentId,
-        item: ItemId,
-        name: String,
-        #[serde(default)]
-        files: bool,
-    },
-    /// Summarises an agent's conversation now, to make room. Only between runs, only for an agent of
-    /// Axiom's own, and only when nothing waits to be heard. Answers with the run that does it.
-    #[serde(rename = "agent.compact")]
-    Compact { session: SessionId, agent: AgentId },
     /// A person's answer.
     #[serde(rename = "request.answer")]
     Answer {
@@ -1385,21 +1401,8 @@ pub enum Call {
         #[serde(default)]
         secret: Option<SecretText>,
     },
-    /// Of an account that was signed in to here, it is signed out of as well.
     #[serde(rename = "connection.remove")]
     ConnectionRemove { connection: String },
-    /// Signs in to a ChatGPT plan, or again to an account of one. Answers with an address for the
-    /// person's browser, which nothing here opens.
-    #[serde(rename = "signin.begin")]
-    SigninBegin {
-        #[serde(default)]
-        connection: Option<String>,
-    },
-    #[serde(rename = "signin.state")]
-    SigninState { signin: String },
-    /// Only while it waits for a person.
-    #[serde(rename = "signin.cancel")]
-    SigninCancel { signin: String },
     /// What can be used through a connection. Asks the provider.
     #[serde(rename = "model.list")]
     Models { connection: String },
@@ -1476,10 +1479,12 @@ pub enum Call {
     /// The person's editors that were found: an array of [`EditorInfo`].
     #[serde(rename = "editor.list")]
     Editors {},
-    /// What agents have left running, in all sessions: an array of [`JobInfo`].
+    /// What agents' programs run now, in all sessions: an array of [`JobInfo`], one for each
+    /// program, `job` 0. Axiom's own agents' commands went with its loop (decision 0023).
     #[serde(rename = "job.list")]
     Jobs {},
-    /// Stops one, and what it started.
+    /// Stopped one of Axiom's own agents' commands. There are none any more: what a program runs
+    /// ends with it.
     #[serde(rename = "job.stop")]
     JobStop { session: SessionId, agent: AgentId, job: u32 },
     /// The folders a person has named or set up: an array of [`FolderInfo`].
@@ -1611,37 +1616,10 @@ pub struct Connection {
     /// Of an account of a program of the person's own: the command they sign in with, in a terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<String>,
-    /// Why it cannot be used until somebody signs in to it again.
+    /// Why it cannot be used: an account of a ChatGPT plan that was signed in to before decision
+    /// 0023, which can only be removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
-}
-
-/// How far a sign-in is.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum Signin {
-    /// For a person, in their browser.
-    Waiting,
-    /// They are done there.
-    Finishing,
-    Done {
-        connection: String,
-    },
-    Failed {
-        problem: String,
-    },
-    #[serde(other)]
-    Unknown,
-}
-
-/// Words of a workspace for agents: a file, and which content of it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Instructions {
-    pub path: String,
-    pub digest: String,
-    /// To be read by a person; absent where only named.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
 }
 
 /// What a provider says of a model. What it does not say is not there.

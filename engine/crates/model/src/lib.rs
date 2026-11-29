@@ -6,7 +6,6 @@
 //! no loop here: nothing is retried, and no tool is run.
 
 mod about;
-pub mod chatgpt;
 pub mod codec;
 pub mod error;
 pub mod eventstream;

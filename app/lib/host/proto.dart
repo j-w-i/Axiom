@@ -88,10 +88,10 @@ class Connection {
       signIn = j['sign_in'] as String?,
       problem = j['problem'] as String?;
 
-  /// Why it cannot be used until somebody signs in to it again.
+  /// Why it cannot be used, as of a ChatGPT plan that was signed in to before decision 0023.
   final String? problem;
 
-  /// A plan that is signed in to here, and not a key.
+  /// A plan that was signed in to here, when Axiom's own loop ran on it: it can only be removed.
   bool get plan => provider == 'chatgpt';
 
   /// Of an account of a program of the person's own: the command they sign in with, in a terminal.
@@ -102,47 +102,6 @@ class Connection {
   /// Whether it has a secret, and whether the system keeps it when the host stops. The secret itself
   /// never comes back.
   final bool secret, lasts;
-}
-
-/// A sign-in on its way. [connection], [problem]: how it ended.
-class Signin {
-  const Signin(
-    this.id,
-    this.url,
-    this.again, {
-    this.finishing = false,
-    this.connection,
-    this.problem,
-  });
-  final String id, url;
-
-  /// The account that is signed in to again.
-  final String? again;
-
-  /// Its person is done in the browser.
-  final bool finishing;
-  final String? connection, problem;
-  bool get waits => connection == null && problem == null;
-
-  Signin told(Json j) => switch (j['state']) {
-    'done' => Signin(id, url, again, connection: j['connection']! as String),
-    'failed' => Signin(id, url, again, problem: j['problem']! as String),
-    'finishing' => Signin(id, url, again, finishing: true),
-    _ => this,
-  };
-}
-
-/// Words of a folder for agents: a file, and which content of it.
-class Instructions {
-  const Instructions(this.path, this.digest, this.text);
-  Instructions.decode(Json j)
-    : path = j['path']! as String,
-      digest = j['digest']! as String,
-      text = j['text'] as String? ?? '';
-  final String path, digest, text;
-
-  /// Named, for the host: it reads them itself.
-  Json encode() => {'path': path, 'digest': digest};
 }
 
 /// What has been changed in a folder since its last commit.
@@ -256,6 +215,48 @@ class Committed {
   final List<String> changed;
 }
 
+/// The model that writes short texts (decision 0023), and where what it is sent goes (PR-2): an
+/// account with a key, or a server on this computer.
+class TextsModel {
+  const TextsModel(this.connection, this.name, this.provider, this.model, {this.url});
+  TextsModel.decode(Json j)
+    : connection = j['connection']! as String,
+      name = j['name']! as String,
+      provider = j['provider']! as String,
+      url = j['url'] as String?,
+      model = j['model']! as String;
+  final String connection, provider, model;
+
+  /// The account's, as its person named it.
+  final String name;
+
+  /// Of a server of the person's own; none for a provider's own address.
+  final String? url;
+}
+
+/// A commit message the model for short texts wrote (W-43). Nothing was committed.
+class Suggested {
+  const Suggested(this.message, this.to, {this.whole = true, this.left = const []});
+  Suggested.decode(Json j)
+    : message = j['message']! as String,
+      to = TextsModel.decode(j['to']! as Json),
+      whole = j['whole'] != false,
+      left = [
+        for (final l in (j['left'] as List<Object?>? ?? const []).cast<Json>())
+          (path: l['path']! as String, why: l['why']! as String),
+      ];
+  final String message;
+
+  /// Where the diff and the subjects were sent.
+  final TextsModel to;
+
+  /// All of the diff was sent; false: it was cut at the host's limit.
+  final bool whole;
+
+  /// Files that were chosen and not sent, each with why.
+  final List<({String path, String why})> left;
+}
+
 class Changed {
   const Changed(this.path, this.what, {this.digest});
   final String path, what;
@@ -344,7 +345,8 @@ class Hit {
   final int line;
 }
 
-/// A command an agent left running.
+/// What an agent's program runs now (W-38): one for each, with `job` 0 and the program's name as
+/// [command]. Until decision 0023, also the commands Axiom's own agents left running.
 class JobInfo {
   const JobInfo(
     this.session,
@@ -792,11 +794,12 @@ class HarnessInfo {
     this.program,
     this.problem,
     this.needsTrust = false,
+    this.accountsNeedTrust = false,
     this.access = const [],
     this.accounts,
     this.effort = false,
     this.own = false,
-    this.runsAccounts = false,
+    this.runs = const [],
     this.chosen = false,
     this.install,
   });
@@ -806,10 +809,11 @@ class HarnessInfo {
       program = j['program'] as String?,
       problem = j['problem'] as String?,
       needsTrust = j['needs_trust'] as bool? ?? true,
+      accountsNeedTrust = j['accounts_need_trust'] as bool? ?? true,
       accounts = j['accounts'] as String?,
       effort = j['effort'] as bool? ?? false,
       own = j['own'] as bool? ?? false,
-      runsAccounts = j['runs_accounts'] as bool? ?? false,
+      runs = [for (final p in j['runs'] as List<Object?>? ?? const []) p! as String],
       chosen = j['chosen'] as bool? ?? false,
       install = j['install'] as String?,
       access = [
@@ -832,10 +836,17 @@ class HarnessInfo {
 
   /// It cannot be told to ignore a folder's own settings for it.
   final bool needsTrust;
+
+  /// Nor where it runs the model of an account, as Axiom sets it up for that.
+  final bool accountsNeedTrust;
   final List<Access> access;
 
-  /// It can run the models of accounts (decision 0023), and whether it is the one that does.
-  final bool runsAccounts, chosen;
+  /// The providers whose accounts it can run the models of (decision 0023); none: only its own.
+  final List<String> runs;
+  bool get runsAccounts => runs.isNotEmpty;
+
+  /// It is the one that runs them.
+  final bool chosen;
 
   /// Not there: what its own documentation has a person type to install it.
   final String? install;
@@ -1053,13 +1064,11 @@ sealed class Body {
             ),
             _ => null,
           },
-          plan: j['plan'] as bool? ?? false,
         ),
         'agent.changed' => AgentChanged(
           j['agent']! as String,
           Execution.decode(j['execution']! as Json),
           j['access'] == null ? null : _enum(Access.values, j['access'], Access.unknown),
-          plan: j['plan'] as bool? ?? false,
         ),
         'agent.state' => AgentStateChanged(
           j['agent']! as String,
@@ -1157,20 +1166,12 @@ class SessionTitled extends Body {
   final String title;
 }
 
-/// Where a branch begins: with another's items up to one, which is [kept] with them or not.
+/// Where a branch of Axiom's own loop began, in sessions of before decision 0023: with another's
+/// items up to one, which is [kept] with them or not.
 class Branched {
   const Branched(this.agent, this.item, {this.kept = false});
   final String agent, item;
   final bool kept;
-}
-
-/// Whether there can be a branch, and what of.
-class BranchInfo {
-  const BranchInfo({required this.apart, this.files = false});
-  BranchInfo.decode(Json j) : this(apart: j['apart']! as bool, files: j['files'] as bool? ?? false);
-
-  /// It would work in a copy of its own; what the files were there is kept.
-  final bool apart, files;
 }
 
 class AgentAdded extends Body {
@@ -1182,11 +1183,7 @@ class AgentAdded extends Body {
     this.access,
     this.apart = false,
     this.from,
-    this.plan = false,
   });
-
-  /// It only reads, and hands in a plan.
-  final bool plan;
 
   /// It works in a copy of the folder of its own.
   final bool apart;
@@ -1201,10 +1198,7 @@ class AgentAdded extends Body {
 
 /// What it runs on or may do is another from here on.
 class AgentChanged extends Body {
-  const AgentChanged(this.agent, this.execution, this.access, {this.plan = false});
-
-  /// It only reads, and hands in a plan.
-  final bool plan;
+  const AgentChanged(this.agent, this.execution, this.access);
   final String agent;
   final Execution execution;
   final Access? access;

@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use axiom_policy::{Caps, Place, Profile};
 use axiom_proto::{
-    AgentId, Author, Changed, Changes, CommitInfo, CommitShown, Committed, CopySeen, SessionId,
-    WireError,
+    AgentId, Author, Changed, Changes, CommitInfo, CommitShown, Committed, CopySeen, NotSent,
+    SessionId, WireError,
 };
 use axiom_spawn::{Contain, Env, Job, spawn};
 use axiom_tools::{Site, fs, text};
@@ -195,11 +195,22 @@ impl Git {
         let mut said = Vec::new();
         let mut first = out.take(most as u64 + 1);
         let mut words = [0; 4096];
+        let (cut, mut cut_seen) = tokio::sync::watch::channel(false);
         let read = async {
-            // What it complains of is not kept, and does not hold it up.
+            // What it complains of is not kept, and does not hold it up: nor once it has said more
+            // than is kept, when it is stopped.
             let quiet = async { while err.read(&mut words).await.is_ok_and(|n| n > 0) {} };
-            let (r, ()) = tokio::join!(first.read_to_end(&mut said), async {
-                tokio::select! { () = quiet => {}, () = tokio::time::sleep(LONGEST) => {} }
+            let all = async {
+                let r = first.read_to_end(&mut said).await;
+                let _ = cut.send(said.len() > most);
+                r
+            };
+            let (r, ()) = tokio::join!(all, async {
+                tokio::select! {
+                    () = quiet => {},
+                    () = tokio::time::sleep(LONGEST) => {},
+                    _ = cut_seen.wait_for(|c| *c) => {},
+                }
             });
             r
         };
@@ -781,6 +792,176 @@ pub async fn commit(
     Ok(Committed { commit, branch, hooks: has_hooks(&root), unsigned: signs, changed })
 }
 
+/// What is sent to the model for short texts for a commit message (W-43).
+pub struct ForMessage {
+    /// Of the files that may be sent, cut at the limit.
+    pub diff: String,
+    pub whole: bool,
+    pub sent: Vec<String>,
+    pub left: Vec<NotSent>,
+    /// The last subjects of the branch that is out, newest first.
+    pub subjects: Vec<String>,
+}
+
+/// Why a file of the folder is not sent to a model: what Axiom or the folder's rules keep from
+/// agents, or what is protected (SI-11), which can hold what signs someone in. `None`: it may be.
+fn not_sent(site: &Site, path: &str, at: &Place) -> Option<String> {
+    // Of its names below the folder: what the folder is in is not the person's choice here.
+    let protected = path.split(['/', '\\']).find_map(axiom_policy::paths::protected_name);
+    if let Some(why) = protected {
+        return Some(format!("it is protected: {why}"));
+    }
+    (!site.reads(at)).then(|| "Axiom or the folder's rules keep it from agents".to_owned())
+}
+
+/// The diff of the files a person chose, each as they saw it, and the last subjects, for a model
+/// to write a commit message from. Nothing is written.
+pub async fn for_message(
+    agents: &std::sync::Arc<Agents>,
+    session: &SessionId,
+    workspace: String,
+    repository: Option<String>,
+    files: Vec<CopySeen>,
+) -> Result<ForMessage, WireError> {
+    if files.is_empty() || files.len() > FILES {
+        return Err(bad(format!("choose between 1 and {FILES} files")));
+    }
+    // A repository inside the folder is held to the folder's rules as well as to its own.
+    let top = match repository.as_deref() {
+        Some(r) if !r.is_empty() => {
+            let (a, w) = (agents.clone(), workspace.clone());
+            let id = AgentId(format!("git_{}", session.0));
+            let site = tokio::task::spawn_blocking(move || a.looking(&w, &id));
+            Some(site.await.map_err(|e| bad(e.to_string()))??)
+        }
+        _ => None,
+    };
+    let Some(git) = looking_at(agents, session, workspace, repository).await? else {
+        return Err(bad("the folder is not a git repository"));
+    };
+    let root = git.site.workspace.clone();
+    let (r, seen) = (root.clone(), files.clone());
+    let now = tokio::task::spawn_blocking(move || {
+        seen.iter().map(|f| digest_now(&r, &f.path)).collect::<Result<Vec<_>, _>>()
+    })
+    .await
+    .map_err(|e| bad(e.to_string()))??;
+    let (mut sent, mut left) = (Vec::new(), Vec::new());
+    for (f, d) in files.iter().zip(&now) {
+        if f.digest != *d {
+            return Err(bad(format!("{} has changed since you saw it: look again", f.path)));
+        }
+        let at = crate::files::below(&root, &f.path)?;
+        let kept = || {
+            let folder = top.as_ref().is_some_and(|t| !t.reads(&at));
+            folder.then(|| "Axiom or the folder's rules keep it from agents".to_owned())
+        };
+        match not_sent(&git.site, &f.path, &at).or_else(kept) {
+            Some(why) => left.push(NotSent { path: f.path.clone(), why }),
+            None => sent.push(f.path.clone()),
+        }
+    }
+    if sent.is_empty() {
+        return Err(bad("none of the files you chose may be sent to a model"));
+    }
+    let head = git.run(&["rev-parse", "--quiet", "--verify", "HEAD"]).await?;
+    let since = head
+        .map(|(h, _)| String::from_utf8_lossy(&h).trim().to_owned())
+        .unwrap_or_else(|| NOTHING.into());
+    // Names as they are, never patterns of git's.
+    let mut args = vec![
+        "--literal-pathspecs",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--no-renames",
+        "--ignore-submodules=all",
+        "--",
+    ];
+    args.extend(sent.iter().map(String::as_str));
+    let status_said = git.run(&args).await?.map(|(s, _)| s).unwrap_or_default();
+    let (_, _, mut untracked) = status(&status_said);
+    // Only what was chosen: a chosen file that has become a folder since does not bring in what is
+    // in it.
+    untracked.retain(|p| sent.contains(p));
+    let mut args = vec![
+        // Names as they are in its headers, but for what it must still write in quotes.
+        "-c",
+        "core.quotePath=false",
+        "--literal-pathspecs",
+        "diff",
+        &since,
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--ignore-submodules=all",
+        "--src-prefix=",
+        "--dst-prefix=",
+        "--",
+    ];
+    args.extend(sent.iter().map(String::as_str));
+    let (diff, mut whole) = git.run_to(&args, crate::limits::TEXT_DIFF).await?.unwrap_or_default();
+    // A path also names what is below it, as where a folder was there is a file now.
+    let (diff, exact) = only(&diff, &sent);
+    let mut diff = String::from_utf8_lossy(&diff).into_owned();
+    whole &= exact;
+    let site = git.site.clone();
+    let (more, all) = tokio::task::spawn_blocking(move || new_files(&site, untracked))
+        .await
+        .map_err(|e| bad(e.to_string()))?;
+    diff.push_str(&more);
+    whole &= all;
+    if diff.len() > crate::limits::TEXT_DIFF {
+        let mut end = crate::limits::TEXT_DIFF;
+        while !diff.is_char_boundary(end) {
+            end -= 1;
+        }
+        diff.truncate(end);
+        whole = false;
+    }
+    if diff.trim().is_empty() {
+        return Err(bad("nothing of what you chose has changed"));
+    }
+    let n = format!("-n{}", crate::limits::TEXT_SUBJECTS);
+    let log = git.run(&["log", "--no-color", FORMAT, &n]).await?;
+    let subjects = log
+        .map(|(l, _)| commits(&l))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| {
+            let mut s: String = c.subject.chars().filter(|c| !c.is_control()).collect();
+            let mut end = s.len().min(crate::limits::TEXT_SUBJECT);
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            s.truncate(end);
+            s
+        })
+        .collect();
+    Ok(ForMessage { diff, whole, sent, left, subjects })
+}
+
+/// Of a diff without prefixes, the parts of exactly these files; and whether there was nothing else.
+/// By its bytes: a name that is not UTF-8 is not taken for another that is.
+fn only(diff: &[u8], files: &[String]) -> (Vec<u8>, bool) {
+    let (mut out, mut keep, mut exact) = (Vec::new(), false, true);
+    for line in diff.split_inclusive(|b| *b == b'\n') {
+        if let Some(header) = line.strip_prefix(b"diff --git ") {
+            let header = header.strip_suffix(b"\n").unwrap_or(header);
+            // A name in quotes is spelled otherwise than chosen: it is not sent.
+            keep = !header.starts_with(b"\"")
+                && files.iter().any(|p| header == format!("{p} {p}").as_bytes());
+            exact &= keep;
+        }
+        if keep {
+            out.extend_from_slice(line);
+        }
+    }
+    (out, exact)
+}
+
 /// The remote a branch talks to (its own, or `origin`), with its address.
 async fn remote_of(
     git: &Git,
@@ -1047,6 +1228,22 @@ pub async fn pull(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the parts of exactly the chosen files, by the names git writes without quotes.
+    #[test]
+    fn only_what_was_chosen_of_a_diff() {
+        let part = |h: &str| format!("diff --git {h}\n--- a\n+++ b\n+{h}\n").into_bytes();
+        let diff = [part("x x"), part("x/in x/in"), part(r#""q\"x" "q\"x""#), part("é é")].concat();
+        let chosen = |all: &[&str]| all.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+        assert_eq!(only(&diff, &chosen(&["x", "é"])), ([part("x x"), part("é é")].concat(), false));
+        // What git spells in quotes is never taken for what was chosen, however that is spelled.
+        let (kept, exact) = only(&diff, &chosen(&[r#""q\"x""#, "q\"x"]));
+        assert_eq!((kept.as_slice(), exact), (&b""[..], false));
+        assert_eq!(only(&part("é é"), &chosen(&["é"])), (part("é é"), true));
+        // A byte that is no UTF-8 is not the character that stands for it when it is read.
+        let odd = b"diff --git a\xff a\xff\n+secret\n".to_vec();
+        assert_eq!(only(&odd, &chosen(&["a\u{fffd}"])), (Vec::new(), false));
+    }
 
     #[test]
     fn a_status_is_read() {

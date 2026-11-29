@@ -16,6 +16,11 @@ final hostBinary = File('../engine/target/debug/axiom-host${Platform.isWindows ?
     .absolute
     .path;
 
+/// The host's tests' program that plays a script, built with it.
+final fakeAgent = File('../engine/target/debug/host-fake-agent${Platform.isWindows ? '.exe' : ''}')
+    .absolute
+    .path;
+
 void main() {
   late Directory dir;
   late HostPaths paths;
@@ -117,49 +122,6 @@ void main() {
     await expectLater(l.call('no.such'), throwsA(isA<Failed>()));
     expect(((await l.call('host.status'))! as Json)['pid'], host!.pid);
     l.close();
-  });
-
-  test('a sign-in waits for the browser and no longer than it is wanted', () async {
-    final store = HostStore(paths: paths, binary: null, spawn: false);
-    addTearDown(store.dispose);
-    await store.start();
-    // Nothing is opened, and nobody outside this machine is asked anything.
-    final first = await store.beginSignin();
-    final url = Uri.parse(first.url);
-    expect((url.scheme, url.host), ('https', 'auth.openai.com'));
-    final back = Uri.parse(url.queryParameters['redirect_uri']!);
-    expect((back.host, back.path), ('127.0.0.1', '/auth/callback'));
-    Future<String> come(Map<String, String> q) async {
-      final a = back.replace(queryParameters: q);
-      final s = await Socket.connect(InternetAddress.loopbackIPv4, back.port);
-      s.write('GET ${a.path}?${a.query} HTTP/1.1\r\nHost: 127.0.0.1:${back.port}\r\n\r\n');
-      final all = await s.cast<List<int>>().transform(utf8.decoder).join();
-      s.destroy();
-      return all.substring(0, 12);
-    }
-
-    expect(await come({'state': 'x', 'error': 'access_denied'}), 'HTTP/1.1 404');
-    expect(store.signin?.waits, isTrue);
-    final state = url.queryParameters['state']!;
-    expect(await come({'state': state, 'error': 'access_denied'}), 'HTTP/1.1 200');
-    for (var n = 0; n < 100 && store.signin!.waits; n++) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
-    expect(store.signin?.problem, contains('not allowed'));
-    final second = await store.beginSignin();
-    expect(second.id, isNot(first.id));
-    await store.cancelSignin();
-    expect(store.signin, isNull);
-    final port = Uri.parse(Uri.parse(second.url).queryParameters['redirect_uri']!).port;
-    for (var n = 0; ; n++) {
-      try {
-        (await Socket.connect(InternetAddress.loopbackIPv4, port)).destroy();
-      } on SocketException {
-        break;
-      }
-      expect(n, lessThan(100), reason: 'it listens still');
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
   });
 
   test('closing closes the socket at once, and leaves nothing behind', () async {
@@ -366,39 +328,12 @@ void main() {
 
   testWidgets('an agent works, asks, and is answered, all the way to a file', (t) async {
     await t.runAsync(() async {
-      // A provider that answers from a script.
-      final seen = <Json>[];
+      // A provider that would answer, to see that nobody asks it.
+      final seen = <String>[];
       final provider = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      String chunk(Object? delta, String? end) =>
-          'data: ${json.encode({
-            'id': 'x',
-            'model': 'm',
-            'choices': [
-              {'index': 0, 'delta': delta, 'finish_reason': end},
-            ],
-          })}\n\n';
       provider.listen((r) async {
-        seen.add(json.decode(await utf8.decodeStream(r)) as Json);
-        r.response.headers.contentType = ContentType('text', 'event-stream');
-        r.response.write(
-          seen.length == 1
-              ? chunk({
-                      'tool_calls': [
-                        {
-                          'index': 0,
-                          'id': 'c1',
-                          'type': 'function',
-                          'function': {
-                            'name': 'write',
-                            'arguments': json.encode({'path': 'made.txt', 'content': 'made'}),
-                          },
-                        },
-                      ],
-                    }, null) +
-                    chunk({}, 'tool_calls')
-              : chunk({'content': 'Done.'}, null) + chunk({}, 'stop'),
-        );
-        r.response.write('data: [DONE]\n\n');
+        seen.add(r.uri.path);
+        r.response.statusCode = 500;
         await r.response.close();
       });
       final work = Directory('${dir.path}/w')..createSync();
@@ -416,7 +351,6 @@ void main() {
       expect(store.aboutOf(c, 'm')?.efforts, isEmpty);
       await store.loadLists();
       expect(store.lists.map((l) => l.harness), ['claude'], reason: 'as it is documented');
-      expect(seen, isEmpty);
       // How a program is started: what it must not be is refused, and a secret does not come back.
       await store.setProgram(
         harness: 'goose',
@@ -435,13 +369,106 @@ void main() {
       );
       await store.removeProgram('goose');
       expect(store.programs, isEmpty);
+
+      // The agent is a program of the person's own that plays a script by the Agent Client
+      // Protocol, as the host's own tests have it (`harness/tests/fake`): it asks before it writes,
+      // and writes with a tool of its own.
+      final mine = Directory('${dir.path}/mine')..createSync();
+      final program = '${mine.path}/agent-x${Platform.isWindows ? '.exe' : ''}';
+      File(fakeAgent).copySync(program);
+      Map<String, Object?> say(Map<String, Object?> m) => {
+        'say': {'jsonrpc': '2.0', ...m},
+      };
+      Map<String, Object?> update(Map<String, Object?> u) => say({
+        'method': 'session/update',
+        'params': {'sessionId': 's1', 'update': u},
+      });
+      File('${mine.path}/script.jsonl').writeAsStringSync(
+        [
+          {
+            'hear': {'method': 'initialize'},
+          },
+          say({
+            'id': 0,
+            'result': {'protocolVersion': 1, 'agentCapabilities': <String, Object?>{}},
+          }),
+          {
+            'hear': {'method': 'session/new'},
+          },
+          say({
+            'id': 1,
+            'result': {'sessionId': 's1'},
+          }),
+          {
+            'hear': {
+              'method': 'session/prompt',
+              'params': {
+                'prompt': [
+                  {'type': 'text', 'text': 'Make it.'},
+                ],
+              },
+            },
+          },
+          update({
+            'sessionUpdate': 'tool_call',
+            'toolCallId': 'c',
+            'title': 'Write made.txt',
+            'kind': 'edit',
+            'status': 'pending',
+            'rawInput': {'command': 'write made.txt'},
+          }),
+          say({
+            'id': 5,
+            'method': 'session/request_permission',
+            'params': {
+              'sessionId': 's1',
+              'toolCall': {
+                'toolCallId': 'c',
+                'title': 'Write made.txt',
+                'rawInput': {'command': 'write made.txt'},
+              },
+              'options': [
+                {'optionId': 'yes', 'name': 'Yes', 'kind': 'allow_once'},
+                {'optionId': 'no', 'name': 'No', 'kind': 'reject_once'},
+              ],
+            },
+          }),
+          {
+            'hear': {
+              'id': 5,
+              'result': {
+                'outcome': {'outcome': 'selected', 'optionId': 'yes'},
+              },
+            },
+          },
+          {'sh': 'printf made > made.txt'},
+          update({'sessionUpdate': 'tool_call_update', 'toolCallId': 'c', 'status': 'completed'}),
+          update({
+            'sessionUpdate': 'agent_message_chunk',
+            'messageId': 'd',
+            'content': {'type': 'text', 'text': 'Done.'},
+          }),
+          say({
+            'id': 2,
+            'result': {'stopReason': 'end_turn'},
+          }),
+        ].map(json.encode).join('\n'),
+      );
+      final harness = await store.setProgram(
+        name: 'Agent X',
+        path: program,
+        args: const ['acp'],
+        vars: const [],
+      );
       final id = await store.create('S', workspace: work.path);
       await store.open(id);
+      // Its settings may be read in the folder: a program of a person's own cannot be told not to.
       final agent = await store.addAgent(
         id,
         'Lead',
-        Execution(harness: 'axiom', model: 'm', connection: c),
+        Execution(harness: harness),
         Access.ask,
+        trust: true,
       );
       Future<void> until(bool Function() f) async {
         final end = DateTime.now().add(const Duration(seconds: 20));
@@ -452,53 +479,34 @@ void main() {
         }
       }
 
-      await store.prompt(id, agent, 'Make it.');
       final m = store.current!;
-      // Windows has no sandbox yet, and what needs none is the same everywhere.
-      await until(() => m.requests.isNotEmpty);
-      final r = m.requests.values.single.opened;
-      expect(r.subject, contains('+made'));
+      RequestOpened? asked(String about) => [
+        for (final r in m.requests.values)
+          if (r.opened.subject.contains(about)) r.opened,
+      ].firstOrNull;
+      await store.prompt(id, agent, 'Make it.');
+      // First whether it may be started at all, then what it asks itself.
+      await until(() => asked('agent-x acp') != null);
+      await store.answer(id, asked('agent-x acp')!, Answer.once);
+      await until(() => asked('made.txt') != null);
+      final r = asked('made.txt')!;
       expect(File('${work.path}/made.txt').existsSync(), isFalse);
       expect(m.agents[agent]!.phase, AgentPhase.asking);
       await store.answer(id, r, Answer.once);
       await until(() => m.agents[agent]!.ended == Outcome.completed);
       expect(File('${work.path}/made.txt').readAsStringSync(), 'made');
       expect(m.requests, isEmpty);
-      expect(seen.last['messages'].toString(), contains('changed made.txt'));
+      expect(m.agents[agent]!.items.last.plain, 'Done.');
       await expectLater(store.answer(id, r, Answer.once), throwsA(isA<Failed>()));
-      // Another, which plans first; nothing has been handed in that could be accepted.
-      final planner = await store.addAgent(
-        id,
-        'Planner',
-        Execution(harness: 'axiom', model: 'm', connection: c),
-        Access.read,
-        plan: true,
-      );
-      await until(() => m.agents.containsKey(planner));
-      expect(m.agents[planner]!.planning, isTrue);
-      await expectLater(store.acceptPlan(id, planner, 'i_x', Access.work), throwsA(isA<Failed>()));
-      await store.setAgent(id, planner, access: Access.ask);
-      await until(() => !m.agents[planner]!.planning);
-
-      // Said differently, the conversation begins anew in a branch; from the answer on it goes on.
-      final places = m.agents[agent]!.items.where(m.agents[agent]!.canBranch).toList();
-      expect(places.map((i) => i.plain), ['Make it.', 'Done.']);
-      expect((await store.lookBranch(id, agent, places.first.id)).apart, isFalse);
-      final other = await store.branch(id, agent, places.first.id, 'Lead 2');
-      final after = await store.branch(id, agent, places.last.id, 'Lead 3');
-      await until(() => m.agents.length == 4);
-      expect(m.agents[other]!.items.map((i) => i.plain), ['Branched from Lead']);
-      expect(m.agents[after]!.items.length, m.agents[agent]!.items.length + 1);
-      for (final (a, turns) in [(other, 1), (after, 5)]) {
-        await store.prompt(id, a, 'Make another.');
-        await until(() => m.agents[a]!.ended == Outcome.completed);
-        final sent = seen.last['messages']! as List;
-        expect(sent.where((x) => (x as Json)['role'] != 'system').length, turns);
-      }
-      final tool = m.agents[agent]!.items.firstWhere((i) => i.kind == ItemKind.tool);
-      await expectLater(store.lookBranch(id, agent, tool.id), throwsA(isA<Failed>()));
+      // What its program runs is listed while it waits to be spoken to again, and is no job to stop.
+      final j = (await store.jobs()).single;
+      expect([j.session, j.agent, j.job, j.command], [id, agent, 0, 'Agent X']);
+      expect(j.processes.first.name, contains('agent-x'));
+      expect(seen, isEmpty);
       store.dispose();
       await provider.close(force: true);
     });
-  });
+    // The program writes with `/bin/sh`, and the host's own tests of programs are of macOS and
+    // Linux only (`host/tests/delegated.rs`).
+  }, skip: Platform.isWindows);
 }

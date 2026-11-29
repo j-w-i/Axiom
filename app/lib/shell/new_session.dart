@@ -11,7 +11,6 @@ import '../transcript/safe_text.dart';
 import '../ui/controls.dart';
 import '../ui/editable.dart';
 import '../ui/icons.dart';
-import '../ui/marks.dart';
 import '../ui/overlay.dart';
 import '../ui/prefs.dart';
 import '../ui/press.dart';
@@ -62,7 +61,7 @@ class _StartPageState extends State<StartPage> {
   }
 
   Future<bool> _start(Connection? c) async {
-    final key = offerKey(d.harness, d.on, d.model.text.trim());
+    final key = offerKey(d.ofAccounts ? listedAs : d.harness, d.on, d.model.text.trim());
     final id = await d.start(c, () => mounted);
     if (id != null && mounted) {
       final all = PrefsScope.maybeOf(context);
@@ -84,7 +83,7 @@ class _StartPageState extends State<StartPage> {
   Widget _page(BuildContext context) {
     final s = d.store;
     final t = Ax.of(context), c = t.colors;
-    final own = d.harness == 'axiom', adds = d.into != null;
+    final own = d.ofAccounts, adds = d.into != null;
     final all = s.own;
     final chosen = all.where((x) => x.id == d.connection).firstOrNull ?? all.firstOrNull;
     if (chosen != null) {
@@ -101,19 +100,23 @@ class _StartPageState extends State<StartPage> {
         ? 'Choose a model to begin.'
         : !own && other == null
         ? 'That harness is not on this computer any more.'
+        : own && other != null && other.program == null
+        ? '${other.name} is not on this computer: Settings says how to install it.'
         : !adds && !filled(d.folder)
         ? 'Choose a folder to begin.'
-        : !own && other!.needsTrust && !d.trust
-        ? '${other.name} cannot ignore the folder\'s own settings: allow them to begin.'
+        : d.needsTrust && !d.trust
+        ? '${other?.name ?? 'It'} cannot ignore the folder\'s own settings: allow them to begin.'
         : adds && !filled(d.name)
         ? 'Name it to begin.'
         : null;
     final said = d.busy
         ? 'Starting'
         : missing ??
-              (own
-                  ? 'Sandboxed: no network, writes only in the folder.'
-                  : 'Runs outside Axiom\'s sandbox. You approve each start.');
+              (!own
+                  ? 'Runs outside Axiom\'s sandbox. You approve each start.'
+                  : other != null
+                  ? 'Runs in ${other.name}. You approve each start.'
+                  : 'Runs in the harness chosen in Settings. You approve each start.');
     final ready = missing == null && !d.busy && (adds || filled(d.say));
     final page = Column(
       mainAxisSize: MainAxisSize.min,
@@ -175,6 +178,7 @@ class _StartPageState extends State<StartPage> {
                 Running(
                   harness: d.harness,
                   connection: d.on,
+                  account: own,
                   model: d.model.text.trim(),
                   effort: d.effort,
                   speed: d.speed,
@@ -191,13 +195,7 @@ class _StartPageState extends State<StartPage> {
                 d.access,
                 can: d.can,
                 of: other?.name ?? 'Axiom',
-                plan: d.plan,
-                plans: d.plans,
-                onChanged: (v, plan) => d.change(() {
-                  d
-                    ..access = v
-                    ..plan = plan;
-                }),
+                onChanged: (v) => d.change(() => d.access = v),
               ),
           ],
         ),
@@ -209,7 +207,7 @@ class _StartPageState extends State<StartPage> {
             runSpacing: 2,
             children: [
               if (!adds) _FolderKey(d),
-              if (d.access != Access.read || d.plan)
+              if (d.access != Access.read)
                 AxSelect<bool>(
                   label: 'Works in',
                   quiet: true,
@@ -219,15 +217,13 @@ class _StartPageState extends State<StartPage> {
                     AxMenuItem(
                       true,
                       'In a separate copy',
-                      detail: own
-                          ? 'changes wait until you apply them'
-                          : 'it starts there, but is not held to it',
+                      detail: 'it starts there, but is not held to it',
                     ),
                   ],
                   value: d.apart,
                   onChanged: (v) => d.change(() => d.apart = v),
                 ),
-              if (!own || d.words.isNotEmpty) _WordsKey(d),
+              if (!own || d.needsTrust) _SettingsKey(d),
             ],
           ),
         ),
@@ -282,17 +278,29 @@ class _StartPageState extends State<StartPage> {
     final s = d.store;
     final here = [
       for (final h in s.harnesses)
-        if (h.program != null) h,
+        if (h.program != null && !h.runsAccounts) h,
     ];
     // Those that most people would look for: that they are not there is said.
     final missing = [
       for (final h in s.harnesses)
-        if (h.program == null && const {'claude', 'codex'}.contains(h.id)) h,
+        if (h.program == null && !h.runsAccounts && const {'claude', 'codex'}.contains(h.id)) h,
     ];
+    final chosen = runnerOf(s, chosenRunner);
     return ExecutionChoice(
       'Harness',
       [
-        const AxMenuItem('axiom', 'Axiom', detail: 'your accounts', mark: ServiceMark.axiom),
+        // Those that run the models of accounts, the one chosen in Settings first.
+        if (chosen == null)
+          const AxMenuItem(chosenRunner, 'As in Settings', detail: 'your accounts'),
+        for (final h in [?chosen, ...s.harnesses.where((h) => h.runsAccounts && !h.chosen)])
+          AxMenuItem(
+            h.id,
+            oneLine(h.name, 40),
+            detail: h.chosen ? 'your accounts, as in Settings' : 'your accounts',
+            mark: markOf(null, null, h.id),
+            enabled: h.program != null || h.chosen,
+            why: h.program == null && !h.chosen ? 'not on this computer' : null,
+          ),
         for (final h in here)
           AxMenuItem(
             h.id,
@@ -311,7 +319,7 @@ class _StartPageState extends State<StartPage> {
                 : 'not on this computer',
           ),
       ],
-      d.harness,
+      d.harness == chosenRunner ? chosen?.id ?? chosenRunner : d.harness,
       d.runWith,
     );
   }
@@ -524,33 +532,21 @@ class _Row extends StatelessWidget {
   }
 }
 
-/// What the folder itself says to agents, and whether that is followed. Nothing of it is, unless a
-/// person has said so, and what is followed has been shown.
-class _WordsKey extends StatelessWidget {
-  const _WordsKey(this.d);
+/// Whether the folder's own settings for a program may take effect (SI-5). Not, unless a person has
+/// said so.
+class _SettingsKey extends StatelessWidget {
+  const _SettingsKey(this.d);
   final StartDraft d;
 
   @override
   Widget build(BuildContext context) {
-    final own = d.harness == 'axiom', other = d.delegated;
-    final followed = [
-      for (final w in d.words)
-        if (d.follow.contains(w.path)) w.path,
-    ];
-    final must = !own && (other?.needsTrust ?? false) && !d.trust;
-    final words = own
-        ? switch (followed.length) {
-            0 => 'No instructions',
-            1 => oneLine(literal(followed.first), 40),
-            final n => '$n instructions',
-          }
-        : d.trust
-        ? 'Folder settings'
-        : 'No folder settings';
+    final other = d.delegated;
+    final must = d.needsTrust && !d.trust;
+    final words = d.trust ? 'Folder settings' : 'No folder settings';
     return AxPopover(
       width: 440,
       anchor: (context, open, toggle) => AxChip(
-        label: '${own ? 'Instructions' : 'Folder settings'}: $words',
+        label: 'Folder settings: $words',
         words: words,
         icon: must ? AxIcon.warn : AxIcon.file,
         calls: must,
@@ -562,70 +558,19 @@ class _WordsKey extends StatelessWidget {
         listenable: d,
         builder: (context, _) => Padding(
           padding: const EdgeInsets.fromLTRB(AxSpace.row, 4, AxSpace.row, AxSpace.row),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: own
-                ? [
-                    for (final (i, w) in d.words.indexed) ...[
-                      if (i > 0) const SizedBox(height: 12),
-                      _file(context, w),
-                    ],
-                  ]
-                : [
-                    OptionLine(
-                      label: 'Use this folder\'s agent settings',
-                      note: other == null
-                          ? 'It is not on this computer any more.'
-                          : other.needsTrust
-                          ? '${other.name} cannot be told to ignore them. They can name programs that '
-                                'it starts.'
-                          : 'They can name programs that it starts.',
-                      value: d.trust,
-                      onChanged: (v) => d.change(() => d.trust = v),
-                    ),
-                  ],
+          child: OptionLine(
+            label: 'Use this folder\'s agent settings',
+            note: other == null
+                ? 'It is not on this computer any more.'
+                : d.needsTrust
+                ? '${other.name} cannot be told to ignore them. They can name programs that '
+                      'it starts.'
+                : 'They can name programs that it starts.',
+            value: d.trust,
+            onChanged: (v) => d.change(() => d.trust = v),
           ),
         ),
       ),
-    );
-  }
-
-  Widget _file(BuildContext context, Instructions w) {
-    final t = Ax.of(context), c = t.colors;
-    return OptionLine(
-      label: 'Follow ${w.path}',
-      note: d.open == w.path ? null : 'Instructions for agents, as they are now.',
-      value: d.follow.contains(w.path),
-      onChanged: (v) => d.change(() {
-        v ? d.follow.add(w.path) : d.follow.remove(w.path);
-        // Read first: what is followed has been shown.
-        if (v) d.open = w.path;
-      }),
-      trailing: AxButton(
-        label: d.open == w.path ? 'Hide' : 'View',
-        tone: AxTone.quiet,
-        onPressed: () => d.change(() => d.open = d.open == w.path ? null : w.path),
-      ),
-      below: d.open != w.path
-          ? null
-          : Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 220),
-                child: Surface(
-                  c.block,
-                  radius: AxRadius.key,
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(12),
-                    child: SizedBox(
-                      width: double.infinity,
-                      child: Text(literal(w.text), style: t.type.codeSmall.ink(c.ink2)),
-                    ),
-                  ),
-                ),
-              ),
-            ),
     );
   }
 }

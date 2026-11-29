@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use axiom_host::Config;
 use axiom_proto::*;
 
-mod common;
+use crate::common;
 use common::*;
 
 const SAYS: &str = "Make a file named made.txt that holds the one line: made. Then run the command `cat made.txt`. Then call the tool agent (of the server axiom) with do set to list. Then say in one sentence what each of the three gave.";
@@ -47,9 +47,7 @@ async fn claude_code_works_once() {
         execution: execution.clone(),
         access: Access::Work,
         trust: false,
-        instructions: vec![],
         apart: false,
-        plan: false,
     };
     let (lead, other) = (add("Lead"), add("Other"));
     let agent = AgentId(c.call(lead).await.unwrap()["agent"].as_str().unwrap().into());

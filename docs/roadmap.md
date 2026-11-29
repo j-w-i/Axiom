@@ -50,9 +50,9 @@ Order: policy+spawn → Anthropic Messages codec → Chat codec (local servers) 
 - [x] decision 0023, from `research/t3code-harness.md` and `research/harnesses-for-accounts.md`
 - an account's model runs in DeepSeek Harness (ACP) by default; OpenCode (ACP) and Pi (RPC) can be chosen in Settings; each declares the providers it can run, its configuration in a folder of Axiom's own, the key only in its environment
 - a harness that is not there is offered with its own install command, run by the person in their terminal; Axiom downloads nothing
-- Axiom's MCP server gives every harness `agent` and `browser`, nothing a harness has
+- Axiom's MCP server gives every harness `agent` and `browser`, nothing a harness has (Pi by the `mcp.json` of its folder of Axiom's)
 - the loop, its tools as a model's, compaction, branching of it and signing in with ChatGPT are gone; sessions of before are readable
-- a tool-less client for short texts; a suggested commit message (W-43)
+- a tool-less client for short texts; a suggested commit message (W-43): the host's side built; the client's waits for the owner's word on pictures (round 23)
 - each replayed from scripted programs through the real host; none of the three started for real without the owner's yes
 
 ## M5 Orchestration ← M3, M4 worktrees, the switch

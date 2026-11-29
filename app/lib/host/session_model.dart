@@ -83,7 +83,6 @@ class AgentModel extends ChangeNotifier {
     this.since, {
     this.access,
     this.apart = false,
-    this.planning = false,
   }) : name = oneLine(name, 60);
   final String id, name;
   Execution execution;
@@ -94,18 +93,9 @@ class AgentModel extends ChangeNotifier {
   /// It works in a copy of the folder of its own.
   final bool apart;
 
-  /// It only reads, and hands in a plan.
-  bool planning;
-
-  /// The plan that waits for its person: the last it handed in, if nothing has been said since.
-  ItemModel? get proposed {
-    if (!planning || run != null) return null;
-    for (final i in items.reversed) {
-      if (i.kind == ItemKind.prompt) return null;
-      if (i.kind == ItemKind.plan && i.agent == id && !i.open) return i;
-    }
-    return null;
-  }
+  /// It ran in Axiom's own loop, in a session of before decision 0023: what it did is read, and it
+  /// cannot be spoken to, changed or told by another.
+  bool get loop => execution.harness == 'axiom';
 
   /// The run it is in.
   String? run;
@@ -126,34 +116,12 @@ class AgentModel extends ChangeNotifier {
   String? error;
   final List<ItemModel> items = [];
 
-  /// Where its conversation can be branched: what a person said that began a run, and the last answer
-  /// of one that was completed. Not of a program: it keeps its own conversation.
-  final _places = <ItemModel>{};
-  bool canBranch(ItemModel i) => execution.harness == 'axiom' && _places.contains(i);
-
-  void _begins(ItemModel i) {
-    if (i.kind != ItemKind.prompt || i.name.isNotEmpty) return;
-    // What others have come to may be told with it.
-    final before = items.reversed.where((o) => o.kind != ItemKind.prompt || o.name.isEmpty);
-    if (before.firstOrNull?.run != i.run) _places.add(i);
-  }
-
-  void _answered(String run) {
-    for (final i in items.reversed) {
-      if (i.run != run) return;
-      if (i.kind == ItemKind.prose) {
-        _places.add(i);
-        return;
-      }
-    }
-  }
-
-  /// It goes on from another's conversation: those items are its own too.
+  /// It goes on from another's conversation: those items are its own too. Of a branch of Axiom's own
+  /// loop, in sessions of before decision 0023.
   void _goesOn(AgentModel of, Branched from) {
     final at = of.items.indexWhere((i) => i.id == from.item);
     if (at < 0) return;
     items.addAll(of.items.take(from.kept ? at + 1 : at));
-    _places.addAll(items.where(of._places.contains));
     last = items.lastOrNull;
     items.add(
       ItemModel('$id from', id, '', ItemKind.notice, '', null)
@@ -245,27 +213,16 @@ class SessionModel extends ChangeNotifier {
         :final access,
         :final apart,
         :final from,
-        :final plan,
       ):
-        final a = AgentModel(
-          agent,
-          name,
-          execution,
-          parent,
-          e.at,
-          access: access,
-          apart: apart,
-          planning: plan,
-        );
+        final a = AgentModel(agent, name, execution, parent, e.at, access: access, apart: apart);
         if (from != null) {
           if (agents[from.agent] case final of?) a._goesOn(of, from);
         }
         agents[agent] = a;
         return true;
-      case AgentChanged(:final agent, :final execution, :final access, :final plan):
+      case AgentChanged(:final agent, :final execution, :final access):
         if (agents[agent] case final a?) {
           a
-            ..planning = plan
             ..execution = execution
             ..access = access;
           touched.add(a);
@@ -289,7 +246,6 @@ class SessionModel extends ChangeNotifier {
         return true;
       case RunEnded(:final run, :final outcome, :final error):
         if (agents[_runs.remove(run)] case final a?) {
-          if (outcome == Outcome.completed) a._answered(run);
           a
             ..run = null
             ..ended = outcome
@@ -321,7 +277,6 @@ class SessionModel extends ChangeNotifier {
         }
         final i = ItemModel(item, agent, run, kind, name, args, argsCut: argsCut);
         _open[item] = i;
-        a._begins(i);
         a.items.add(i);
         a.last = i;
         touched.add(a);

@@ -1,6 +1,6 @@
-//! An agent's browser (decision 0021, W-50), for Axiom's own agents: one page, on what the agent's
-//! jobs serve on this computer. Started when the agent or its person first uses it; it ends with the
-//! agent. Its person may hold it; then the agent waits.
+//! An agent's browser (decision 0021, W-50): one page, on what the agent's program serves on this
+//! computer. Started when the agent or its person first uses it; it ends with the agent. Its person
+//! may hold it; then the agent waits.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -8,10 +8,9 @@ use axiom_policy::Place;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Output, Spec, jobs::Jobs};
+use crate::{Output, Spec};
 
-/// The tool, as it is offered: to Axiom's own agents, and to every harness by Axiom's MCP server
-/// (decision 0023).
+/// The tool, as it is offered to every harness by Axiom's MCP server (decision 0023).
 pub fn spec() -> Spec {
     let s = |d: &str| json!({"type": "string", "description": d});
     let props = json!({
@@ -62,8 +61,7 @@ pub fn understand(v: &Value) -> Result<Act, String> {
     })
 }
 
-/// Processes beside its jobs whose servers are its own: its program's, for an agent that runs in a
-/// harness (decision 0023).
+/// The processes whose servers are an agent's own: its program's (decision 0023).
 pub type Theirs = Arc<dyn Fn() -> Vec<u32> + Send + Sync>;
 
 /// Read by the browser's gate, which there is only where a browser can be started.
@@ -119,23 +117,17 @@ pub enum Act {
     Back,
 }
 
-/// A port is the agent's while a process of one of its running jobs, or of its program, listens on
-/// it. Not the slot itself: the browser is kept in it.
+/// A port is the agent's while a process of its program listens on it. Not the slot itself: the
+/// browser is kept in it.
 #[cfg(unix)]
-struct Own(Jobs, std::sync::Weak<Inner>);
+struct Own(std::sync::Weak<Inner>);
 
 #[cfg(unix)]
 impl axiom_browser::Gate for Own {
     fn serves(&self, port: u16) -> bool {
-        let theirs = self.1.upgrade().and_then(|i| lock(&i.theirs).clone());
+        let theirs = self.0.upgrade().and_then(|i| lock(&i.theirs).clone());
         let theirs = theirs.map(|p| (p.0)()).unwrap_or_default();
-        self.0
-            .shown()
-            .iter()
-            .filter(|j| j.ended.is_none())
-            .flat_map(|j| j.processes.clone())
-            .chain(theirs)
-            .any(|p| axiom_spawn::listening(p).contains(&port))
+        theirs.into_iter().any(|p| axiom_spawn::listening(p).contains(&port))
     }
 }
 
@@ -169,7 +161,7 @@ impl Slot {
 
     /// The one there is, or a new one.
     #[cfg(unix)]
-    pub async fn get(&self, jobs: &Jobs) -> Result<Arc<axiom_browser::Browser>, String> {
+    pub async fn get(&self) -> Result<Arc<axiom_browser::Browser>, String> {
         let mut open = self.0.open.lock().await;
         if let Some(b) = open.as_ref().filter(|b| !b.ended()) {
             return Ok(b.clone());
@@ -181,7 +173,7 @@ impl Slot {
             chromium,
             profile: w.profile,
             path: w.path,
-            gate: Arc::new(Own(jobs.clone(), Arc::downgrade(&self.0))),
+            gate: Arc::new(Own(Arc::downgrade(&self.0))),
         };
         let b = Arc::new(axiom_browser::Browser::start(setup, 1280, 800, false).await?);
         *open = Some(b.clone());
@@ -198,8 +190,8 @@ impl Slot {
 
     /// Does what the agent asked, once its person has given the page back.
     #[cfg(unix)]
-    pub async fn act(&self, jobs: &Jobs, a: Act) -> Output {
-        let b = match self.get(jobs).await {
+    pub async fn act(&self, a: Act) -> Output {
+        let b = match self.get().await {
             Ok(b) => b,
             Err(e) => return Output::bad(e),
         };
@@ -229,7 +221,7 @@ impl Slot {
     }
 
     #[cfg(not(unix))]
-    pub async fn act(&self, _: &Jobs, _: Act) -> Output {
+    pub async fn act(&self, _: Act) -> Output {
         Output::bad("there is no browser on this system")
     }
 

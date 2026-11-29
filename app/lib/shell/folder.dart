@@ -1024,7 +1024,6 @@ class _JobsPartState extends State<JobsPart> {
   String? _opening;
   Timer? _every;
   final _open = <(String, int)>{};
-  final _stopping = <(String, int)>{};
   String? _problem;
   bool _folded = false;
 
@@ -1082,26 +1081,13 @@ class _JobsPartState extends State<JobsPart> {
     }
   }
 
-  Future<void> _stop(JobInfo j) async {
-    setState(() {
-      _stopping.add((j.agent, j.job));
-      _problem = null;
-    });
-    try {
-      await widget.store.stopJob(j.session, j.agent, j.job);
-      await _look();
-    } on Object catch (e) {
-      if (mounted) setState(() => _problem = wordsOf(e));
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     if (_jobs.isEmpty && _pages.isEmpty) return const SizedBox.shrink();
     final t = Ax.of(context), c = t.colors;
     final running = _jobs.where((j) => j.ended == null).length;
     return PanelGroup(
-      running == 0 ? 'Jobs' : '$running running ${running == 1 ? 'job' : 'jobs'}',
+      running == 0 ? 'Programs' : '$running running ${running == 1 ? 'program' : 'programs'}',
       null,
       folded: _folded,
       onFold: () => setState(() => _folded = !_folded),
@@ -1160,7 +1146,8 @@ class _JobsPartState extends State<JobsPart> {
     final c = t.colors, key = (j.agent, j.job);
     final ports = {for (final p in j.processes) ...p.ports}.toList()..sort();
     final open = _open.contains(key);
-    final command = oneLine(literal(j.command), 200);
+    // What an agent's program runs, named by the program (W-38). It ends with the program.
+    final what = 'What ${oneLine(literal(j.command), 60)} runs';
     final who = widget.names[j.agent];
     final state = j.ended ?? 'running for ${_age(j.age)}';
     return Column(
@@ -1170,7 +1157,7 @@ class _JobsPartState extends State<JobsPart> {
           children: [
             Expanded(
               child: PanelPress(
-                label: '$command, ${who ?? ''}, $state',
+                label: '$what, ${who ?? ''}, $state',
                 expanded: open,
                 onPressed: () => setState(() => open ? _open.remove(key) : _open.add(key)),
                 child: Padding(
@@ -1179,10 +1166,10 @@ class _JobsPartState extends State<JobsPart> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        command,
+                        what,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: t.type.codeSmall.ink(c.ink1),
+                        style: t.type.ui.ink(c.ink1),
                       ),
                       const SizedBox(height: 2),
                       Text(
@@ -1196,14 +1183,6 @@ class _JobsPartState extends State<JobsPart> {
                 ),
               ),
             ),
-            if (j.ended == null)
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: AxButton(
-                  label: _stopping.contains(key) ? 'Stopping' : 'Stop',
-                  onPressed: _stopping.contains(key) ? null : () => unawaited(_stop(j)),
-                ),
-              ),
           ],
         ),
         for (final port in ports)
@@ -1250,31 +1229,9 @@ class _JobsPartState extends State<JobsPart> {
                 ),
               ),
             ),
-        if (open)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-            child: ClipPath(
-              clipper: const ContinuousClip(AxRadius.block),
-              child: ColoredBox(
-                color: c.block.fill,
-                child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Text(
-                    visible(j.last.isEmpty ? '(nothing yet)' : _tail(j.last, 20)),
-                    style: t.type.codeSmall.ink(c.ink2),
-                  ),
-                ),
-              ),
-            ),
-          ),
       ],
     );
   }
-}
-
-String _tail(String s, int lines) {
-  final all = s.trimRight().split('\n');
-  return all.length <= lines ? all.join('\n') : all.sublist(all.length - lines).join('\n');
 }
 
 String _age(int s) => s < 60

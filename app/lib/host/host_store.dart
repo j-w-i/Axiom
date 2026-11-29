@@ -628,9 +628,6 @@ class HostStore extends ChangeNotifier {
       JobInfo.decode(j! as Json),
   ];
 
-  Future<void> stopJob(String session, String agent, int job) =>
-      _live.call('job.stop', {'session': session, 'agent': agent, 'job': job});
-
   /// What an agent has changed in its own copy of the folder.
   Future<CopyChanges> copyChanges(String session, String agent) async => CopyChanges.decode(
     (await _live.call('copy.changes', {'session': session, 'agent': agent}, _long))! as Json,
@@ -666,7 +663,7 @@ class HostStore extends ChangeNotifier {
   Future<void> removeCopy(String session, String agent, {required bool lose}) =>
       _live.call('copy.remove', {'session': session, 'agent': agent, 'lose': lose}, _long);
 
-  /// Accounts that Axiom's own loop can use: not those of programs.
+  /// Accounts whose models a harness runs: not those of programs.
   List<Connection> get own => [
     for (final c in connections)
       if (c.signIn == null) c,
@@ -683,7 +680,7 @@ class HostStore extends ChangeNotifier {
 
   /// As a person knows it.
   String harnessName(String id) => id == 'axiom'
-      ? 'Axiom'
+      ? 'Axiom\'s own, of before'
       : harnesses.where((h) => h.id == id).firstOrNull?.name ??
             (id.startsWith('p_') ? 'a program that was removed' : id);
 
@@ -700,66 +697,10 @@ class HostStore extends ChangeNotifier {
     return (r! as Json)['connection']! as String;
   }
 
-  /// Whether it is signed out of there too, for an account of a plan.
-  Future<bool?> disconnect(String id) async {
-    final r = await _live.call('connection.remove', {'connection': id});
+  Future<void> disconnect(String id) async {
+    await _live.call('connection.remove', {'connection': id});
     _models.remove(id);
     await loadConnections();
-    return (r! as Json)['ended'] as bool?;
-  }
-
-  /// The sign-in that is on, or how the last one ended until somebody has seen it.
-  Signin? signin;
-  Timer? _asksSignin;
-
-  /// Begins one; [again]: to an account there is. What is opened in the browser is its `url`.
-  Future<Signin> beginSignin({String? again}) async {
-    await cancelSignin();
-    final r = (await _live.call('signin.begin', {'connection': ?again}))! as Json;
-    final s = signin = Signin(r['signin']! as String, r['url']! as String, again);
-    _asksSignin = Timer.periodic(const Duration(seconds: 1), (_) => unawaited(_askSignin(s.id)));
-    notifyListeners();
-    return s;
-  }
-
-  Future<void> _askSignin(String id) async {
-    final s = signin;
-    if (s == null || s.id != id || !s.waits) return;
-    Signin now;
-    try {
-      now = s.told((await _live.call('signin.state', {'signin': id}))! as Json);
-    } on Failed catch (e) {
-      now = s.told({'state': 'failed', 'problem': e.message});
-    } on LinkClosed {
-      // It is asked again when the host answers.
-      return;
-    }
-    if (_disposed || signin?.id != id) return;
-    if (now.waits && now.finishing == s.finishing) return;
-    signin = now;
-    if (!now.waits) _asksSignin?.cancel();
-    notifyListeners();
-    if (now.connection case final c?) {
-      _models.remove(c);
-      try {
-        await loadConnections();
-      } on Object {
-        // The list is asked for again with the next connection.
-      }
-    }
-  }
-
-  Future<void> cancelSignin() async {
-    _asksSignin?.cancel();
-    final s = signin;
-    signin = null;
-    notifyListeners();
-    if (s == null || !s.waits) return;
-    try {
-      await _live.call('signin.cancel', {'signin': s.id});
-    } on Object {
-      // It ends by itself.
-    }
   }
 
   /// What was last heard of a connection's models; null before that.
@@ -805,96 +746,32 @@ class HostStore extends ChangeNotifier {
     return [for (final j in r! as List<Object?>) HostLimit.decode(j! as Json)];
   }
 
-  /// What a folder would have agents told; for a person to read.
-  Future<List<Instructions>> look(String path) async {
-    final r = await _live.call('workspace.look', {'path': path});
-    return [for (final j in r! as List<Object?>) Instructions.decode(j! as Json)];
-  }
-
   Future<String> addAgent(
     String session,
     String name,
     Execution x,
     Access access, {
-    List<Instructions> instructions = const [],
     bool trust = false,
     bool apart = false,
-    bool plan = false,
   }) async {
     final r = await _live.call('agent.add', {
       if (apart) 'apart': true,
-      if (plan) 'plan': true,
       'session': session,
       'name': name,
       'execution': x.encode(),
       'access': access.name,
       'trust': trust,
-      'instructions': [for (final i in instructions) i.encode()],
     });
     return (r! as Json)['agent']! as String;
   }
 
-  /// [plan]: whether it is to hand in a plan first; then it only reads.
-  Future<void> setAgent(
-    String session,
-    String agent, {
-    Execution? execution,
-    Access? access,
-    bool? plan,
-  }) => _live.call('agent.set', {
-    'session': session,
-    'agent': agent,
-    'execution': ?execution?.encode(),
-    'access': ?access?.name,
-    'plan': ?plan,
-  });
-
-  /// Accepts the plan an agent has handed in last, as it is or as [text] has it. It may do what
-  /// [access] says then, and begins.
-  Future<void> acceptPlan(
-    String session,
-    String agent,
-    String item,
-    Access access, {
-    String? text,
-  }) => _live.call('plan.accept', {
-    'session': session,
-    'agent': agent,
-    'item': item,
-    'access': access.name,
-    'text': ?text,
-  });
-
-  /// Whether a conversation can be branched at an item.
-  Future<BranchInfo> lookBranch(String session, String agent, String item) async {
-    final r = await _live.call('branch.look', {'session': session, 'agent': agent, 'item': item});
-    return BranchInfo.decode(r! as Json);
-  }
-
-  /// Adds an agent that begins with another's conversation as it was at an item; with the files of its
-  /// copy as they were, if so.
-  Future<String> branch(
-    String session,
-    String agent,
-    String item,
-    String name, {
-    bool files = false,
-  }) async {
-    final r = await _live.call('agent.branch', {
-      'session': session,
-      'agent': agent,
-      'item': item,
-      'name': name,
-      'files': files,
-      // A copy is made.
-    }, _long);
-    return (r! as Json)['agent']! as String;
-  }
-
-  /// Summarises an agent's conversation now, to make room in it.
-  Future<void> compact(String session, String agent) async {
-    await _live.call('agent.compact', {'session': session, 'agent': agent});
-  }
+  Future<void> setAgent(String session, String agent, {Execution? execution, Access? access}) =>
+      _live.call('agent.set', {
+        'session': session,
+        'agent': agent,
+        'execution': ?execution?.encode(),
+        'access': ?access?.name,
+      });
 
   /// [key] names what is said: again under the same name, it is heard once.
   Future<void> prompt(String session, String agent, String text, {String? key}) =>
@@ -1043,7 +920,6 @@ class HostStore extends ChangeNotifier {
     _disposed = true;
     _retry?.cancel();
     _drainTimer?.cancel();
-    _asksSignin?.cancel();
     _drop();
     super.dispose();
   }

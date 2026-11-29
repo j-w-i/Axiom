@@ -2,7 +2,7 @@
 //! machine to be fast: what is waited for is either certain to come or never does.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
+use crate::common;
 
 use std::{sync::Arc, time::Duration};
 
@@ -771,10 +771,11 @@ fn some_proxies_are_refused() {
 async fn the_environments_proxies_are_ignored() {
     let proxy = Server::new(vec![send(head("502 Bad Gateway", ""))]).await;
     let s = Server::new(vec![send(STREAM), send([HI, STOP, DONE].concat())]).await;
+    // By its whole name in this program, which is the module's but for the program's own.
+    let here = module_path!().split_once("::").map(|(_, m)| format!("{m}::")).unwrap_or_default();
+    let test = format!("{here}asks_the_server_it_is_told");
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-    child
-        .args(["asks_the_server_it_is_told", "--exact", "--ignored"])
-        .env("AXIOM_TEST_URL", s.url());
+    child.args([test.as_str(), "--exact", "--ignored"]).env("AXIOM_TEST_URL", s.url());
     for name in ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"]
     {
         child.env(name, format!("http://{}", proxy.addr));

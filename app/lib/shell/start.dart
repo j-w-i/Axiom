@@ -17,7 +17,6 @@ import '../ui/surface.dart';
 import '../ui/tokens.dart';
 import 'drafts.dart';
 import 'offers.dart';
-import 'outside.dart';
 import 'models_part.dart';
 import 'programs.dart';
 
@@ -62,24 +61,16 @@ class AccessKey extends StatelessWidget {
     required this.of,
     required this.onChanged,
     super.key,
-    this.plan = false,
-    this.plans = false,
   });
   final Access access;
-
-  /// It is asked for a plan first; and whether it can be.
-  final bool plan, plans;
 
   /// What there is a mode for, and of which harness.
   final List<Access> can;
   final String of;
+  final ValueChanged<Access> onChanged;
 
-  /// How much, and whether it is to hand in a plan first.
-  final void Function(Access access, bool plan) onChanged;
-
-  static const _plan = (Access.read, true);
   @override
-  Widget build(BuildContext context) => AxSelect<(Access, bool)>(
+  Widget build(BuildContext context) => AxSelect<Access>(
     label: 'Access',
     quiet: true,
     command: Command.access,
@@ -87,14 +78,12 @@ class AccessKey extends StatelessWidget {
     items: [
       for (final i in accessItems)
         if (can.contains(i.value))
-          AxMenuItem((i.value, false), i.label, detail: i.detail)
+          i
         else
-          AxMenuItem((i.value, false), i.label, enabled: false, why: '$of has no mode for it'),
-      if (plans || plan)
-        const AxMenuItem(_plan, 'Plan first', detail: 'reads, and hands in a plan'),
+          AxMenuItem(i.value, i.label, enabled: false, why: '$of has no mode for it'),
     ],
-    value: (access, plan),
-    onChanged: (v) => onChanged(v.$1, v.$2),
+    value: access,
+    onChanged: onChanged,
   );
 }
 
@@ -279,21 +268,29 @@ class StartDraft extends ChangeNotifier {
   final say = TextEditingController(), folder = TextEditingController();
   final model = TextEditingController(), name = TextEditingController();
 
-  /// What it runs with.
-  String harness = 'axiom';
+  /// What it runs with: unless its person chooses, an account's model in whichever runs them.
+  String harness = chosenRunner;
 
-  /// The folder's own settings for that may take effect.
-  bool trust = false;
+  /// A model of an account, not a program's own.
+  bool get ofAccounts => runsAccounts(store, harness);
+
+  /// The folder's own settings for that may take effect: said for one folder and what runs it, and
+  /// for no other.
+  bool get trust => _trust != null && _trust == _now;
+  set trust(bool yes) => _trust = yes ? _now : null;
+  (String, String?)? _trust;
+  (String, String?) get _now => (folder.text.trim(), delegated?.id);
+
+  /// Whether what runs it cannot be told to ignore the folder's own settings, as it is set up now.
+  bool get needsTrust {
+    final h = delegated;
+    return h != null && (ofAccounts ? h.accountsNeedTrust : h.needsTrust);
+  }
 
   /// What it may be, as it is set up now.
   List<Access> get can => delegated?.access ?? Access.values;
 
-  /// It is to hand in a plan first. Of Axiom's own.
-  bool plan = false;
-  bool get plans => harness == 'axiom';
-
   void fit() {
-    plan = plan && plans;
     // The least it has a mode for, if not the one that is chosen.
     if (!can.contains(access)) {
       access = [Access.ask, Access.read, Access.work].where(can.contains).firstOrNull ?? access;
@@ -304,7 +301,7 @@ class StartDraft extends ChangeNotifier {
   String effort = '', speed = '';
 
   /// The account that is used now.
-  String? get on => harness == 'axiom' ? connection ?? store.own.firstOrNull?.id : account;
+  String? get on => ofAccounts ? connection ?? store.own.firstOrNull?.id : account;
 
   /// What is known of the model that is chosen.
   ModelInfo? get info => infoOf(store, harness, on, model.text.trim());
@@ -330,7 +327,7 @@ class StartDraft extends ChangeNotifier {
       trust = false;
       problem = null;
     }
-    if (o.harness == 'axiom') {
+    if (o.provider != null) {
       connection = o.connection;
     } else {
       account = o.connection;
@@ -342,13 +339,15 @@ class StartDraft extends ChangeNotifier {
 
   /// In a copy of the folder of its own. Beside others it is, if nobody says otherwise.
   late bool apart = into != null;
-  bool get worksApart => apart && (access != Access.read || plan);
+  bool get worksApart => apart && access != Access.read;
 
   /// Of a program: another account than its first.
   String? account;
 
-  HarnessInfo? get delegated =>
-      harness == 'axiom' ? null : store.harnesses.where((h) => h.id == harness).firstOrNull;
+  /// Who runs it: of an account's model nobody chose a harness for, the one chosen in Settings.
+  HarnessInfo? get delegated => harness == chosenRunner
+      ? runnerOf(store, harness)
+      : store.harnesses.where((h) => h.id == harness).firstOrNull;
 
   void runWith(String id) => change(() {
     _picked = true;
@@ -364,12 +363,7 @@ class StartDraft extends ChangeNotifier {
   Access access = Access.ask;
   bool busy = false;
 
-  /// The folder's words for agents, and those of them that are to be followed.
-  List<Instructions> words = const [];
-  final follow = <String>{};
-  String? open;
   String? _looked, _asked;
-  Timer? _soon;
   bool _gone = false;
 
   /// Made already, if a later step failed: used, not made again.
@@ -396,8 +390,11 @@ class StartDraft extends ChangeNotifier {
       folder.text = m?.workspace ?? recentFolders(store.sessions, most: 1).firstOrNull ?? '';
     }
     final x = m?.agents.values.where((a) => a.access != null).firstOrNull?.execution;
-    if (x == null || harness != 'axiom' || connection != null || model.text.isNotEmpty) return;
-    if (x.harness == 'axiom') {
+    if (x == null || harness != chosenRunner || connection != null || model.text.isNotEmpty) {
+      return;
+    }
+    // An account's model in whichever runs them now.
+    if (runsAccounts(store, x.harness)) {
       if (!store.own.any((c) => c.id == x.connection)) return;
       connection = x.connection;
     } else {
@@ -420,34 +417,19 @@ class StartDraft extends ChangeNotifier {
   void _modelNamed() {
     _named?.cancel();
     final c = on, m = model.text.trim();
-    if (harness != 'axiom' || c == null || m.isEmpty || info != null) return;
+    if (!ofAccounts || c == null || m.isEmpty || info != null) return;
     _named = Timer(const Duration(milliseconds: 400), () {
       unawaited(store.about(c, m).catchError((Object _) {}));
     });
   }
 
-  /// Looks into the folder a moment after it has been named.
+  /// Begins as sessions in a folder begin once it has been named.
   void _folderNamed() {
     final path = wholePath(folder.text.trim());
     if (path == _looked) return;
     _looked = path;
-    _soon?.cancel();
-    if (words.isNotEmpty || follow.isNotEmpty) {
-      // What was said of another folder's does not hold for this one's.
-      words = const [];
-      follow.clear();
-      open = null;
-    }
     if (path.isEmpty) return;
     if (store.folderAt(path) case final f? when !_picked) change(() => _begin(f));
-    _soon = Timer(const Duration(milliseconds: 400), () async {
-      try {
-        final w = await store.look(path);
-        if (_looked == path) change(() => words = w);
-      } on Object {
-        // Not a folder yet; starting says so.
-      }
-    });
   }
 
   /// Begins as its person said sessions in this folder begin, as far as that can be had now.
@@ -458,9 +440,9 @@ class StartDraft extends ChangeNotifier {
       fit();
       return;
     }
-    if (x.harness == 'axiom') {
+    if (runsAccounts(store, x.harness)) {
       if (!store.own.any((c) => c.id == x.connection)) return fit();
-      harness = 'axiom';
+      harness = chosenRunner;
       connection = x.connection;
     } else {
       if (!store.harnesses.any((h) => h.id == x.harness && h.program != null)) return fit();
@@ -500,7 +482,9 @@ class StartDraft extends ChangeNotifier {
     });
     try {
       final text = say.text.trim(), where = wholePath(folder.text.trim());
-      final other = harness != 'axiom', written = model.text.trim();
+      final other = !ofAccounts, written = model.text.trim();
+      // As it was when Start was pressed.
+      final trusted = (needsTrust || other) && trust;
       final x = Execution(
         harness: harness,
         provider: other ? null : c!.provider,
@@ -509,48 +493,28 @@ class StartDraft extends ChangeNotifier {
         effort: efforts.contains(effort) ? effort : null,
         speed: (info?.speeds.contains(speed) ?? false) ? speed : null,
       );
-      final followed = [
-        for (final w in words)
-          if (!other && follow.contains(w.path)) w,
-      ];
-      final as = [
-        harness,
-        '$trust',
-        '$worksApart',
-        for (final w in followed) '${w.path} ${w.digest}',
-      ].join('\n');
+      final as = [harness, '$trusted', '$worksApart'].join('\n');
       var m = _made;
       if (m == null || m.folder != where || (m.agent != null && m.follows != as)) {
         final session = into ?? await store.create(oneLine(text, 80), workspace: where);
         m = _Made(session, where);
         _made = m;
       }
-      final how = (
-        x.provider,
-        x.model,
-        x.connection,
-        x.effort,
-        x.environment,
-        x.speed,
-        access,
-        plan,
-      );
+      final how = (x.provider, x.model, x.connection, x.effort, x.environment, x.speed, access);
       if (m.agent == null) {
         m.agent = await store.addAgent(
           m.session,
           into == null ? 'Lead' : name.text.trim(),
           x,
           access,
-          instructions: followed,
-          trust: other && trust,
+          trust: trusted,
           apart: worksApart,
-          plan: plan,
         );
         m
           ..how = how
           ..follows = as;
       } else if (m.how != how) {
-        await store.setAgent(m.session, m.agent!, execution: x, access: access, plan: plan);
+        await store.setAgent(m.session, m.agent!, execution: x, access: access);
         m.how = how;
       }
       if (shown() && into == null) await store.open(m.session);
@@ -562,8 +526,6 @@ class StartDraft extends ChangeNotifier {
       _prompt.heard();
       say.clear();
       name.clear();
-      follow.clear();
-      open = null;
       return m.session;
     } on Object catch (e) {
       problem = wordsOf(e);
@@ -577,7 +539,6 @@ class StartDraft extends ChangeNotifier {
   @override
   void dispose() {
     _gone = true;
-    _soon?.cancel();
     _named?.cancel();
     say.dispose();
     folder.dispose();
@@ -638,9 +599,6 @@ class _AccountsPageState extends State<AccountsPage> {
   String? _problem, _leaving;
   bool _busy = false;
 
-  /// The browser was opened for the sign-in that is on.
-  bool _opened = false;
-
   @override
   void initState() {
     super.initState();
@@ -690,20 +648,13 @@ class _AccountsPageState extends State<AccountsPage> {
     _region.clear();
   });
 
-  /// Only for a person's press: it opens their browser.
-  Future<void> _signIn({String? again}) => _do(() async {
-    final s = await widget.store.beginSignin(again: again);
-    _opened = await browse(s.url);
-  });
-
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.store,
     builder: (context, _) {
       final t = Ax.of(context), c = t.colors;
-      final own = _provider == 'openai-compatible', plan = _provider == 'chatgpt';
+      final own = _provider == 'openai-compatible';
       final region = _provider == 'bedrock';
-      final signin = widget.store.signin;
       final from = _keyFrom(_provider);
       final programs = [
         for (final h in widget.store.harnesses)
@@ -746,8 +697,7 @@ class _AccountsPageState extends State<AccountsPage> {
                                 if (x.url case final u?) oneLine(u, 60),
                                 switch (x) {
                                   Connection(signIn: _?) => 'its own sign-in',
-                                  Connection(plan: true, lasts: true) => 'signed in',
-                                  Connection(plan: true) => 'signed in until the host stops',
+                                  Connection(plan: true) => 'signed in before',
                                   Connection(lasts: true) => 'key in the system\'s store',
                                   Connection(secret: true) => 'key until the host stops',
                                   _ => 'no key',
@@ -774,13 +724,8 @@ class _AccountsPageState extends State<AccountsPage> {
                               ? null
                               : () => unawaited(
                                   _do(() async {
-                                    final ended = await widget.store.disconnect(x.id);
+                                    await widget.store.disconnect(x.id);
                                     _leaving = null;
-                                    if (ended == false) {
-                                      _problem =
-                                          'It is removed here. OpenAI did not confirm that it is signed '
-                                          'out there: Axiom can be disconnected in ChatGPT\'s settings.';
-                                    }
                                   }),
                                 ),
                         ),
@@ -794,16 +739,7 @@ class _AccountsPageState extends State<AccountsPage> {
                   if (x.problem case final p?)
                     Padding(
                       padding: const EdgeInsets.only(left: 28, top: 8),
-                      child: Row(
-                        children: [
-                          Expanded(child: Text(visible(p), style: t.type.small.ink(c.faultText))),
-                          const SizedBox(width: 10),
-                          AxButton(
-                            label: 'Sign in again',
-                            onPressed: _busy ? null : () => unawaited(_signIn(again: x.id)),
-                          ),
-                        ],
-                      ),
+                      child: Text(visible(p), style: t.type.small.ink(c.faultText)),
                     ),
                   if (x.signIn case final command?)
                     Padding(
@@ -833,7 +769,6 @@ class _AccountsPageState extends State<AccountsPage> {
                   'openrouter',
                   'bedrock',
                   'openai-compatible',
-                  'chatgpt',
                 ].followedBy(programs))
                   AxMenuItem(p, providerName(p), mark: markOf(p, null)),
               ],
@@ -846,28 +781,10 @@ class _AccountsPageState extends State<AccountsPage> {
             ),
           ),
         ),
-        if (signin != null && (plan || signin.again != null || !signin.waits))
-          _Signing(
-            signin,
-            opened: _opened,
-            onOpen: () => unawaited(_do(() async => _opened = await browse(signin.url))),
-            onClose: () => unawaited(_do(widget.store.cancelSignin)),
-          )
-        else if (plan)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 16),
-            child: Text(
-              'You sign in with OpenAI, in your browser. Axiom\'s own agents then work on your '
-              'plan: there is no key, and nothing is billed to an API account. Axiom keeps what '
-              'OpenAI gives it in the system\'s store.',
-              style: t.type.label.ink(c.ink3),
-            ),
-          ),
-        if (!plan)
-          FormPart(
-            'Name',
-            child: AxField(label: 'Name', controller: _name, placeholder: 'To tell it apart'),
-          ),
+        FormPart(
+          'Name',
+          child: AxField(label: 'Name', controller: _name, placeholder: 'To tell it apart'),
+        ),
         if (own)
           FormPart(
             'Address',
@@ -899,7 +816,7 @@ class _AccountsPageState extends State<AccountsPage> {
               style: t.type.label.ink(c.ink3),
             ),
           ),
-        if (_provider != 'lm-studio' && !program && !plan)
+        if (_provider != 'lm-studio' && !program)
           FormPart(
             'Key',
             note: from != null
@@ -912,18 +829,11 @@ class _AccountsPageState extends State<AccountsPage> {
           children: [
             AxButton(label: 'Done', onPressed: widget.onDone),
             const SizedBox(width: 8),
-            if (plan)
-              AxButton(
-                label: 'Continue with ChatGPT',
-                tone: AxTone.primary,
-                onPressed: _busy || (signin?.waits ?? false) ? null : () => unawaited(_signIn()),
-              )
-            else
-              AxButton(
-                label: 'Add',
-                tone: AxTone.primary,
-                onPressed: ready ? () => unawaited(_add()) : null,
-              ),
+            AxButton(
+              label: 'Add',
+              tone: AxTone.primary,
+              onPressed: ready ? () => unawaited(_add()) : null,
+            ),
           ],
         ),
         const SizedBox(height: 28),
@@ -933,97 +843,6 @@ class _AccountsPageState extends State<AccountsPage> {
       ]);
     },
   );
-}
-
-/// A sign-in that waits for its person, or how it ended.
-class _Signing extends StatefulWidget {
-  const _Signing(this.signin, {required this.opened, required this.onOpen, required this.onClose});
-  final Signin signin;
-  final bool opened;
-  final VoidCallback onOpen, onClose;
-  @override
-  State<_Signing> createState() => _SigningState();
-}
-
-class _SigningState extends State<_Signing> {
-  bool _copied = false;
-
-  @override
-  void didUpdateWidget(_Signing old) {
-    super.didUpdateWidget(old);
-    if (old.signin.id != widget.signin.id) _copied = false;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final t = Ax.of(context), c = t.colors, s = widget.signin;
-    final (words, more) = switch (s) {
-      Signin(connection: _?) when s.again == null => (
-        'You\'re using your ChatGPT plan',
-        'What Axiom\'s agents do with this account counts towards your plan\'s limits.',
-      ),
-      Signin(connection: _?) => ('You are signed in again', null),
-      Signin(:final problem?) => ('You are not signed in', visible(problem)),
-      Signin(finishing: true) => ('Signing in…', null),
-      _ when widget.opened => (
-        'Continue in your browser',
-        'Axiom continues when you are done there.',
-      ),
-      _ => (
-        'Open the link in your browser',
-        'It could not be opened from here. It is for a browser on this computer.',
-      ),
-    };
-    return Semantics(
-      liveRegion: true,
-      child: Padding(
-        padding: const EdgeInsets.only(bottom: 16),
-        child: Surface(
-          c.plate,
-          radius: AxRadius.card,
-          child: Padding(
-            padding: const EdgeInsets.all(AxSpace.card),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(words, style: t.type.uiStrong),
-                if (more case final m?) ...[
-                  const SizedBox(height: 3),
-                  Text(m, style: t.type.small.ink(s.problem == null ? c.ink3 : c.faultText)),
-                ],
-                if (!s.finishing) ...[
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      if (s.waits) ...[
-                        AxButton(
-                          label: widget.opened ? 'Open again' : 'Open',
-                          onPressed: widget.onOpen,
-                        ),
-                        AxButton(
-                          label: _copied ? 'Copied' : 'Copy link',
-                          onPressed: () async {
-                            await Clipboard.setData(ClipboardData(text: s.url));
-                            if (mounted) setState(() => _copied = true);
-                          },
-                        ),
-                      ],
-                      AxButton(
-                        label: s.waits ? 'Cancel' : (s.problem == null ? 'Got it' : 'Close'),
-                        onPressed: widget.onClose,
-                      ),
-                    ],
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 /// How an account of a program is signed in to: by its person, in their own terminal.

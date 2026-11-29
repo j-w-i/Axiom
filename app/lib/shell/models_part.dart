@@ -138,7 +138,7 @@ class _ModelsPartState extends State<ModelsPart> {
                           Text(
                             [
                               oneLine(
-                                x.connection != null && x.harness != 'axiom'
+                                x.provider == null && x.connection != null
                                     ? '${x.name}, ${x.note}'
                                     : x.name,
                                 40,

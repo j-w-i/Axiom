@@ -1,0 +1,15 @@
+//! The tests of `axiom-host`, as one program: one link, not one for each file.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod bridge;
+mod changes;
+mod common;
+mod copies;
+mod delegated;
+mod files;
+mod host;
+mod live;
+mod peers;
+mod terminals;
+mod texts;
+mod trouble;

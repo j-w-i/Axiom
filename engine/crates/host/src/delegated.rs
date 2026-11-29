@@ -9,11 +9,10 @@ use std::{
     time::Duration,
 };
 
-use axiom_engine::{Deed, Ended, FROM_AGENT, Refused, Say, Stage, Word, said};
 use axiom_harness::{
     Answer, By, Caps, ChoiceKind, Diff, Done, Error, Event, Events, Frame, Frames, Gone, Handle,
     Harness, KNOWN, Kind, Level, Lost, Name, Names, NotFound, Program, Progress, Prompts, Question,
-    Ready, Server, Settled, Site, Start, Trust, Why, find, find::take,
+    Ready, Server, Settled, Site, Start, Took, Trust, Why, find, find::take,
 };
 use axiom_policy::{
     Access, Approval, Ask, Place, Reach, Unsandboxed, audit::Containment, rules::Decision,
@@ -30,7 +29,10 @@ use tokio::{
 
 use crate::{
     agents::{Floor, Grant, Setup, Slot},
+    copies,
+    desk::Desk,
     programs::How,
+    said::{Deed, Ended, FROM_AGENT, FROM_AXIOM, Refused, Say, Word, said},
 };
 
 /// A program that has nothing to do for this long is ended; it goes on where it was when it is
@@ -141,7 +143,7 @@ impl Known {
         let program = self.find(how, path, written);
         let missing = matches!(program, Err(NotFound::Missing(_)));
         let here = path.first().cloned();
-        let access = |trust| {
+        let access = |trust, configured| {
             [
                 (Access::Read, axiom_proto::Access::Read),
                 (Access::Ask, axiom_proto::Access::Ask),
@@ -149,12 +151,15 @@ impl Known {
             ]
             .into_iter()
             .filter(|(a, _)| {
-                here.clone().is_some_and(|w| self.harness.launch(&self.start(w, *a, trust)).is_ok())
+                here.clone().is_some_and(|w| {
+                    let start = Start { configured, ..self.start(w, *a, trust) };
+                    self.harness.launch(&start).is_ok()
+                })
             })
             .map(|(_, a)| a)
             .collect::<Vec<_>>()
         };
-        let (trusted, not) = (access(true), access(false));
+        let (trusted, not) = (access(true, false), access(false, false));
         HarnessInfo {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -162,10 +167,13 @@ impl Known {
             program: program.as_ref().ok().map(|p| p.place().to_string()),
             problem: program.err().map(|e| e.to_string()),
             needs_trust: not.is_empty(),
+            // As it runs an account's model, set up by Axiom.
+            accounts_need_trust: self.runs.is_some() && access(false, true).is_empty(),
             effort: self.harness.takes_effort(),
             accounts: crate::connections::provider_of(&self.id).map(str::to_owned),
-            access: trusted,
-            runs_accounts: self.runs.is_some(),
+            // Those that run accounts' models run them as Axiom sets them up for that.
+            access: if self.runs.is_some() { access(true, true) } else { trusted },
+            runs: self.runs.map(|r| r.providers()).unwrap_or_default(),
             chosen: false,
             install: self.install.filter(|_| missing).map(str::to_owned),
         }
@@ -207,7 +215,7 @@ impl Known {
 /// What is needed to run one agent's program.
 pub struct Worker {
     pub floor: Floor,
-    pub desk: axiom_engine::Desk,
+    pub desk: Desk,
     pub slot: Arc<Slot>,
     pub setup: Setup,
     pub known: Known,
@@ -238,7 +246,8 @@ impl From<Refused> for Halt {
 }
 
 impl Worker {
-    /// As [`axiom_engine::Agent::begin`].
+    /// Says that a run begins, and what it was begun with; if that cannot be, that it failed. What a
+    /// person said is in the journal before anything is done of it.
     pub async fn begin(
         &mut self,
         run: &RunId,
@@ -341,7 +350,7 @@ impl Worker {
         };
         // A key for it alone, gone with its attempt. Without one it works all the same.
         let grant = match &self.bridge {
-            Some(_) if self.known.harness.takes_tools() => {
+            Some(_) if self.known.harness.takes_tools(&self.site.given) => {
                 let f = &self.floor;
                 f.agents.grant(&f.session.id, &f.agent, &self.site.tmp).ok()
             }
@@ -353,10 +362,25 @@ impl Worker {
         }
         let failed = |e: Error| Halt::Failed(e.to_string());
         let launch = self.known.harness.launch(&start).map_err(failed)?;
+        // Where it reads what it is given from a file of its folder: what this start is given, not
+        // what one before was.
+        if let (Some(at), Some(text)) =
+            (&self.site.given.tools, self.known.harness.tools_file(start.tools.as_ref()))
+        {
+            let write = || {
+                if let Some(d) = at.as_path().parent() {
+                    std::fs::create_dir_all(d)?;
+                    crate::paths::private_dir(d)?;
+                }
+                crate::paths::private_file(at.as_path(), &text)
+            };
+            write()
+                .map_err(|e| Halt::Failed(format!("what it is given could not be written: {e}")))?;
+        }
         let given = self.how.shown();
         let subject = command(&given, self.site.program.place(), &launch.args);
         let ask = Ask {
-            chain: vec![self.floor.agent.clone()],
+            chain: crate::peers::chain(&self.floor, &self.slot),
             workspace: self.workspace.to_string(),
             tool: format!("harness/{}", self.known.id),
             schema: String::new(),
@@ -389,7 +413,7 @@ impl Worker {
         self.floor.sync().await?;
         let frames = Record(self.floor.clone());
         let live = self.known.harness.start(&self.site, start, token, frames).map_err(failed)?;
-        self.slot.runs_in(live.handle.processes());
+        self.slot.runs_in(&self.known.name, live.handle.processes());
         let (tx, rx) = mpsc::channel(1);
         let attempt = Attempt {
             floor: self.floor.clone(),
@@ -403,6 +427,8 @@ impl Worker {
             _grant: grant,
             ready: false,
             resumes: false,
+            untold: self.setup.apart.is_some(),
+            resume: self.setup.resume.clone(),
             run: None,
             items: HashMap::new(),
             asked: JoinSet::new(),
@@ -495,7 +521,7 @@ pub struct Turn {
 /// A program that runs, and what it says.
 struct Attempt {
     floor: Floor,
-    desk: axiom_engine::Desk,
+    desk: Desk,
     name: String,
     id: String,
     workspace: String,
@@ -505,6 +531,11 @@ struct Attempt {
     _grant: Option<Grant>,
     ready: bool,
     resumes: bool,
+    /// It works in a copy and has not been told so: what it goes on with was not told it, or there
+    /// is nothing to go on with.
+    untold: bool,
+    /// What it was asked to go on with.
+    resume: Option<String>,
     run: Option<RunId>,
     /// By the program's own names.
     items: HashMap<String, Open>,
@@ -535,6 +566,13 @@ struct Open {
 const HELD: usize = 256 * 1024;
 
 impl Attempt {
+    /// What it is told now by another agent, it does at that one's asking from now on (SI-23).
+    fn asked_by(&self, chain: Option<Vec<axiom_proto::AgentId>>) {
+        if let Some(c) = chain {
+            *self.slot.chain.lock().unwrap_or_else(PoisonError::into_inner) = c;
+        }
+    }
+
     /// Until nothing more is wanted of it.
     async fn stay(mut self, mut turns: mpsc::Receiver<Turn>) {
         let mut gone = false;
@@ -631,11 +669,12 @@ impl Attempt {
                 if let Some(item) = w.item
                     && noted.insert(item.clone())
                 {
+                    self.asked_by(w.chain);
                     words.push((item, w.text));
                 }
             }
             match self.give(&mut words).await? {
-                Given::Taken => {}
+                Given::Taken(_) => {}
                 // All of it was taken back: there is nothing to wait for.
                 Given::Nothing => continue,
                 Given::NotNow => {
@@ -678,7 +717,12 @@ impl Attempt {
         if words.is_empty() {
             return Ok(Given::Nothing);
         }
-        let text: Vec<&str> = words.iter().map(|w| w.1.as_str()).collect();
+        let mut text: Vec<&str> = words.iter().map(|w| w.1.as_str()).collect();
+        // Before anything else, where it works: Axiom's word, not a person's.
+        let apart = format!("{FROM_AXIOM} {})", copies::WORDS);
+        if std::mem::take(&mut self.untold) {
+            text.insert(0, &apart);
+        }
         let text = text.join("\n\n");
         let handle = self.handle.clone();
         // Whatever another agent has a part in is not a person's own words.
@@ -700,9 +744,9 @@ impl Attempt {
             }
         };
         match r {
-            Ok(_) => {
+            Ok(took) => {
                 words.clear();
-                Ok(Given::Taken)
+                Ok(Given::Taken(took == Took::Began))
             }
             Err(e) => {
                 for (item, text) in words.iter() {
@@ -727,6 +771,8 @@ impl Attempt {
         cancel: &mut watch::Receiver<bool>,
     ) -> Result<Done, Stop> {
         let mut stopping = false;
+        // Ends of turns before the one it is in now, still to come.
+        let mut behind = 0usize;
         loop {
             if let Some(d) = self.early.take() {
                 return Ok(d);
@@ -742,6 +788,7 @@ impl Attempt {
                 e = self.events.next() => match e {
                     None => return Err(Stop::Failed(format!("{} ended", self.name))),
                     Some(Event::Closed(g)) => return Err(Stop::Gone(g)),
+                    Some(Event::Done(_)) if behind > 0 => behind -= 1,
                     Some(Event::Done(d)) => return Ok(d),
                     Some(e) => self.tell(e).await?,
                 },
@@ -750,9 +797,16 @@ impl Attempt {
                     if !noted.insert(item.clone()) {
                         continue;
                     }
+                    self.asked_by(w.chain);
                     words.push((item, w.text));
-                    // What it cannot hear now it is told after this turn.
-                    self.give(words).await?;
+                    // What it cannot hear now it is told after this turn. If it began a turn of its
+                    // own, the one it was given in had ended: that end, told now or still to come,
+                    // is not the end of this one.
+                    if let Given::Taken(true) = self.give(words).await?
+                        && self.early.take().is_none()
+                    {
+                        behind += 1;
+                    }
                 }
                 Some(a) = self.asked.join_next(), if !self.asked.is_empty() => {
                     if let Ok((q, id, ask, approval)) = a {
@@ -955,6 +1009,10 @@ impl Attempt {
     async fn is_ready(&mut self, r: Ready) -> Result<(), Stop> {
         self.ready = true;
         self.resumes = r.caps.resume;
+        // What it goes on with was told it.
+        if self.resume.as_deref() == Some(r.session.as_str()) {
+            self.untold = false;
+        }
         // Otherwise it begins anew when its program has ended, and says so.
         self.floor.resume(r.caps.resume.then_some(r.session)).await;
         self.runs_on.clone_from(&r.model);
@@ -1069,7 +1127,7 @@ impl Attempt {
             }
         }
         let ask = Ask {
-            chain: vec![self.floor.agent.clone()],
+            chain: crate::peers::chain(&self.floor, &self.slot),
             workspace: self.workspace.clone(),
             tool: format!("{}/{}", self.id, q.tool.as_deref().unwrap_or("tool")),
             schema: String::new(),
@@ -1126,7 +1184,8 @@ impl Attempt {
 
 /// What came of telling a program what waits.
 enum Given {
-    Taken,
+    /// Whether it began a turn of its own.
+    Taken(bool),
     NotNow,
     /// Nothing waited any more.
     Nothing,

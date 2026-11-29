@@ -138,12 +138,6 @@ pub fn about(p: &axiom_model::Profile, m: axiom_model::ModelInfo) -> ModelInfo {
     }
 }
 
-/// Whether a model is asked to think as much as it needs: always, where its list says it takes that.
-/// Where nothing is said, it thinks as its provider has it do.
-pub fn adaptive(q: &axiom_model::Quirks, listed: Option<&ModelInfo>) -> bool {
-    q.thinking.is_some() && listed.is_some_and(|m| m.adaptive)
-}
-
 pub fn fit(mut m: ModelInfo) -> ModelInfo {
     limits::clip(&mut m.id, limits::TITLE);
     if let Some(n) = &mut m.name {
@@ -266,17 +260,6 @@ mod tests {
         assert_eq!((m.efforts.len(), m.adaptive), (2, false));
         let m = of(&Profile::lm_studio(), "a", said());
         assert_eq!((m.effort, m.efforts.len(), m.adaptive), (false, 0, false));
-    }
-
-    #[test]
-    fn it_thinks_where_it_can() {
-        use axiom_model::Profile;
-        let (a, o) = (Profile::anthropic(), Profile::openrouter());
-        let listed = |adaptive| ModelInfo { id: "m".into(), adaptive, ..ModelInfo::default() };
-        assert!(adaptive(&a.quirks("m"), Some(&listed(true))));
-        assert!(!adaptive(&a.quirks("m"), Some(&listed(false))));
-        assert!(!adaptive(&a.quirks("m"), None), "nothing is said of it");
-        assert!(!adaptive(&o.quirks("m"), Some(&listed(true))), "there is no place for it");
     }
 
     #[test]

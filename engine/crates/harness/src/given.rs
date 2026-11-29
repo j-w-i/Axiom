@@ -104,6 +104,9 @@ pub struct Given {
     pub vars: Vec<(String, String)>,
     pub files: Vec<(Place, String)>,
     pub key: Option<Var>,
+    /// The file of its own folder that names the servers it is given, where that is how it is given
+    /// them: written for each start, by what that start is given.
+    pub tools: Option<Place>,
 }
 
 fn place(home: &Place, name: &str) -> Result<Place, String> {
@@ -116,8 +119,22 @@ fn plain(model: &str) -> bool {
         && model.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\\' | '`' | '$'))
 }
 
+/// The providers of Axiom's accounts that [`Route::of`] knows; a plan and Bedrock are not among them.
+const PROVIDERS: &[&str] =
+    &["anthropic", "openai", "openrouter", "gemini", "deepseek", "lm-studio", "openai-compatible"];
+
 impl Runs {
-    /// The providers it can run, as Axiom calls them.
+    /// The providers whose accounts it can run, as Axiom calls them, so that what it cannot is
+    /// shown with why before anything is started (decision 0023).
+    pub fn providers(&self) -> Vec<String> {
+        PROVIDERS
+            .iter()
+            .filter(|p| Route::of(p, Some("http://127.0.0.1:1/v1")).is_some_and(|r| self.runs(&r)))
+            .map(|p| (*p).to_owned())
+            .collect()
+    }
+
+    /// Whether it can run what is reached so.
     pub fn runs(&self, r: &Route) -> bool {
         // pi-ai's catalogue (dsh, Pi) has each, and OpenCode's; a server here only by an address.
         match (self, r) {
@@ -197,6 +214,7 @@ fn dsh(a: &Account, access: Access, home: &Place, agent: &str) -> Result<Given, 
         ],
         files: vec![(file, p)],
         key: None,
+        tools: None,
     })
 }
 
@@ -249,10 +267,12 @@ fn opencode(a: &Account, access: Access, home: &Place) -> Result<Given, String> 
         ],
         files: vec![],
         key: None,
+        tools: None,
     })
 }
 
-/// Its folder of Axiom's own for this agent; a server on this computer in its `models.json`.
+/// Its folder of Axiom's own for this agent; a server on this computer in its `models.json`, and
+/// Axiom's own in its `mcp.json`.
 fn pi(a: &Account, home: &Place, agent: &str) -> Result<Given, String> {
     let dir = place(&place(home, "agents")?, agent)?;
     let mut files = Vec::new();
@@ -284,6 +304,8 @@ fn pi(a: &Account, home: &Place, agent: &str) -> Result<Given, String> {
         ],
         files,
         key: None,
+        // pi.dev, docs/mcp.md, read 2026-11-27: `mcp.json` of its folder, the user's own.
+        tools: Some(place(&dir, "mcp.json")?),
     })
 }
 
@@ -410,6 +432,8 @@ mod tests {
             ]
         );
         assert_eq!(var(&g, "PI_CODING_AGENT_DIR"), Some("/data/harnesses/x/agents/a1"));
+        let tools = g.tools.as_ref().map(Place::as_str);
+        assert_eq!(tools, Some("/data/harnesses/x/agents/a1/mcp.json"));
         let g = Runs::Pi
             .give(
                 &account(Route::Local("http://127.0.0.1:1234/v1".into()), None),

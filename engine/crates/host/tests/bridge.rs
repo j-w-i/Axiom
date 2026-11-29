@@ -3,18 +3,15 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::{process::Stdio, sync::Arc, time::Duration};
+use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 
 use axiom_host::{Config, client::Client, connections::MemoryVault, paths::Paths};
 use axiom_proto::*;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines as Said};
 
-mod common;
+use crate::common;
 use common::*;
-#[path = "../../engine/tests/common/server.rs"]
-mod server;
-use server::*;
 
 struct T {
     f: Fixture,
@@ -48,46 +45,46 @@ impl T {
         c.call(Call::Follow { session: s.clone(), after: 0 }).await.unwrap();
         Self { f, c, s }
     }
-    async fn add(
-        &mut self,
-        name: &str,
-        harness: &str,
-        access: Access,
-        server: Option<&Server>,
-    ) -> AgentId {
-        let connection = match server {
-            Some(s) => {
-                let call = Call::ConnectionAdd {
-                    name: name.into(),
-                    provider: "openai-compatible".into(),
-                    url: Some(s.url.clone()),
-                    secret: None,
-                };
-                let v = self.c.call(call).await.unwrap();
-                Some(v["connection"].as_str().unwrap().to_owned())
-            }
-            None => None,
-        };
-        let execution = Execution {
-            harness: harness.into(),
-            provider: None,
-            model: server.map(|_| "m".into()),
-            connection,
-            effort: None,
-            environment: None,
-            ..Execution::default()
-        };
+    async fn add(&mut self, name: &str, harness: &str, access: Access) -> AgentId {
+        let execution = Execution { harness: harness.into(), ..Execution::default() };
         let call = Call::AgentAdd {
             session: self.s.clone(),
             name: name.into(),
             execution,
             access,
             trust: true,
-            instructions: vec![],
             apart: false,
-            plan: false,
         };
         AgentId(self.c.call(call).await.unwrap()["agent"].as_str().unwrap().into())
+    }
+    /// An agent whose program, one of the person's own (0016) in a folder of its own, answers what it
+    /// is told with `text`. Its folder.
+    async fn own(&mut self, name: &str, text: &str) -> PathBuf {
+        let dir = self.f.dir.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        // By its long name, on a system where folders have two.
+        let dir = std::fs::canonicalize(dir).unwrap();
+        std::fs::copy(env!("CARGO_BIN_EXE_host-fake-agent"), dir.join("agent")).unwrap();
+        let mut all = script()[..4].to_vec();
+        all.extend([
+            json!({"hear": {"method": "session/prompt"}, "as": "p"}),
+            json!({"say": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update":
+                {"sessionUpdate": "agent_message_chunk", "messageId": "m", "content": {"type": "text", "text": text}}}}}),
+            json!({"say": {"jsonrpc": "2.0", "id": "$p/id", "result": {"stopReason": "end_turn"}}}),
+        ]);
+        let lines: String = all.iter().map(|v| format!("{v}\n")).collect();
+        std::fs::write(dir.join("script.jsonl"), lines).unwrap();
+        let call = Call::ProgramSet {
+            harness: None,
+            account: None,
+            name: Some(format!("{name}'s program")),
+            path: Some(dir.join("agent").to_str().unwrap().to_owned()),
+            args: vec![],
+            vars: vec![],
+        };
+        let harness = self.c.call(call).await.unwrap()["harness"].as_str().unwrap().to_owned();
+        self.add(name, &harness, Access::Ask).await;
+        dir
     }
     async fn until<R>(&mut self, mut f: impl FnMut(&Body) -> Option<R>) -> R {
         let mut all = Vec::new();
@@ -201,7 +198,7 @@ fn script() -> Vec<Value> {
 
 async fn started() -> (T, AgentId, RunId) {
     let mut t = T::new(&script()).await;
-    let lead = t.add("Lead", "goose", Access::Ask, None).await;
+    let lead = t.add("Lead", "goose", Access::Ask).await;
     let call =
         Call::Prompt { session: t.s.clone(), agent: lead.clone(), text: "go".into(), key: None };
     let run = RunId(t.c.call(call).await.unwrap()["run"].as_str().unwrap().into());
@@ -212,11 +209,9 @@ async fn started() -> (T, AgentId, RunId) {
 
 #[tokio::test]
 async fn a_program_gives_others_work_and_is_told_what_came_of_it() {
-    let looks = Server::start(vec![text(&["It says hello."])]).await;
-    let builds = Server::start(vec![text(&["Built."])]).await;
     let (mut t, lead, _) = started().await;
-    t.add("Looker", "axiom", Access::Read, Some(&looks)).await;
-    t.add("Builder", "axiom", Access::Work, Some(&builds)).await;
+    let looker = t.own("Looker", "It says hello.").await;
+    let builder = t.own("Builder", "Built.").await;
     let (command, args) = t.bridge().await;
     // No key is among what others can see; the file is its owner's alone (SI-3).
     assert_eq!((args.len(), args[0].as_str()), (2, "--mcp"));
@@ -234,13 +229,21 @@ async fn a_program_gives_others_work_and_is_told_what_came_of_it() {
     assert!(
         ok && list.contains("Looker (") && list.contains("Builder (") && !list.contains("Lead")
     );
-    let (said, ok) = b.call(2, json!({"do": "tell", "name": "Looker", "text": "Look."})).await;
-    assert!(ok && said.contains("Looker has it"), "{said}");
+    // SI-1: another's program is outside Axiom's sandbox. It is told only with a person's yes, and
+    // started only with one.
+    b.ask(2, json!({"do": "tell", "name": "Looker", "text": "Look."})).await;
+    let (id, digest, subject) = t.question().await;
+    assert_eq!(subject, "Looker: Look.");
+    t.answer(id, Answer::Once, digest).await;
+    let (id, digest, subject) = t.question().await;
+    assert!(subject.starts_with(looker.join("agent").to_str().unwrap()), "{subject}");
+    t.answer(id, Answer::Once, digest).await;
+    let said = b.hear().await["result"]["content"][0]["text"].as_str().unwrap().to_owned();
+    assert!(said.contains("Looker has it"), "{said}");
     let (said, ok) = b.call(3, json!({"do": "wait"})).await;
     assert!(ok && said.contains("It says hello."), "{said}");
-    let told = looks.requests()[0]["messages"].to_string();
+    let told = std::fs::read_to_string(looker.join("heard.jsonl")).unwrap();
     assert!(told.contains("another agent of this session, Lead"));
-    // SI-1: one that may do more is told only with a person's yes.
     b.ask(4, json!({"do": "tell", "name": "Builder", "text": "Build."})).await;
     let (id, digest, subject) = t.question().await;
     assert_eq!(subject, "Builder: Build.");
@@ -251,15 +254,17 @@ async fn a_program_gives_others_work_and_is_told_what_came_of_it() {
             .unwrap()
             .contains("a person said no")
     );
-    assert!(builds.requests().is_empty());
+    assert!(!builder.join("seen.json").exists());
     b.ask(5, json!({"do": "tell", "name": "Builder", "text": "Build."})).await;
-    let (id, digest, _) = t.question().await;
-    t.answer(id, Answer::Once, digest).await;
+    for _ in 0..2 {
+        let (id, digest, _) = t.question().await;
+        t.answer(id, Answer::Once, digest).await;
+    }
     assert_eq!(b.hear().await["result"]["isError"], false);
     let (said, _) = b.call(6, json!({"do": "wait"})).await;
     assert!(said.contains("Built."), "{said}");
     // What may not be done is not, and nobody is asked: its terms want a person's own words.
-    t.add("Google", "agy", Access::Ask, None).await;
+    t.add("Google", "agy", Access::Ask).await;
     let (said, ok) = b.call(8, json!({"do": "tell", "name": "Google", "text": "x"})).await;
     assert!(!ok && said.contains("a person's own words"), "{said}");
     // Not asked any more, it is not asked about any more.
@@ -278,13 +283,22 @@ async fn a_program_gives_others_work_and_is_told_what_came_of_it() {
         words: None,
     };
     assert!(t.c.call(late).await.is_err());
-    assert_eq!(builds.requests().len(), 1);
-    // On record, in order.
+    let told = std::fs::read_to_string(builder.join("heard.jsonl")).unwrap();
+    assert_eq!((told.matches("Build.").count(), told.matches("More.").count()), (1, 0));
+    // On record, in order: what it asked for under its own name.
     let v = t.c.call(Call::Audit { after: 0, limit: 20 }).await.unwrap();
     let log: Vec<axiom_policy::audit::Entry> = serde_json::from_value(v).unwrap();
     let of: Vec<_> = log.iter().map(|e| (e.tool.as_str(), e.answered.is_some())).collect();
-    assert_eq!(of, [("harness/goose", true), ("agent", false), ("agent", true)]);
-    assert!(log.iter().all(|e| e.chain == [lead.clone()]));
+    assert_eq!(of.len(), 5, "{of:?}");
+    assert_eq!((of[0], of[1], of[3]), (("harness/goose", true), ("agent", true), ("agent", true)));
+    assert!(of[2].0.starts_with("harness/") && of[4].0.starts_with("harness/"), "{of:?}");
+    assert_eq!(
+        (log[1].subject.as_str(), log[3].subject.as_str()),
+        ("Looker: Look.", "Builder: Build.")
+    );
+    for e in [&log[0], &log[1], &log[3]] {
+        assert_eq!(e.chain, std::slice::from_ref(&lead));
+    }
     assert_eq!(axiom_policy::audit::broken(&log), None);
 }
 
@@ -348,7 +362,6 @@ async fn its_key_opens_one_tool_and_dies_with_it() {
             agent: t.agent().await,
             execution: None,
             access: Some(Access::Ask),
-            plan: None,
         };
         let _ = t.c.call(set).await;
     }
@@ -389,7 +402,7 @@ async fn a_program_keeps_its_own_tools() {
         json!({"hear": {"type": "control_request", "request": {"subtype": "interrupt"}}, "as": "x"}),
     ])
     .await;
-    let add = |environment: Option<&str>, access, plan| Call::AgentAdd {
+    let add = |environment: Option<&str>, access| Call::AgentAdd {
         session: t.s.clone(),
         name: "Lead".into(),
         execution: Execution {
@@ -399,16 +412,13 @@ async fn a_program_keeps_its_own_tools() {
         },
         access,
         trust: false,
-        instructions: vec![],
         apart: false,
-        plan,
     };
     let refused = [
-        (add(Some("axiom"), Access::Work, false), "its own tools only"),
-        (add(None, Access::Read, true), "cannot be asked for a plan"),
-        (add(None, Access::Ask, false), "no mode"),
+        (add(Some("axiom"), Access::Work), "its own tools only"),
+        (add(None, Access::Ask), "no mode"),
     ];
-    let good = add(None, Access::Work, false);
+    let good = add(None, Access::Work);
     for (call, why) in refused {
         let e = t.c.call(call).await.unwrap_err().to_string();
         assert!(e.contains(why), "{e}");
@@ -470,7 +480,7 @@ async fn a_programs_own_server_is_what_its_browser_reaches() {
     script.insert(5, json!({"serve": true}));
     let (mut t, lead) = {
         let mut t = T::new(&script).await;
-        let lead = t.add("Lead", "goose", Access::Ask, None).await;
+        let lead = t.add("Lead", "goose", Access::Ask).await;
         let call = Call::Prompt {
             session: t.s.clone(),
             agent: lead.clone(),

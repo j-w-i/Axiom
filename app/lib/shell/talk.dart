@@ -12,7 +12,6 @@ import '../patterns/models.dart';
 import '../patterns/transcript_parts.dart';
 import '../transcript/safe_text.dart';
 import '../ui/controls.dart';
-import '../ui/icons.dart';
 import '../ui/overlay.dart';
 import '../ui/prefs.dart';
 import '../ui/status.dart';
@@ -20,8 +19,6 @@ import '../ui/tokens.dart';
 import 'drafts.dart';
 import 'model_picker.dart';
 import 'offers.dart';
-import 'outside.dart';
-import 'plan.dart';
 import 'start.dart';
 
 /// What an agent asks, and where it is spoken to. Only for an agent that can act: a replayed one is
@@ -89,92 +86,17 @@ class _TalkState extends State<Talk> {
     });
   }
 
-  /// Makes the branch, and says it there.
-  Future<bool> _branch(Branching b, String text) {
-    final d = widget.draft, s = widget.store;
-    final session = widget.session, of = widget.agent;
-    final drafts = widget.drafts, show = widget.onAgent;
-    return _do(() async {
-      final files = b.withFiles;
-      final name = nextName(of.name, session.agents.values.map((a) => a.name));
-      final agent = await s.branch(session.id, of.id, b.item, name, files: files);
-      d.cancelBranch();
-      show?.call(agent);
-      // From here on it is the new one's: also what goes wrong.
-      final there = drafts?.of(session.id, agent);
-      try {
-        await s.prompt(session.id, agent, text, key: freshKey());
-      } on Object catch (e) {
-        there
-          ?..add(text)
-          ..problem.value = wordsOf(e);
-      }
-    });
-  }
-
-  Widget _branchHeader(BuildContext context, Branching b) {
-    final t = Ax.of(context), c = t.colors;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(AxSpace.edge, 8, 8, 0),
-      child: Row(
-        children: [
-          AxGlyph(AxIcon.branch, color: c.ink2),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Semantics(
-              liveRegion: true,
-              child: Text(
-                b.words != null
-                    ? 'Said differently, in a new branch'
-                    : 'In a new branch, from this answer on',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: t.type.ui.ink(c.ink2),
-              ),
-            ),
-          ),
-          AxButton(
-            label: 'Cancel',
-            tone: AxTone.quiet,
-            size: 24,
-            onPressed: widget.draft.cancelBranch,
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// What the branch works in.
-  Widget _branchFiles(BuildContext context, Branching b) {
-    final t = Ax.of(context), c = t.colors;
-    final words = switch (b) {
-      Branching(apart: false) => 'In the same folder. Its files stay as they are.',
-      Branching(files: false) => 'In a fresh copy of the folder. Its files then are not kept.',
-      _ => null,
-    };
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      child: words != null
-          ? Text(words, style: t.type.small.ink(c.ink3))
-          : AxCheck(
-              label: 'With its files as they were then',
-              value: b.withFiles,
-              onChanged: (v) => setState(() => b.withFiles = v),
-            ),
-    );
-  }
-
   /// The models of the account, if they have not been asked for.
   void _look() {
     final c = widget.agent.execution.connection;
     // A program's account lists nothing.
-    if (c == null || widget.agent.execution.harness != 'axiom') return;
+    if (c == null || !runsAccounts(widget.store, widget.agent.execution.harness)) return;
     final s = widget.store, m = widget.agent.execution.model ?? '';
     unawaited(
       _do(() async {
         if (s.modelsOf(c) == null) await s.models(c);
         // One that is in no list: what can be said to it.
-        if (infoOf(s, 'axiom', c, m) == null) await s.about(c, m);
+        if (infoOf(s, widget.agent.execution.harness, c, m) == null) await s.about(c, m);
       }),
     );
   }
@@ -190,7 +112,7 @@ class _TalkState extends State<Talk> {
   }
 
   Widget _model(BuildContext context, HostStore s, AgentModel a) {
-    final x = a.execution, other = x.harness != 'axiom';
+    final x = a.execution, other = !runsAccounts(s, x.harness);
     Execution with_({Offer? to, String? effort, String? speed}) => Execution(
       harness: x.harness,
       provider: to == null ? x.provider : to.provider,
@@ -209,6 +131,7 @@ class _TalkState extends State<Talk> {
         model: x.model ?? '',
         effort: x.effort ?? '',
         speed: x.speed ?? '',
+        account: !other,
       ),
       of: a.id,
       keeps: true,
@@ -259,33 +182,22 @@ class _TalkState extends State<Talk> {
 
   Widget _access(HostStore s, AgentModel a) {
     final x = a.execution;
-    final program = x.harness == 'axiom'
-        ? null
-        : s.harnesses.where((h) => h.id == x.harness).firstOrNull;
+    final program = s.harnesses.where((h) => h.id == x.harness).firstOrNull;
     return AccessKey(
       a.access ?? Access.ask,
       can: program?.access ?? Access.values,
       of: s.harnessName(x.harness),
-      plan: a.planning,
-      plans: program == null,
-      onChanged: (v, plan) => unawaited(
-        _do(
-          () => plan
-              ? s.setAgent(widget.session.id, a.id, plan: true)
-              : s.setAgent(widget.session.id, a.id, access: v),
-        ),
-      ),
+      onChanged: (v) => unawaited(_do(() => s.setAgent(widget.session.id, a.id, access: v))),
     );
   }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([widget.draft.problem, widget.draft.branching]),
-    builder: (context, _) =>
-        _build(context, widget.draft.problem.value, widget.draft.branching.value),
+    listenable: widget.draft.problem,
+    builder: (context, _) => _build(context, widget.draft.problem.value),
   );
 
-  Widget _build(BuildContext context, String? problem, Branching? branch) {
+  Widget _build(BuildContext context, String? problem) {
     final t = Ax.of(context), c = t.colors;
     final s = widget.store, a = widget.agent;
     final asked = [
@@ -304,12 +216,6 @@ class _TalkState extends State<Talk> {
     };
     final works = a.phase == AgentPhase.running || a.phase == AgentPhase.asking;
     final first = mine.firstOrNull;
-    final plan = s.connections.any((x) => x.id == a.execution.connection && x.plan);
-    void usage() => unawaited(
-      _do(() async {
-        if (!await browse(planUsage)) throw Failed(0, 'browser', 'it is at $planUsage');
-      }),
-    );
     return LayoutBuilder(
       builder: (context, box) => Padding(
         padding: EdgeInsets.fromLTRB(
@@ -364,17 +270,6 @@ class _TalkState extends State<Talk> {
                     ],
                   ),
                 ),
-            if (a.proposed case final p? when widget.live && branch == null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: PlanBar(
-                  p.source,
-                  key: ValueKey(p.id),
-                  can: const [Access.ask, Access.work],
-                  onAccept: (access, text) =>
-                      _do(() => s.acceptPlan(widget.session.id, a.id, p.id, access, text: text)),
-                ),
-              ),
             // How a run failed is said once, by the conversation.
             if (problem case final p?)
               Semantics(
@@ -402,68 +297,34 @@ class _TalkState extends State<Talk> {
                 ),
               ),
             Composer(
-              key: ValueKey((a.id, branch)),
-              // The keyboard goes where the words are.
-              autofocus: branch != null,
-              header: branch == null ? null : _branchHeader(context, branch),
-              placeholder: branch != null
-                  ? 'Message the new branch'
-                  : a.proposed != null
-                  ? 'What should be different'
+              key: ValueKey(a.id),
+              placeholder: a.loop
+                  ? 'This agent ran in Axiom\'s own loop, which is no more. It can be read, and '
+                        'not spoken to.'
                   : works
                   ? 'Message ${a.name}. Sent before its next step'
                   : 'Message ${a.name}',
-              action: works && branch == null ? 'Queue' : 'Send',
-              enabled: widget.live,
+              action: works ? 'Queue' : 'Send',
+              enabled: widget.live && !a.loop,
               onStop: widget.onStop,
               leading: [
-                if (branch != null)
-                  _branchFiles(context, branch)
-                else ...[
-                  _model(context, s, a),
-                  _access(s, a),
-                  if (a.context != null)
-                    ContextGauge(
-                      ContextView(
-                        share: a.context,
-                        provenance: switch (a.contextKnown) {
-                          Known.reported => Provenance.reported,
-                          Known.measured => Provenance.measured,
-                          Known.estimated => Provenance.estimated,
-                          Known.unknown => Provenance.unknown,
-                        },
-                      ),
+                // What it runs on, and what it may do, cannot be changed either.
+                if (!a.loop) ...[_model(context, s, a), _access(s, a)],
+                if (a.context != null)
+                  ContextGauge(
+                    ContextView(
+                      share: a.context,
+                      provenance: switch (a.contextKnown) {
+                        Known.reported => Provenance.reported,
+                        Known.measured => Provenance.measured,
+                        Known.estimated => Provenance.estimated,
+                        Known.unknown => Provenance.unknown,
+                      },
                     ),
-                  if (plan)
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const SizedBox(width: 4),
-                        Flexible(
-                          child: Text(
-                            'Using ChatGPT plan',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: t.type.small.ink(c.ink3),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        AxButton(
-                          label: 'Manage usage',
-                          // At the plan's limit it is the main act: OpenAI asks that of whoever uses a
-                          // plan. Nothing else is taken in the plan's place.
-                          tone: (a.error ?? '').startsWith('billing')
-                              ? AxTone.primary
-                              : AxTone.quiet,
-                          size: 24,
-                          onPressed: usage,
-                        ),
-                      ],
-                    ),
-                ],
+                  ),
               ],
               controller: widget.draft.text,
-              onSubmit: branch == null ? _say : (text) => _branch(branch, text),
+              onSubmit: _say,
               earlier: () => widget.agent.said,
             ),
           ],

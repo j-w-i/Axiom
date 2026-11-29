@@ -106,6 +106,21 @@ impl Keep {
     pub fn home(&self) -> &Place {
         &self.home
     }
+
+    /// Why nobody may work in `root`, whatever else holds them back: it is too wide, or it holds or
+    /// is inside what is kept from everybody (SI-12).
+    pub fn refuses(&self, root: &Place) -> Option<BadProfile> {
+        let either = |k: &Place| root.covers_folded(k) || k.covers_folded(root);
+        if root.parent().is_none() || root.covers_folded(&self.home) {
+            Some(BadProfile::TooWide(root.clone()))
+        } else if self.own.iter().any(either) {
+            Some(BadProfile::Own(root.clone()))
+        } else if self.secret.iter().any(either) {
+            Some(BadProfile::Secret(root.clone()))
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -152,21 +167,15 @@ impl Profile {
             return Err(BadProfile::NoRun);
         }
         for r in caps.write.roots() {
-            if r.parent().is_none() || r.covers_folded(&keep.home) {
-                return Err(BadProfile::TooWide(r.clone()));
+            let kept = keep.refuses(r);
+            if let Some(e @ BadProfile::TooWide(_)) = kept {
+                return Err(e);
             }
             if let Some(why) = paths::protected(r) {
                 return Err(BadProfile::Protected(r.clone(), why));
             }
-            for o in &keep.own {
-                if r.covers_folded(o) || o.covers_folded(r) {
-                    return Err(BadProfile::Own(r.clone()));
-                }
-            }
-            for s in &keep.secret {
-                if r.covers_folded(s) || s.covers_folded(r) {
-                    return Err(BadProfile::Secret(r.clone()));
-                }
+            if let Some(e) = kept {
+                return Err(e);
             }
         }
         // A folder inside what is hidden cannot be shown: hiding wins, so say so at once.
@@ -323,6 +332,26 @@ mod tests {
         }
         assert!(of(&caps(&["/h/me/w"], &["/h/me/w"])).is_ok());
         assert!(matches!(of(&Caps { run: false, ..caps(&[], &[]) }), Err(BadProfile::NoRun)));
+    }
+
+    /// Where nobody works, whatever holds them back: also an agent that only reads, or a program
+    /// that nothing holds back.
+    #[test]
+    fn where_nobody_works() {
+        for (w, why) in [
+            ("/", "TooWide"),
+            ("/h", "TooWide"),
+            ("/H/ME", "TooWide"),
+            ("/opt/axiom/bin", "Own"),
+            ("/h/me/Library/Application Support/Axiom", "Own"),
+            ("/h/me/.kube/x", "Secret"),
+        ] {
+            let e = keep().refuses(&p(w));
+            assert!(format!("{e:?}").starts_with(&format!("Some({why}")), "{w}: {e:?}");
+        }
+        for w in ["/h/me/w", "/h/me/w/.git", "/tmp/w"] {
+            assert_eq!(keep().refuses(&p(w)), None, "{w}");
+        }
     }
 
     #[test]

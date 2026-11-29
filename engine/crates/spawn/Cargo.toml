@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+# One test program for all of tests/ (tests/main.rs): each is linked on its own otherwise.
+autotests = false
 
 # As the workspace's, except that unsafe code may be allowed where the system can only be asked so.
 [lints.rust]
@@ -25,3 +27,7 @@ libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[test]]
+name = "spawn"
+path = "tests/main.rs"

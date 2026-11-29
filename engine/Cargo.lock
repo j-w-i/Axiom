@@ -61,21 +61,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "axiom-engine"
-version = "0.0.1"
-dependencies = [
- "axiom-model",
- "axiom-policy",
- "axiom-proto",
- "axiom-tools",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
-]
-
-[[package]]
 name = "axiom-harness"
 version = "0.0.1"
 dependencies = [
@@ -94,7 +79,6 @@ name = "axiom-host"
 version = "0.0.1"
 dependencies = [
  "axiom-browser",
- "axiom-engine",
  "axiom-harness",
  "axiom-journal",
  "axiom-model",
@@ -104,7 +88,6 @@ dependencies = [
  "axiom-tools",
  "keyring-core",
  "libc",
- "ring",
  "rusqlite",
  "security-framework",
  "serde",
@@ -196,9 +179,6 @@ dependencies = [
  "ignore",
  "proptest",
  "regex",
- "reqwest",
- "rustls",
- "rustls-platform-verifier",
  "serde",
  "serde_json",
  "similar",
