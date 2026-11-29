@@ -1175,9 +1175,13 @@ void main() {
     await runs(t, 'Harness', 'Claude Code');
     // No account is needed, and what it has no mode for is not offered.
     expect(find.text('Add an account or server'), findsNothing);
-    expect(find.bySemanticsLabel('Access: Read only'), findsOneWidget, reason: 'the least');
-    await press(t, find.bySemanticsLabel('Access: Read only'));
+    // Without asking first, it works: only looking is never fallen into.
+    expect(find.bySemanticsLabel('Access: Work without asking'), findsOneWidget);
+    await press(t, find.bySemanticsLabel('Access: Work without asking'));
     expect(find.text('Claude Code has no mode for it'), findsOneWidget);
+    await press(t, find.bySemanticsLabel('Read only').last);
+    expect(find.bySemanticsLabel('Access: Read only'), findsOneWidget, reason: 'it can be chosen');
+    await press(t, find.bySemanticsLabel('Access: Read only'));
     await press(t, find.bySemanticsLabel('Work without asking').last);
     await t.enterText(field('Task'), 'Do it.');
     await folder(t, '/w');
@@ -1416,7 +1420,8 @@ void main() {
       ('claude', false),
       'c9',
       null,
-      Access.read,
+      // It cannot ask first: it works.
+      Access.work,
     ]);
   });
 
@@ -1507,14 +1512,16 @@ void main() {
     // It need not be told anything yet. While it is set up the other goes on.
     await press(t, find.bySemanticsLabel('Add agent'));
     expect(s.calls, [
-      ['add', 's', 'Reviewer', ('claude', false), null, Access.read],
+      // Claude Code cannot ask first, so it works: only looking is never fallen into. One that
+      // joins and changes files does so in a copy of its own.
+      ['add', 's', 'Reviewer', ('claude', false), null, Access.work, 'apart'],
     ]);
     expect(find.byType(StartPage), findsNothing);
     s.current!.apply([
       const Event(
         91,
         91,
-        AgentAdded('a_new', 'Reviewer', Execution(harness: 'claude'), null, access: Access.read),
+        AgentAdded('a_new', 'Reviewer', Execution(harness: 'claude'), null, access: Access.work),
       ),
     ]);
     await settled(t);

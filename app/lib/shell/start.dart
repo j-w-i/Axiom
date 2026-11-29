@@ -291,9 +291,10 @@ class StartDraft extends ChangeNotifier {
   List<Access> get can => delegated?.access ?? Access.values;
 
   void fit() {
-    // The least it has a mode for, if not the one that is chosen.
+    // Asking first if it can, otherwise working: one that only looks is chosen, never fallen into
+    // (the owner, 2026-11-29).
     if (!can.contains(access)) {
-      access = [Access.ask, Access.read, Access.work].where(can.contains).firstOrNull ?? access;
+      access = [Access.ask, Access.work, Access.read].where(can.contains).firstOrNull ?? access;
     }
   }
 
