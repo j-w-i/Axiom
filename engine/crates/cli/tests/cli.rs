@@ -10,8 +10,7 @@ use std::{
 };
 
 use axiom_host::{Config, Host, client::Client, paths::Paths};
-use axiom_proto::{Access, AgentId, Answer, Body, Call, Execution, Message, Outcome, SessionId};
-use serde_json::{Value, json};
+use axiom_proto::{Call, SessionId};
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -155,179 +154,6 @@ async fn a_key_for_bedrock_is_read_and_has_a_region() {
     assert_eq!((o.status.success(), clean(&o.stdout).trim()), (true, "[]"));
 }
 
-const FAKE: &str = env!("CARGO_BIN_EXE_cli-fake-agent");
-
-struct Asked {
-    f: Fixture,
-    session: SessionId,
-    agent: String,
-}
-
-/// An agent whose program plays a script (`harness/tests/fake`), as Goose: no real harness is run.
-/// `started`: its program was allowed to start, and has been told `hello`.
-async fn asked(script: &[Value], started: bool) -> Asked {
-    let dir = tempfile::tempdir().unwrap();
-    for d in ["w", "home", "bin"] {
-        std::fs::create_dir(dir.path().join(d)).unwrap();
-    }
-    std::fs::copy(FAKE, dir.path().join("bin/goose")).unwrap();
-    let text: String = script.iter().map(|v| format!("{v}\n")).collect();
-    std::fs::write(dir.path().join("bin/script.jsonl"), text).unwrap();
-    let paths = Paths::new(dir.path().join("d"));
-    let mut config = Config::new(paths.clone());
-    config.home = Some(dir.path().join("home"));
-    config.programs = Some(vec![dir.path().join("bin")]);
-    tokio::spawn(Host::start(config).unwrap().serve());
-    let f = Fixture { dir, paths };
-    let w = std::fs::canonicalize(f.dir.path().join("w")).unwrap();
-    let c = &mut f.client().await;
-    let call =
-        Call::SessionCreate { title: "t".into(), workspace: Some(w.to_str().unwrap().to_owned()) };
-    let session = SessionId(c.call(call).await.unwrap()["session"].as_str().unwrap().into());
-    let call = Call::AgentAdd {
-        session: session.clone(),
-        name: "Lead".into(),
-        execution: Execution { harness: "goose".into(), ..Execution::default() },
-        access: Access::Ask,
-        trust: true,
-        apart: false,
-    };
-    let agent = c.call(call).await.unwrap()["agent"].as_str().unwrap().to_owned();
-    if started {
-        c.call(Call::Follow { session: session.clone(), after: 0 }).await.unwrap();
-        let (s, a) = (session.clone(), AgentId(agent.clone()));
-        c.call(Call::Prompt { session: s, agent: a, text: "hello".into(), key: None })
-            .await
-            .unwrap();
-        loop {
-            let m = tokio::time::timeout(Duration::from_secs(30), c.next()).await.unwrap().unwrap();
-            let Message::Events { events, .. } = m else { continue };
-            for e in events {
-                match e.body {
-                    Body::RequestOpened { request, digest, .. } => {
-                        let (session, answer) = (session.clone(), Answer::Once);
-                        let call = Call::Answer { session, request, answer, digest, words: None };
-                        c.call(call).await.unwrap();
-                    }
-                    Body::RunEnded { outcome, .. } => {
-                        assert_eq!(outcome, Outcome::Completed);
-                        return Asked { f, session, agent };
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    Asked { f, session, agent }
-}
-impl Asked {
-    fn say(&self, json: bool, text: &str) -> (Option<i32>, String, String) {
-        let mut args = vec!["say", "--wait", &self.session.0, &self.agent, text];
-        if json {
-            args.insert(0, "--json");
-        }
-        let o = self.f.run(&args);
-        (o.status.code(), clean(&o.stdout), clean(&o.stderr))
-    }
-    fn heard(&self) -> String {
-        std::fs::read_to_string(self.f.dir.path().join("bin/heard.jsonl")).unwrap_or_default()
-    }
-}
-
-// Goose, by the Agent Client Protocol, as `harness/tests/fake` plays it.
-fn acp(more: &[Value]) -> Vec<Value> {
-    let mut all = vec![
-        json!({"hear": {"method": "initialize"}}),
-        json!({"say": {"jsonrpc": "2.0", "id": 0, "result": {"protocolVersion": 1, "agentCapabilities": {}}}}),
-        json!({"hear": {"method": "session/new"}}),
-        json!({"say": {"jsonrpc": "2.0", "id": 1, "result": {"sessionId": "s1"}}}),
-        hear("hello"),
-        end(2),
-    ];
-    all.extend_from_slice(more);
-    all
-}
-fn hear(text: &str) -> Value {
-    json!({"hear": {"method": "session/prompt", "params": {"prompt": [{"type": "text", "text": text}]}}})
-}
-fn words(id: &str, t: &str) -> Value {
-    let u = json!({"sessionUpdate": "agent_message_chunk", "messageId": id, "content": {"type": "text", "text": t}});
-    json!({"say": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": u}}})
-}
-fn end(id: u64) -> Value {
-    json!({"say": {"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}}})
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_script_waits_for_the_answer() {
-    let t = asked(
-        &acp(&[
-            hear("first"),
-            words("m1", "One"),
-            words("m1", " answer."),
-            end(3),
-            hear("--json"),
-            words("m2", "Another."),
-            end(4),
-            hear("nobody answers this"),
-            json!({"say": {"jsonrpc": "2.0", "id": 5, "error": {"code": -32603, "message": "nobody is there"}}}),
-        ]),
-        true,
-    )
-    .await;
-    assert_eq!(t.say(false, "first"), (Some(0), "One answer.\n".into(), String::new()));
-    // The answer to this, not the one before.
-    let (code, out, _) = t.say(true, "--json");
-    let v: Value = serde_json::from_str(out.trim()).unwrap();
-    assert_eq!(
-        (code, &v["text"], &v["outcome"]),
-        (Some(0), &"Another.".into(), &"completed".into())
-    );
-    assert_eq!(out.lines().count(), 1);
-    assert!(t.heard().contains(r#""text":"--json""#), "words are words");
-    let (code, _, err) = t.say(false, "nobody answers this");
-    assert_eq!(code, Some(2), "{err}");
-    assert!(err.contains("nobody is there"), "{err}");
-}
-
-/// Also whether its program may start at all.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_wait_ends_when_a_person_is_asked_and_answers_nothing() {
-    let t = asked(&acp(&[]), false).await;
-    let (code, _, err) = t.say(false, "make it");
-    assert_eq!(code, Some(3), "{err}");
-    assert!(err.contains("a person is asked") && err.contains("goose acp"), "{err}");
-    // Said while it is asked: the same.
-    let (code, out, _) = t.say(true, "and this");
-    let v: Value = serde_json::from_str(out.trim()).unwrap();
-    assert_eq!(code, Some(3));
-    assert!(v["request"].as_str().is_some_and(|r| !r.is_empty()), "{v}");
-    let waits = t.f.run(&["--json", "waiting"]);
-    let v: Value = serde_json::from_slice(&waits.stdout).unwrap();
-    assert_eq!(v.as_array().unwrap().len(), 1, "it is asked still");
-    assert_eq!(clean(&waits.stdout).lines().count(), 1);
-    assert!(!t.f.dir.path().join("bin/seen.json").exists(), "nothing was started");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn events_are_lines_of_json() {
-    let t = asked(&acp(&[hear("go"), words("m1", "Said\nin two lines."), end(3)]), true).await;
-    assert_eq!(t.say(false, "go").0, Some(0));
-    let mut p = t.f.command(&["--json", "follow", &t.session.0]).spawn().unwrap();
-    let out = std::io::BufReader::new(p.stdout.take().unwrap());
-    let mut found = false;
-    for l in std::io::BufRead::lines(out) {
-        let v: Value = serde_json::from_str(&l.unwrap()).unwrap();
-        found = found || v["body"]["text"] == "Said\nin two lines.";
-        if v["body"]["type"] == "run.ended" && found {
-            break;
-        }
-    }
-    p.kill().unwrap();
-    p.wait().unwrap();
-    assert!(found);
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_is_shown_in_the_windows_and_nothing_begins() {
     let f = fixture();
@@ -382,42 +208,234 @@ async fn the_limits_are_told_in_words_and_as_json() {
     assert_eq!(f.run(&["limits", "more"]).status.code(), Some(1));
 }
 
-/// An account's model runs in DeepSeek Harness, which reads a folder's own settings whatever it is
-/// told: it starts only where a person has said they may take effect.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_accounts_model_starts_where_the_folders_settings_are_allowed() {
-    let dir = tempfile::tempdir().unwrap();
-    for d in ["w", "home", "bin"] {
-        std::fs::create_dir(dir.path().join(d)).unwrap();
+/// What needs a program that plays a script (`harness/tests/fake`): as the host's own tests of
+/// harnesses, not built where its `/bin/sh` and its name without `.exe` are not.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod scripted {
+    use axiom_proto::{Access, AgentId, Answer, Body, Execution, Message, Outcome};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const FAKE: &str = env!("CARGO_BIN_EXE_cli-fake-agent");
+
+    struct Asked {
+        f: Fixture,
+        session: SessionId,
+        agent: String,
     }
-    std::fs::copy(FAKE, dir.path().join("bin/dsh")).unwrap();
-    std::fs::write(dir.path().join("bin/script.jsonl"), "").unwrap();
-    let paths = Paths::new(dir.path().join("d"));
-    let mut config = Config::new(paths.clone());
-    config.home = Some(dir.path().join("home"));
-    config.programs = Some(vec![dir.path().join("bin")]);
-    tokio::spawn(Host::start(config).unwrap().serve());
-    let f = Fixture { dir, paths };
-    let w = std::fs::canonicalize(f.dir.path().join("w")).unwrap();
-    let call =
-        Call::SessionCreate { title: "t".into(), workspace: Some(w.to_str().unwrap().to_owned()) };
-    let s = f.client().await.call(call).await.unwrap()["session"].as_str().unwrap().to_owned();
-    let o = f.run(&["--json", "connect", "here", "lm-studio", "http://127.0.0.1:1/v1"]);
-    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-    let c = v["connection"].as_str().unwrap();
-    let add = |name: &str, more: &[&str]| {
-        let mut args = vec!["--json", "agent", &s, name, c, "m-1", "ask"];
-        args.extend_from_slice(more);
-        f.run(&args)
-    };
-    let o = add("Not", &[]);
-    let err = String::from_utf8_lossy(&o.stderr);
-    assert!(!o.status.success() && err.contains("cannot be told to ignore the folder"), "{err}");
-    assert!(!add("X", &["--other"]).status.success());
-    let o = add("Yes", &["--trust"]);
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-    // A person is asked whether it may start.
-    let o = f.run(&["say", "--wait", &s, v["agent"].as_str().unwrap(), "go"]);
-    assert_eq!(o.status.code(), Some(3), "{}", String::from_utf8_lossy(&o.stderr));
+
+    /// An agent whose program plays a script (`harness/tests/fake`), as Goose: no real harness is run.
+    /// `started`: its program was allowed to start, and has been told `hello`.
+    async fn asked(script: &[Value], started: bool) -> Asked {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["w", "home", "bin"] {
+            std::fs::create_dir(dir.path().join(d)).unwrap();
+        }
+        std::fs::copy(FAKE, dir.path().join("bin/goose")).unwrap();
+        let text: String = script.iter().map(|v| format!("{v}\n")).collect();
+        std::fs::write(dir.path().join("bin/script.jsonl"), text).unwrap();
+        let paths = Paths::new(dir.path().join("d"));
+        let mut config = Config::new(paths.clone());
+        config.home = Some(dir.path().join("home"));
+        config.programs = Some(vec![dir.path().join("bin")]);
+        tokio::spawn(Host::start(config).unwrap().serve());
+        let f = Fixture { dir, paths };
+        let w = std::fs::canonicalize(f.dir.path().join("w")).unwrap();
+        let c = &mut f.client().await;
+        let call = Call::SessionCreate {
+            title: "t".into(),
+            workspace: Some(w.to_str().unwrap().to_owned()),
+        };
+        let session = SessionId(c.call(call).await.unwrap()["session"].as_str().unwrap().into());
+        let call = Call::AgentAdd {
+            session: session.clone(),
+            name: "Lead".into(),
+            execution: Execution { harness: "goose".into(), ..Execution::default() },
+            access: Access::Ask,
+            trust: true,
+            apart: false,
+        };
+        let agent = c.call(call).await.unwrap()["agent"].as_str().unwrap().to_owned();
+        if started {
+            c.call(Call::Follow { session: session.clone(), after: 0 }).await.unwrap();
+            let (s, a) = (session.clone(), AgentId(agent.clone()));
+            c.call(Call::Prompt { session: s, agent: a, text: "hello".into(), key: None })
+                .await
+                .unwrap();
+            loop {
+                let m =
+                    tokio::time::timeout(Duration::from_secs(30), c.next()).await.unwrap().unwrap();
+                let Message::Events { events, .. } = m else { continue };
+                for e in events {
+                    match e.body {
+                        Body::RequestOpened { request, digest, .. } => {
+                            let (session, answer) = (session.clone(), Answer::Once);
+                            let call =
+                                Call::Answer { session, request, answer, digest, words: None };
+                            c.call(call).await.unwrap();
+                        }
+                        Body::RunEnded { outcome, .. } => {
+                            assert_eq!(outcome, Outcome::Completed);
+                            return Asked { f, session, agent };
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Asked { f, session, agent }
+    }
+    impl Asked {
+        fn say(&self, json: bool, text: &str) -> (Option<i32>, String, String) {
+            let mut args = vec!["say", "--wait", &self.session.0, &self.agent, text];
+            if json {
+                args.insert(0, "--json");
+            }
+            let o = self.f.run(&args);
+            (o.status.code(), clean(&o.stdout), clean(&o.stderr))
+        }
+        fn heard(&self) -> String {
+            std::fs::read_to_string(self.f.dir.path().join("bin/heard.jsonl")).unwrap_or_default()
+        }
+    }
+
+    // Goose, by the Agent Client Protocol, as `harness/tests/fake` plays it.
+    fn acp(more: &[Value]) -> Vec<Value> {
+        let mut all = vec![
+            json!({"hear": {"method": "initialize"}}),
+            json!({"say": {"jsonrpc": "2.0", "id": 0, "result": {"protocolVersion": 1, "agentCapabilities": {}}}}),
+            json!({"hear": {"method": "session/new"}}),
+            json!({"say": {"jsonrpc": "2.0", "id": 1, "result": {"sessionId": "s1"}}}),
+            hear("hello"),
+            end(2),
+        ];
+        all.extend_from_slice(more);
+        all
+    }
+    fn hear(text: &str) -> Value {
+        json!({"hear": {"method": "session/prompt", "params": {"prompt": [{"type": "text", "text": text}]}}})
+    }
+    fn words(id: &str, t: &str) -> Value {
+        let u = json!({"sessionUpdate": "agent_message_chunk", "messageId": id, "content": {"type": "text", "text": t}});
+        json!({"say": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": u}}})
+    }
+    fn end(id: u64) -> Value {
+        json!({"say": {"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}}})
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_script_waits_for_the_answer() {
+        let t = asked(
+            &acp(&[
+                hear("first"),
+                words("m1", "One"),
+                words("m1", " answer."),
+                end(3),
+                hear("--json"),
+                words("m2", "Another."),
+                end(4),
+                hear("nobody answers this"),
+                json!({"say": {"jsonrpc": "2.0", "id": 5, "error": {"code": -32603, "message": "nobody is there"}}}),
+            ]),
+            true,
+        )
+        .await;
+        assert_eq!(t.say(false, "first"), (Some(0), "One answer.\n".into(), String::new()));
+        // The answer to this, not the one before.
+        let (code, out, _) = t.say(true, "--json");
+        let v: Value = serde_json::from_str(out.trim()).unwrap();
+        assert_eq!(
+            (code, &v["text"], &v["outcome"]),
+            (Some(0), &"Another.".into(), &"completed".into())
+        );
+        assert_eq!(out.lines().count(), 1);
+        assert!(t.heard().contains(r#""text":"--json""#), "words are words");
+        let (code, _, err) = t.say(false, "nobody answers this");
+        assert_eq!(code, Some(2), "{err}");
+        assert!(err.contains("nobody is there"), "{err}");
+    }
+
+    /// Also whether its program may start at all.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_wait_ends_when_a_person_is_asked_and_answers_nothing() {
+        let t = asked(&acp(&[]), false).await;
+        let (code, _, err) = t.say(false, "make it");
+        assert_eq!(code, Some(3), "{err}");
+        assert!(err.contains("a person is asked") && err.contains("goose acp"), "{err}");
+        // Said while it is asked: the same.
+        let (code, out, _) = t.say(true, "and this");
+        let v: Value = serde_json::from_str(out.trim()).unwrap();
+        assert_eq!(code, Some(3));
+        assert!(v["request"].as_str().is_some_and(|r| !r.is_empty()), "{v}");
+        let waits = t.f.run(&["--json", "waiting"]);
+        let v: Value = serde_json::from_slice(&waits.stdout).unwrap();
+        assert_eq!(v.as_array().unwrap().len(), 1, "it is asked still");
+        assert_eq!(clean(&waits.stdout).lines().count(), 1);
+        assert!(!t.f.dir.path().join("bin/seen.json").exists(), "nothing was started");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn events_are_lines_of_json() {
+        let t = asked(&acp(&[hear("go"), words("m1", "Said\nin two lines."), end(3)]), true).await;
+        assert_eq!(t.say(false, "go").0, Some(0));
+        let mut p = t.f.command(&["--json", "follow", &t.session.0]).spawn().unwrap();
+        let out = std::io::BufReader::new(p.stdout.take().unwrap());
+        let mut found = false;
+        for l in std::io::BufRead::lines(out) {
+            let v: Value = serde_json::from_str(&l.unwrap()).unwrap();
+            found = found || v["body"]["text"] == "Said\nin two lines.";
+            if v["body"]["type"] == "run.ended" && found {
+                break;
+            }
+        }
+        p.kill().unwrap();
+        p.wait().unwrap();
+        assert!(found);
+    }
+
+    /// An account's model runs in DeepSeek Harness, which reads a folder's own settings whatever it is
+    /// told: it starts only where a person has said they may take effect.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_accounts_model_starts_where_the_folders_settings_are_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["w", "home", "bin"] {
+            std::fs::create_dir(dir.path().join(d)).unwrap();
+        }
+        std::fs::copy(FAKE, dir.path().join("bin/dsh")).unwrap();
+        std::fs::write(dir.path().join("bin/script.jsonl"), "").unwrap();
+        let paths = Paths::new(dir.path().join("d"));
+        let mut config = Config::new(paths.clone());
+        config.home = Some(dir.path().join("home"));
+        config.programs = Some(vec![dir.path().join("bin")]);
+        tokio::spawn(Host::start(config).unwrap().serve());
+        let f = Fixture { dir, paths };
+        let w = std::fs::canonicalize(f.dir.path().join("w")).unwrap();
+        let call = Call::SessionCreate {
+            title: "t".into(),
+            workspace: Some(w.to_str().unwrap().to_owned()),
+        };
+        let s = f.client().await.call(call).await.unwrap()["session"].as_str().unwrap().to_owned();
+        let o = f.run(&["--json", "connect", "here", "lm-studio", "http://127.0.0.1:1/v1"]);
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let c = v["connection"].as_str().unwrap();
+        let add = |name: &str, more: &[&str]| {
+            let mut args = vec!["--json", "agent", &s, name, c, "m-1", "ask"];
+            args.extend_from_slice(more);
+            f.run(&args)
+        };
+        let o = add("Not", &[]);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            !o.status.success() && err.contains("cannot be told to ignore the folder"),
+            "{err}"
+        );
+        assert!(!add("X", &["--other"]).status.success());
+        let o = add("Yes", &["--trust"]);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        // A person is asked whether it may start.
+        let o = f.run(&["say", "--wait", &s, v["agent"].as_str().unwrap(), "go"]);
+        assert_eq!(o.status.code(), Some(3), "{}", String::from_utf8_lossy(&o.stderr));
+    }
 }
