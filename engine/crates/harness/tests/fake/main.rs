@@ -282,6 +282,14 @@ fn fill(v: &mut Value, known: &BTreeMap<String, Value>, n: u64) {
             } else if let Some(r) = s.strip_prefix('$') {
                 let (name, at) = r.split_once('/').unwrap();
                 *v = known[name].pointer(&format!("/{at}")).cloned().unwrap_or_default();
+                // What Axiom told it before what it was told is not part of that.
+                if let Value::String(text) = v {
+                    let mut t = text.as_str();
+                    while let Some(rest) = t.strip_prefix("(This is from Axiom") {
+                        t = rest.split_once(")\n\n").map_or("", |x| x.1);
+                    }
+                    *v = json!(t);
+                }
             }
         }
         _ => {}

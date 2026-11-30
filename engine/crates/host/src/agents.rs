@@ -71,6 +71,9 @@ pub struct Setup {
     pub plan: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planned: Option<ItemId>,
+    /// The agent of this session that started it; none where a person added it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<AgentId>,
 }
 
 /// Whose conversation, and how many turns of it.
@@ -207,6 +210,22 @@ pub trait Switch: Send + Sync {
         told: Told,
     ) -> Pin<Box<dyn Future<Output = Result<RunId, WireError>> + Send>>;
     fn stop(&self, run: &RunId);
+    /// Adds an agent to the session, as a person would.
+    fn add(
+        self: Arc<Self>,
+        session: SessionId,
+        new: New,
+    ) -> Pin<Box<dyn Future<Output = Result<AgentId, WireError>> + Send>>;
+}
+
+/// An agent to be added to a session: by a person, or by another agent of it (`parent`).
+pub struct New {
+    pub name: String,
+    pub execution: Execution,
+    pub access: axiom_proto::Access,
+    pub trust: bool,
+    pub apart: bool,
+    pub parent: Option<AgentId>,
 }
 
 /// What one agent says to another.
@@ -471,7 +490,7 @@ impl Agents {
                  chosen in Settings, and a program's in that program",
             ));
         }
-        let (resume, began, apart, from) = (s.resume, s.began, s.apart, s.from);
+        let (resume, began, apart, from, parent) = (s.resume, s.began, s.apart, s.from, s.parent);
         let (plan, planned) = (s.plan, s.planned.filter(|_| s.plan));
         if name.trim().is_empty() || limits::text_len(&name) > 200 {
             return Err(bad("an agent's name has between 1 and 200 bytes"));
@@ -521,6 +540,7 @@ impl Agents {
             from,
             plan,
             planned,
+            parent,
         };
         let site = self.site(&setup, &AgentId("check".into()), false)?;
         // What no sandbox would let anybody work in, no program works in either.
@@ -548,6 +568,7 @@ impl Agents {
             from: None,
             plan: false,
             planned: None,
+            parent: None,
         };
         self.site(&s, who, true)
     }
@@ -1299,7 +1320,7 @@ pub fn added(agent: &AgentId, s: &Setup) -> Vec<Say> {
             agent: agent.clone(),
             name: s.name.clone(),
             execution: Box::new(s.execution.clone()),
-            parent: None,
+            parent: s.parent.clone(),
             access: Some(s.access),
             apart: s.apart.is_some(),
             from: None,

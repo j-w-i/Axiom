@@ -1277,6 +1277,52 @@ async fn prompt(
     Ok(json!({ "run": run, "queued": false }))
 }
 
+/// Adds an agent to a session; those of it that can reach the others are told.
+async fn add(st: &Arc<State>, session: &SessionId, new: agents::New) -> Result<AgentId, WireError> {
+    let agents::New { name, execution, access, trust, apart, parent } = new;
+    let workspace = workspace(st, session).await?;
+    if agents::full(stored(st, session).await?.len()) {
+        return Err(agents::bad("the session has as many agents as it may"));
+    }
+    let a = st.agents.clone();
+    let written = a.written(&st.store).await?;
+    let setup = blocking(move || {
+        let apart = match apart {
+            true => {
+                let folder = agents::real(workspace.as_ref())?.to_string();
+                Some(Apart { folder, made: false })
+            }
+            false => None,
+        };
+        let s = Setup {
+            name,
+            execution,
+            access,
+            workspace,
+            instructions: Vec::new(),
+            trust,
+            resume: None,
+            began: false,
+            apart,
+            from: None,
+            plan: false,
+            planned: None,
+            parent,
+        };
+        a.setup(s, &written)
+    })
+    .await??;
+    let agent = AgentId::new();
+    keep(st, session, &agent, &setup).await?;
+    if let Err(e) = said(st, session, agents::added(&agent, &setup)).await {
+        // Nobody knows of it.
+        let _ = st.store.remove_agent(session.clone(), agent).await;
+        return Err(e);
+    }
+    st.agents.joined(session);
+    Ok(agent)
+}
+
 /// Why a run begins.
 enum Opening {
     /// Something is said to the agent: by a person, or by those in the chain.
@@ -1545,6 +1591,13 @@ impl Switch for State {
             let _ = c.send(true);
         }
     }
+    fn add(
+        self: Arc<Self>,
+        session: SessionId,
+        new: agents::New,
+    ) -> Pin<Box<dyn Future<Output = Result<AgentId, WireError>> + Send>> {
+        Box::pin(async move { add(&self, &session, new).await })
+    }
 }
 
 /// What a program is given of Axiom, as it is told: what is Axiom's to do, and nothing its own tools do
@@ -1694,46 +1747,8 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             Ok(json!({ "run": run, "agent": agent }))
         }
         Call::AgentAdd { session, name, execution, access, trust, apart } => {
-            let workspace = workspace(st, &session).await?;
-            if agents::full(stored(st, &session).await?.len()) {
-                return Err(agents::bad("the session has as many agents as it may"));
-            }
-            let a = st.agents.clone();
-            let written = a.written(&st.store).await?;
-            let setup = blocking(move || {
-                let (resume, began) = (None, false);
-                let apart = match apart {
-                    true => {
-                        let folder = agents::real(workspace.as_ref())?.to_string();
-                        Some(Apart { folder, made: false })
-                    }
-                    false => None,
-                };
-                let s = Setup {
-                    name,
-                    execution,
-                    access,
-                    workspace,
-                    instructions: Vec::new(),
-                    trust,
-                    resume,
-                    began,
-                    apart,
-                    from: None,
-                    plan: false,
-                    planned: None,
-                };
-                a.setup(s, &written)
-            })
-            .await??;
-            let agent = AgentId::new();
-            keep(st, &session, &agent, &setup).await?;
-            if let Err(e) = said(st, &session, agents::added(&agent, &setup)).await {
-                // Nobody knows of it.
-                let _ = st.store.remove_agent(session, agent).await;
-                return Err(e);
-            }
-            st.agents.joined(&session);
+            let new = agents::New { name, execution, access, trust, apart, parent: None };
+            let agent = add(st, &session, new).await?;
             Ok(json!({ "agent": agent }))
         }
         Call::Changes { session, repository, against, base } => {

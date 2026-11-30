@@ -10,16 +10,50 @@ use std::{
 
 use axiom_policy::{Ask, audit::Containment, rules::Decision};
 use axiom_proto::{
-    Access, AgentId, AgentState, Answerable, Body, Outcome, RequestId, RunId, SessionId,
+    Access, AgentId, AgentState, Answerable, Body, Execution, Outcome, RequestId, RunId, SessionId,
 };
 use axiom_tools::{Output, Spec};
 use serde_json::{Value, json};
 
 use crate::{
-    agents::{Agents, Debt, Finished, Floor, Setup, Slot, Told},
+    agents::{Agents, Apart, Debt, Finished, Floor, Setup, Slot, Told},
     desk::Desk,
     said::{Deed, FROM_AXIOM, Say, said_no},
 };
+
+/// Whether an agent may start `new` with `text`, and what a person is asked.
+async fn starting(f: &Floor, new: &Setup, text: &str) -> Other {
+    let no = |why: String| Other {
+        decision: Decision::Deny,
+        what: String::new(),
+        subject: String::new(),
+        scope: String::new(),
+        why,
+        changes: false,
+    };
+    let slot = f.agents.slot(&f.session.id, &f.agent);
+    // Who it would do the work for, from the session's own agent down: it is one more.
+    if chain(f, &slot).len() >= DEEPEST {
+        return no("agents already give each other work three deep".into());
+    }
+    if slot.owed().len() >= OWED {
+        return no("it has told as many as it may; wait for some of them".into());
+    }
+    let known = f.agents.programs.known_as(&new.execution.harness);
+    if known.as_ref().is_some_and(|k| k.harness.person_only()) {
+        return no(format!("what {} would run on takes only a person's own words", new.name));
+    }
+    let mut scope = format!("{} runs on {} and {}", new.name, runs_on(f, new), does(new));
+    scope.push_str(", outside Axiom's sandbox, as one of this session's agents from then on");
+    Other {
+        decision: Decision::Ask,
+        what: format!("asks to start {}", new.name),
+        subject: format!("{}: {text}", new.name),
+        scope,
+        why: "it runs outside Axiom's sandbox".into(),
+        changes: true,
+    }
+}
 
 /// A call, as it was judged. The same call is then performed.
 struct Other {
@@ -49,13 +83,16 @@ const LONGEST: u64 = 900;
 pub fn specs() -> Vec<Spec> {
     vec![Spec {
         name: TOOL,
-        description: "Works with the other agents of this session. list: who they are and what they are doing. tell: gives one a message and returns at once; if it was not at work, it begins. What it comes to reaches you by itself, also after you have ended your turn. wait: until one of those you told has finished, then what it answered, if you need that before you go on. read: what one answered last. An agent knows only what you tell it: say what to do, where, and what to report.",
+        description: "Works with the other agents of this session. list: who they are and what they are doing. tell: gives one a message and returns at once; if it was not at work, it begins. start: adds a new agent to this session and gives it text as its task; it runs as you do unless you name a harness or a model, never with more access than yours, in a copy of the folder of its own if it can change files. What a told or started agent comes to reaches you by itself, also after you have ended your turn. wait: until one of those you told has finished, then what it answered, if you need that before you go on. read: what one answered last. An agent knows only what you tell it: say what to do, where, and what to report. A person allows each tell and each start first.",
         schema: json!({
             "type": "object",
             "properties": {
-                "do": {"type": "string", "enum": ["list", "tell", "wait", "read"]},
-                "name": {"type": "string", "description": "For tell and read: the agent's name, or its id if two have that name."},
-                "text": {"type": "string", "description": "For tell."},
+                "do": {"type": "string", "enum": ["list", "tell", "start", "wait", "read"]},
+                "name": {"type": "string", "description": "For tell and read: the agent's name, or its id if two have that name. For start: the new agent's name, which no other has."},
+                "text": {"type": "string", "description": "For tell, and for start: its task."},
+                "harness": {"type": "string", "description": "For start: what it runs on, if not on yours; a wrong one is answered with those there are."},
+                "model": {"type": "string", "description": "For start: its model, if not yours."},
+                "effort": {"type": "string", "description": "For start: how hard it tries, if not as you do."},
                 "seconds": {"type": "integer", "minimum": 1, "description": "For wait (300, at most 900)."},
             },
             "required": ["do"],
@@ -73,6 +110,8 @@ struct Peer {
 enum Asked {
     List,
     Tell(Peer, String),
+    /// A new agent, as it would be, and its task.
+    Start(Box<Setup>, String),
     Wait(Duration),
     Read(Peer),
 }
@@ -121,14 +160,119 @@ async fn understand(f: &Floor, args: &Value) -> Result<(Setup, Asked), String> {
             }
             Asked::Tell(named(others, s("name"))?, text.to_owned())
         }
+        Some("start") => {
+            let text =
+                s("text").map(str::trim).filter(|t| !t.is_empty()).ok_or("say its task: text")?;
+            if text.len() > TEXT {
+                return Err(format!("the text is longer than {TEXT} bytes"));
+            }
+            let name = s("name").map(str::trim).filter(|n| !n.is_empty()).ok_or("name it: name")?;
+            if name == mine.name || others.iter().any(|p| p.setup.name == name) {
+                return Err(format!(
+                    "there is an agent named {name}: tell it, or choose another name"
+                ));
+            }
+            let new = new_agent(f, &mine, name, s("harness"), s("model"), s("effort")).await?;
+            Asked::Start(Box::new(new), text.to_owned())
+        }
         Some("wait") => {
             let n = args.get("seconds").and_then(Value::as_u64).unwrap_or(300);
             Asked::Wait(Duration::from_secs(n.clamp(1, LONGEST)))
         }
         Some("read") => Asked::Read(named(others, s("name"))?),
-        _ => return Err("do is list, tell, wait or read".into()),
+        _ => return Err("do is list, tell, start, wait or read".into()),
     };
     Ok((mine, asked))
+}
+
+/// The agent `mine` would start: on what it runs on unless told otherwise, with as much as it may
+/// do or less, as far as what it runs on has a mode for that; apart, if it changes files.
+async fn new_agent(
+    f: &Floor,
+    mine: &Setup,
+    name: &str,
+    harness: Option<&str>,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<Setup, String> {
+    let mut execution = mine.execution.clone();
+    if let Some(h) = harness.map(str::trim).filter(|h| *h != execution.harness) {
+        let Some(known) = f.agents.programs.known_as(h) else {
+            let all: Vec<String> = f
+                .agents
+                .programs
+                .known()
+                .into_iter()
+                .map(|k| format!("{} ({})", k.id, k.name))
+                .collect();
+            return Err(format!("there is no harness {h}; there are: {}", all.join(", ")));
+        };
+        // An account's model goes with it where that runs accounts' models too.
+        let keeps = known.runs.is_some() && execution.connection.is_some();
+        execution = Execution {
+            harness: known.id,
+            connection: execution.connection.filter(|_| keeps),
+            model: execution.model.filter(|_| keeps),
+            ..Execution::default()
+        };
+    }
+    if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        execution.model = Some(m.to_owned());
+    }
+    if let Some(e) = effort.map(str::trim).filter(|e| !e.is_empty()) {
+        execution.effort = Some(e.to_owned());
+    }
+    let workspace = f.workspace().await.ok_or("the session has no folder")?;
+    let written = f.agents.written(&f.store).await.map_err(|e| e.message)?;
+    let draft = Setup {
+        name: name.to_owned(),
+        execution,
+        access: mine.access,
+        workspace,
+        instructions: Vec::new(),
+        trust: mine.trust,
+        resume: None,
+        began: false,
+        apart: None,
+        from: None,
+        plan: false,
+        planned: None,
+        parent: Some(f.agent.clone()),
+    };
+    let agents = f.agents.clone();
+    let fit = tokio::task::spawn_blocking(move || {
+        // The most it may do of what this agent may, that what it runs on has a mode for.
+        let mut last = String::new();
+        for access in tried(draft.access) {
+            let apart = (access != Access::Read)
+                .then(|| real(&draft.workspace).map(|folder| Apart { folder, made: false }))
+                .transpose()?;
+            let s = Setup { access, apart, ..draft.clone() };
+            match agents.setup(s, &written) {
+                Ok(s) => return Ok(s),
+                Err(e) => last = e.message,
+            }
+        }
+        Err(last)
+    });
+    fit.await.map_err(|e| e.to_string())?
+}
+
+/// What a new agent may be given, the most first, where the one that starts it may do `most`.
+fn tried(most: Access) -> Vec<Access> {
+    let rank = |a: Access| match a {
+        Access::Work => 2,
+        Access::Ask => 1,
+        _ => 0,
+    };
+    [Access::Work, Access::Ask, Access::Read]
+        .into_iter()
+        .filter(|a| rank(*a) <= rank(most))
+        .collect()
+}
+
+fn real(folder: &str) -> Result<String, String> {
+    crate::agents::real(std::path::Path::new(folder)).map(|p| p.to_string()).map_err(|e| e.message)
 }
 
 fn runs_on(f: &Floor, s: &Setup) -> String {
@@ -156,7 +300,11 @@ async fn judge(f: &Floor, args: &Value) -> Other {
         Ok(a) => a,
         Err(why) => return no(why),
     };
-    let Asked::Tell(p, text) = asked else { return free("it looks and waits") };
+    let (p, text) = match asked {
+        Asked::Tell(p, text) => (p, text),
+        Asked::Start(new, text) => return starting(f, &new, &text).await,
+        _ => return free("it looks and waits"),
+    };
     if p.setup.of_the_loop() {
         let name = &p.setup.name;
         return no(format!(
@@ -323,6 +471,7 @@ async fn perform(f: &Floor, args: &Value) -> Output {
     match asked {
         Asked::List => list(f).await,
         Asked::Tell(p, text) => tell(f, mine, p, text).await,
+        Asked::Start(new, text) => start(f, mine, *new, text).await,
         Asked::Wait(d) => wait(f, d).await,
         Asked::Read(p) => {
             let mut last = f.agents.slot(&f.session.id, &p.id).last.borrow().clone();
@@ -356,10 +505,19 @@ pub(crate) async fn introduction(f: &Floor) -> Option<(String, HashSet<AgentId>)
         }
         (n, _) => format!("The others now: {}.", n.join(", ")),
     };
+    let started = mine.parent.as_ref().and_then(|p| others.iter().find(|o| o.id == *p));
+    let now = match started {
+        Some(p) => format!(
+            "{now} {} started you for a task: what you say last is your report to it, so say \
+             plainly what you did and found. Start no agents unless your task says to.",
+            p.setup.name
+        ),
+        None => now,
+    };
     let text = format!(
         "{FROM_AXIOM} You are {}, one of the agents of this session. {now} You reach them with \
-         Axiom's tool `{TOOL}`: list says who is here and what they do, tell gives one work, wait \
-         and read get what it answered. A person allows each tell first. When a person asks you \
+         Axiom's tool `{TOOL}`: list says who is here and what they do, tell gives one work, start \
+         adds one, wait and read get what it answered. A person allows each tell and start first. When a person asks you \
          to tell another agent something, use the tool; do not answer in its place. You are told \
          when another joins.)",
         mine.name
@@ -427,6 +585,26 @@ async fn list(f: &Floor) -> Output {
         text.push_str("(there are no others; a person can add some)\n");
     }
     good(text, format!("{} others", others.len()))
+}
+
+/// Adds the agent it was allowed to start, and gives it its task.
+async fn start(f: &Floor, mine: Setup, new: Setup, text: String) -> Output {
+    let Some(switch) = f.agents.switch.get().and_then(std::sync::Weak::upgrade) else {
+        return bad("the host is stopping");
+    };
+    let made = crate::agents::New {
+        name: new.name.clone(),
+        execution: new.execution.clone(),
+        access: new.access,
+        trust: new.trust,
+        apart: new.apart.is_some(),
+        parent: new.parent.clone(),
+    };
+    let id = match switch.add(f.session.id.clone(), made).await {
+        Ok(id) => id,
+        Err(e) => return bad(format!("{} was not started: {}", new.name, e.message)),
+    };
+    tell(f, mine, Peer { id, setup: new }, text).await
 }
 
 async fn tell(f: &Floor, mine: Setup, p: Peer, text: String) -> Output {
@@ -593,4 +771,18 @@ fn answer(name: &str, l: &Finished) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_agent_is_given_no_more_than_who_starts_it() {
+        assert_eq!(tried(Access::Work), [Access::Work, Access::Ask, Access::Read]);
+        assert_eq!(tried(Access::Ask), [Access::Ask, Access::Read]);
+        assert_eq!(tried(Access::Read), [Access::Read]);
+        // What is not known is the least.
+        assert_eq!(tried(Access::Unknown), [Access::Read]);
+    }
 }
