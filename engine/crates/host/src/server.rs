@@ -1733,6 +1733,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                 let _ = st.store.remove_agent(session, agent).await;
                 return Err(e);
             }
+            st.agents.joined(&session);
             Ok(json!({ "agent": agent }))
         }
         Call::Changes { session, repository, against, base } => {

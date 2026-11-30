@@ -344,8 +344,9 @@ async fn perform(f: &Floor, args: &Value) -> Output {
 const NAMED: usize = 16;
 
 /// What an agent that can reach the others is told before it begins: who it is, who else is here,
-/// and how to reach them. Without it, one asked to tell another plays that one itself.
-pub(crate) async fn introduction(f: &Floor) -> Option<String> {
+/// and how to reach them. Without it, one asked to tell another plays that one itself. With whom it
+/// was told of.
+pub(crate) async fn introduction(f: &Floor) -> Option<(String, HashSet<AgentId>)> {
     let (mine, others) = peers(f).await.ok()?;
     let names: Vec<&str> = others.iter().take(NAMED).map(|p| p.setup.name.as_str()).collect();
     let now = match (names.as_slice(), others.len()) {
@@ -355,13 +356,52 @@ pub(crate) async fn introduction(f: &Floor) -> Option<String> {
         }
         (n, _) => format!("The others now: {}.", n.join(", ")),
     };
-    Some(format!(
+    let text = format!(
         "{FROM_AXIOM} You are {}, one of the agents of this session. {now} You reach them with \
          Axiom's tool `{TOOL}`: list says who is here and what they do, tell gives one work, wait \
          and read get what it answered. A person allows each tell first. When a person asks you \
-         to tell another agent something, use the tool; do not answer in its place.)",
+         to tell another agent something, use the tool; do not answer in its place. You are told \
+         when another joins.)",
         mine.name
-    ))
+    );
+    Some((text, others.into_iter().map(|p| p.id).collect()))
+}
+
+/// Who has joined since an agent was told of those in `met`, in words, and all it knows of now.
+pub(crate) async fn news(f: &Floor, met: &HashSet<AgentId>) -> Option<(String, HashSet<AgentId>)> {
+    let (_, others) = peers(f).await.ok()?;
+    let new: Vec<&Peer> = others.iter().filter(|p| !met.contains(&p.id)).collect();
+    let text = match new.as_slice() {
+        [] => return None,
+        [p] => format!(
+            "{FROM_AXIOM} {} joined this session: it runs on {} and {}. You reach it with `{TOOL}`, \
+             if that helps with what you do; nothing else is asked of you.)",
+            p.setup.name,
+            runs_on(f, &p.setup),
+            does(&p.setup)
+        ),
+        all => {
+            let names: Vec<&str> = all.iter().take(NAMED).map(|p| p.setup.name.as_str()).collect();
+            let more = all.len() - names.len();
+            let more = if more > 0 { format!(", and {more} more") } else { String::new() };
+            format!(
+                "{FROM_AXIOM} {}{more} joined this session. You reach them with `{TOOL}`; list says \
+                 what each runs on and may do. Nothing else is asked of you.)",
+                names.join(", ")
+            )
+        }
+    };
+    Some((text, others.into_iter().map(|p| p.id).collect()))
+}
+
+/// What it may do, in words.
+fn does(s: &Setup) -> String {
+    let may = match s.access {
+        Access::Read => "only looks",
+        Access::Ask => "asks before each change",
+        _ => "changes files without asking",
+    };
+    if s.apart.is_some() { format!("{may}, in a copy of its own") } else { may.into() }
 }
 
 async fn list(f: &Floor) -> Output {

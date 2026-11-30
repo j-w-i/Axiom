@@ -299,6 +299,111 @@ fn wait() -> Value {
     uses(json!({"do": "wait", "seconds": 20}))
 }
 
+/// One that takes a word while it works: ACP's version 2.
+fn acp2(more: &[Value]) -> Vec<Value> {
+    let mut all = acp(more);
+    let hello =
+        json!({"protocolVersion": 2, "capabilities": {"session": {}}, "info": {"name": "a"}});
+    all[1] = json!({"say": {"jsonrpc": "2.0", "id": 0, "result": hello}});
+    all
+}
+
+impl T {
+    /// Until `a` says something in the run it is in.
+    async fn at_work(&mut self, a: &A) {
+        let id = a.id.clone();
+        self.until(|b| match b {
+            Body::ItemStarted { agent, kind: ItemKind::Prose, .. } if *agent == id => Some(()),
+            _ => None,
+        })
+        .await;
+    }
+}
+
+/// What a program of ACP's version 2 says it is doing; at `idle`, its turn has ended.
+fn state(now: &str) -> Value {
+    json!({"say": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update":
+        {"sessionUpdate": "state_update", "state": now, "stopReason": "end_turn"}}}})
+}
+
+const JOINED: &str =
+    "(This is from Axiom, not from a person: Reviewer joined this session: it runs on ";
+
+/// Who joins while it works is told it then, in the same run, as Axiom's and not a person's.
+#[tokio::test]
+async fn who_joins_while_it_works_is_told_it_then() {
+    let mut t = T::new().await;
+    let lead = t
+        .agent(
+            "Lead",
+            &acp2(&[
+                hear("go"),
+                json!({"say": {"jsonrpc": "2.0", "id": "$p/id", "result": {}}}),
+                state("running"),
+                words("working"),
+                json!({"hear": {"method": "session/prompt"}, "as": "q"}),
+                json!({"say": {"jsonrpc": "2.0", "id": "$q/id", "result": {}}}),
+                words("noted"),
+                state("idle"),
+            ]),
+        )
+        .await;
+    let run = t.prompt(&lead, "go").await;
+    t.at_work(&lead).await;
+    t.agent("Reviewer", &acp(&turn(&[words("x")]))).await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let heard = lead.heard();
+    let (before, after) = heard.split_once(JOINED).unwrap_or_else(|| panic!("{heard}"));
+    assert!(before.contains("go"), "{heard}");
+    assert!(after.contains("asks before each change. You reach it with `agent`"), "{heard}");
+    assert_eq!(lead.told("Reviewer joined"), 1);
+    assert_eq!(t.runs(&lead), 1, "nothing began by itself");
+}
+
+/// One that is not at work is not woken: it is told with what it is given next, once.
+#[tokio::test]
+async fn who_joins_while_it_waits_is_told_with_its_next_words() {
+    let mut t = T::new().await;
+    let lead = t
+        .agent("Lead", &acp(&[hear("go"), done(), hear("again"), done(), hear("more"), done()]))
+        .await;
+    let run = t.prompt(&lead, "go").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    t.agent("Reviewer", &acp(&turn(&[words("x")]))).await;
+    t.still().await;
+    assert_eq!(t.runs(&lead), 1, "it was not woken");
+    for text in ["again", "more"] {
+        let run = t.prompt(&lead, text).await;
+        assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    }
+    let heard = lead.heard();
+    let (_, after) = heard.split_once(JOINED).unwrap_or_else(|| panic!("{heard}"));
+    assert!(after.contains("You reach it with `agent`, if that helps with what you do; nothing else is asked of you.)\\n\\nagain"), "{heard}");
+    assert_eq!(lead.told("Reviewer joined"), 1);
+}
+
+/// One that takes one thing at a time is told after the turn it is in, not never.
+#[tokio::test]
+async fn one_that_cannot_hear_while_it_works_is_told_later() {
+    let mut t = T::new().await;
+    let lead = t
+        .agent(
+            "Lead",
+            &acp(&[hear("go"), words("working"), sleep(800), done(), hear("again"), done()]),
+        )
+        .await;
+    let run = t.prompt(&lead, "go").await;
+    t.at_work(&lead).await;
+    t.agent("Reviewer", &acp(&turn(&[words("x")]))).await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    assert_eq!(lead.told("Reviewer joined"), 0, "it was busy");
+    let run = t.prompt(&lead, "again").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let heard = lead.heard();
+    assert!(heard.contains(")\\n\\nagain"), "{heard}");
+    assert_eq!(lead.told("Reviewer joined"), 1, "{heard}");
+}
+
 /// Without being told, one asked to tell another plays that one itself.
 #[tokio::test]
 async fn it_is_told_who_else_is_here_before_anything_else() {
@@ -313,7 +418,7 @@ async fn it_is_told_who_else_is_here_before_anything_else() {
     let (before, after) = heard.split_once(note).unwrap_or_else(|| panic!("{heard}"));
     // Before the person's words, in the same prompt, once.
     assert!(!before.contains("tell Looker hello"), "{heard}");
-    assert!(after.contains("do not answer in its place.)\\n\\ntell Looker hello"), "{heard}");
+    assert!(after.contains("You are told when another joins.)\\n\\ntell Looker hello"), "{heard}");
     assert_eq!(lead.told("You are Lead"), 1);
 }
 

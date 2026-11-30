@@ -106,6 +106,8 @@ const WORKSPACES: u32 = 10_000;
 struct Party {
     desk: Desk,
     agents: HashMap<AgentId, Arc<Slot>>,
+    /// Counts who has joined: those that can reach the others are told (`peers::news`).
+    roster: watch::Sender<u64>,
 }
 
 /// An agent while the host runs.
@@ -344,6 +346,16 @@ impl Agents {
             forget_idle(&mut all);
         }
         f(all.entry(s.clone()).or_default())
+    }
+
+    /// Somebody joined the session.
+    pub fn joined(&self, s: &SessionId) {
+        self.party(s, |p| p.roster.send_modify(|n| *n += 1));
+    }
+
+    /// Whenever somebody joins the session.
+    pub fn roster(&self, s: &SessionId) -> watch::Receiver<u64> {
+        self.party(s, |p| p.roster.subscribe())
     }
 
     pub fn desk(&self, s: &SessionId) -> Desk {
