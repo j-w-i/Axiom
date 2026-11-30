@@ -60,7 +60,8 @@ Order: policy+spawn → Anthropic Messages codec → Chat codec (local servers) 
 - worktree per writer; conflict forecast; gated merge; needs-you queue; score; task graph with gates
 - 10 agents on four harnesses for one hour: budgets met, no lost request
 - rows 1 to 13 as far as they are left, with pin and order (W-7), remarks on several lines (W-13), how one is told, with its setting (W-15, and of W-14 notifications: there are none to set before), set aside by rule (W-33), nothing to do for you (W-34)
-- agents ask for agents (W-24, not before K49 is settled), know and stop it (W-25), answers of a shape (W-26), runs that resume (W-53), ask beside (W-55), sessions in sessions (W-56), Axiom for other agents (W-57, D-7), compact while idle (W-58)
+- [x] agents know who else is in their session, and are told who joins, also while they work; an agent starts another with `agent` (decision 0024, the owner 2026-11-30; a person allows each start)
+- agents ask for agents (W-24: a cost limit with K49), know and stop it (W-25), answers of a shape (W-26), runs that resume (W-53), ask beside (W-55), sessions in sessions (W-56), Axiom for other agents (W-57, D-7), compact while idle (W-58)
 
 ## M6 Usage, routing, extensions ← M5
 - provenance on every figure; budgets; routing with explanations; import of other harnesses' files; extensions with capabilities and signed identity
