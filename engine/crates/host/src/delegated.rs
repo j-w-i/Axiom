@@ -424,6 +424,10 @@ impl Worker {
             handle: live.handle,
             events: live.events,
             containment: launch.containment,
+            unmet: grant.is_some(),
+            roster: grant.is_some().then(|| self.floor.agents.roster(&self.floor.session.id)),
+            met: HashSet::new(),
+            unheard: false,
             _grant: grant,
             ready: false,
             resumes: false,
@@ -534,6 +538,14 @@ struct Attempt {
     /// It works in a copy and has not been told so: what it goes on with was not told it, or there
     /// is nothing to go on with.
     untold: bool,
+    /// It can reach the other agents and has not been told of them since it was started. Told again
+    /// when it goes on with a session: who is here may have changed.
+    unmet: bool,
+    /// Whenever somebody joins, where it can reach the others; and whom it was told of.
+    roster: Option<watch::Receiver<u64>>,
+    met: HashSet<axiom_proto::AgentId>,
+    /// Somebody joined, and it did not take being told so: it is told with what it is given next.
+    unheard: bool,
     /// What it was asked to go on with.
     resume: Option<String>,
     run: Option<RunId>,
@@ -723,29 +735,20 @@ impl Attempt {
         if std::mem::take(&mut self.untold) {
             text.insert(0, &apart);
         }
+        let others = self.others(false).await;
+        if let Some((others, _)) = &others {
+            text.insert(0, others);
+        }
         let text = text.join("\n\n");
-        let handle = self.handle.clone();
         // Whatever another agent has a part in is not a person's own words.
         let by =
             if words.iter().any(|w| w.1.starts_with(FROM_AGENT)) { By::Agent } else { By::Person };
-        let prompt = handle.prompt(&text, by);
-        tokio::pin!(prompt);
-        // What it says while it takes it is told meanwhile, or it would wait for us and we for it.
-        let r = loop {
-            tokio::select! {
-                biased;
-                r = &mut prompt => break r,
-                e = self.events.next() => match e {
-                    None => return Err(Stop::Failed(format!("{} ended", self.name))),
-                    Some(Event::Closed(g)) => return Err(Stop::Gone(g)),
-                    Some(Event::Done(d)) => self.early = Some(d),
-                    Some(e) => self.tell(e).await?,
-                },
-            }
-        };
-        match r {
+        match self.say(&text, by).await? {
             Ok(took) => {
                 words.clear();
+                if let Some((_, met)) = others {
+                    self.met(met);
+                }
                 Ok(Given::Taken(took == Took::Began))
             }
             Err(e) => {
@@ -760,6 +763,52 @@ impl Attempt {
                 }
             }
         }
+    }
+
+    /// Says `text` to it. What it says while it takes it is told meanwhile, or it would wait for us
+    /// and we for it.
+    async fn say(
+        &mut self,
+        text: &str,
+        by: By,
+    ) -> Result<Result<Took, axiom_harness::Refused>, Stop> {
+        let handle = self.handle.clone();
+        let prompt = handle.prompt(text, by);
+        tokio::pin!(prompt);
+        loop {
+            tokio::select! {
+                biased;
+                r = &mut prompt => return Ok(r),
+                e = self.events.next() => match e {
+                    None => return Err(Stop::Failed(format!("{} ended", self.name))),
+                    Some(Event::Closed(g)) => return Err(Stop::Gone(g)),
+                    Some(Event::Done(d)) => self.early = Some(d),
+                    Some(e) => self.tell(e).await?,
+                },
+            }
+        }
+    }
+
+    /// What it is told of the other agents, where it can reach them: all of them first, then who
+    /// has joined since; with whom that tells of, for `met` once it has taken it. `moved`:
+    /// somebody has joined, and that has been seen.
+    async fn others(&mut self, moved: bool) -> Option<(String, HashSet<axiom_proto::AgentId>)> {
+        let roster = self.roster.as_mut()?;
+        self.unheard |= moved || roster.has_changed().unwrap_or(false);
+        if !self.unmet && !self.unheard {
+            return None;
+        }
+        // Before they are read: who joins after that is told the next time.
+        roster.borrow_and_update();
+        match self.unmet {
+            true => crate::peers::introduction(&self.floor).await,
+            false => crate::peers::news(&self.floor, &self.met).await,
+        }
+    }
+
+    /// It has taken what `others` said.
+    fn met(&mut self, met: HashSet<axiom_proto::AgentId>) {
+        (self.met, self.unmet, self.unheard) = (met, false, false);
     }
 
     /// Follows a turn to its end.
@@ -805,6 +854,16 @@ impl Attempt {
                     if let Given::Taken(true) = self.give(words).await?
                         && self.early.take().is_none()
                     {
+                        behind += 1;
+                    }
+                }
+                // Who joins while it works is told it now, as Axiom's word.
+                () = joined(&mut self.roster), if !stopping && words.is_empty() => {
+                    let Some((text, met)) = self.others(true).await else { continue };
+                    // One that takes one thing at a time is told with what it is given next.
+                    let Ok(took) = self.say(&text, By::Person).await? else { continue };
+                    self.met(met);
+                    if took == Took::Began && self.early.take().is_none() {
                         behind += 1;
                     }
                 }
@@ -1183,6 +1242,16 @@ impl Attempt {
 }
 
 /// What came of telling a program what waits.
+/// Until somebody joins; never, where nobody is told.
+async fn joined(roster: &mut Option<watch::Receiver<u64>>) {
+    if let Some(r) = roster
+        && r.changed().await.is_ok()
+    {
+        return;
+    }
+    std::future::pending::<()>().await;
+}
+
 enum Given {
     /// Whether it began a turn of its own.
     Taken(bool),

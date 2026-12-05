@@ -20,8 +20,9 @@ struct T {
     c: Client,
     s: SessionId,
     log: Vec<Body>,
-    /// Whatever a person is asked, they allow, once.
+    /// Whatever a person is asked, they allow, once; but what is asked of as this, they deny.
     yes: bool,
+    no: Option<&'static str>,
     programs: usize,
 }
 
@@ -52,11 +53,12 @@ impl T {
         let v = c.call(call).await.unwrap();
         let s = SessionId(v["session"].as_str().unwrap().into());
         c.call(Call::Follow { session: s.clone(), after: 0 }).await.unwrap();
-        Self { f, c, s, log: vec![], yes: true, programs: 0 }
+        Self { f, c, s, log: vec![], yes: true, no: None, programs: 0 }
     }
     /// An agent whose program, one of the person's own (0016), plays `script` the first time it is
     /// started. It asks before each change: that is all such a program may.
-    async fn agent(&mut self, name: &str, script: &[Value]) -> A {
+    /// A program of the person's own that plays `script`, and the harness it is known as.
+    async fn program(&mut self, script: &[Value]) -> (String, A) {
         self.programs += 1;
         let dir = self.f.dir.path().join(format!("program{}", self.programs));
         std::fs::create_dir(&dir).unwrap();
@@ -74,6 +76,10 @@ impl T {
             vars: vec![],
         };
         let harness = self.c.call(call).await.unwrap()["harness"].as_str().unwrap().to_owned();
+        (harness, a)
+    }
+    async fn agent(&mut self, name: &str, script: &[Value]) -> A {
+        let (harness, a) = self.program(script).await;
         let execution = Execution { harness, ..Execution::default() };
         let call = Call::AgentAdd {
             session: self.s.clone(),
@@ -97,10 +103,11 @@ impl T {
         RunId(self.c.call(call).await.unwrap()["run"].as_str().unwrap().into())
     }
     async fn take(&mut self, b: Body) {
-        if let Body::RequestOpened { request, digest, .. } = &b
+        if let Body::RequestOpened { request, digest, what, .. } = &b
             && self.yes
         {
-            self.answer(request.clone(), Answer::Once, digest.clone()).await;
+            let answer = if self.no == Some(what.as_str()) { Answer::Deny } else { Answer::Once };
+            self.answer(request.clone(), answer, digest.clone()).await;
         }
         self.log.push(b);
     }
@@ -297,6 +304,218 @@ fn tell(name: &str, text: &str) -> Value {
 }
 fn wait() -> Value {
     uses(json!({"do": "wait", "seconds": 20}))
+}
+
+/// The agents added to the session, by name: who started each, and whether it works apart.
+fn added(log: &[Body]) -> Vec<(String, Option<AgentId>, Option<Access>, bool)> {
+    let of = |b: &Body| match b {
+        Body::AgentAdded { name, parent, access, apart, .. } => {
+            Some((name.clone(), parent.clone(), *access, *apart))
+        }
+        _ => None,
+    };
+    log.iter().filter_map(of).collect()
+}
+
+/// An agent starts another, with a person's yes: on what it was told, apart if it changes files,
+/// told who started it; what it comes to reaches the one that started it by itself.
+#[tokio::test]
+async fn one_starts_another_and_is_told_what_came_of_it() {
+    let mut t = T::new().await;
+    let (helper, h) = t.program(&acp(&turn(&[words("It says hello.")]))).await;
+    let start =
+        json!({"do": "start", "name": "Helper", "text": "Look at a.txt.", "harness": helper});
+    let lead = t
+        .agent(
+            "Lead",
+            &acp(&[
+                hear("go"),
+                uses(start),
+                words("started"),
+                done(),
+                prompted(),
+                words("All known."),
+                done(),
+            ]),
+        )
+        .await;
+    let run = t.prompt(&lead, "go").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let used = lead.used();
+    assert!(used[0].1, "{used:?}");
+    assert!(used[0].0.starts_with("Helper has it."), "{used:?}");
+    // A person was asked, about exactly that.
+    let asked = t.log.iter().find_map(|b| match b {
+        Body::RequestOpened { what, subject, scope, .. } if what == "asks to start Helper" => {
+            Some((subject.clone(), scope.clone()))
+        }
+        _ => None,
+    });
+    let (subject, scope) = asked.expect("a person is asked");
+    assert_eq!(subject, "Helper: Look at a.txt.");
+    assert!(scope.contains("asks before each change, in a copy of its own"), "{scope}");
+    let started = added(&t.log);
+    assert_eq!(started[1], ("Helper".into(), Some(lead.id.clone()), Some(Access::Ask), true));
+    // What it came to reaches Lead by itself.
+    assert_eq!(t.next_end(&lead).await, Outcome::Completed);
+    assert_eq!(lead.told("It says hello."), 1);
+    // It was told who started it, and what it is to do.
+    let heard = h.heard();
+    assert!(heard.contains("You are Helper, one of the agents of this session."), "{heard}");
+    assert!(
+        heard.contains("Lead started you for a task: what you say last is your report to it"),
+        "{heard}"
+    );
+    assert!(heard.contains("Look at a.txt."), "{heard}");
+}
+
+/// Without a yes nothing is started; a name that is taken, or a harness there is not, is said so.
+#[tokio::test]
+async fn nothing_is_started_without_a_yes_or_with_a_wrong_name() {
+    let mut t = T::new().await;
+    let lead = t
+        .agent(
+            "Lead",
+            &acp(&[
+                hear("go"),
+                uses(json!({"do": "start", "name": "Helper", "text": "x"})),
+                uses(json!({"do": "start", "name": "Lead", "text": "x"})),
+                uses(json!({"do": "start", "name": "Other", "text": "x", "harness": "nothing-like-it"})),
+                done(),
+            ]),
+        )
+        .await;
+    t.no = Some("asks to start Helper");
+    let run = t.prompt(&lead, "go").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let used = lead.used();
+    assert!(used.iter().all(|u| !u.1), "{used:?}");
+    assert!(used[1].0.contains("there is an agent named Lead"), "{used:?}");
+    assert!(used[2].0.contains("there is no harness nothing-like-it; there are: "), "{used:?}");
+    assert_eq!(added(&t.log).len(), 1, "only Lead");
+}
+
+/// One that takes a word while it works: ACP's version 2.
+fn acp2(more: &[Value]) -> Vec<Value> {
+    let mut all = acp(more);
+    let hello =
+        json!({"protocolVersion": 2, "capabilities": {"session": {}}, "info": {"name": "a"}});
+    all[1] = json!({"say": {"jsonrpc": "2.0", "id": 0, "result": hello}});
+    all
+}
+
+impl T {
+    /// Until `a` says something in the run it is in.
+    async fn at_work(&mut self, a: &A) {
+        let id = a.id.clone();
+        self.until(|b| match b {
+            Body::ItemStarted { agent, kind: ItemKind::Prose, .. } if *agent == id => Some(()),
+            _ => None,
+        })
+        .await;
+    }
+}
+
+/// What a program of ACP's version 2 says it is doing; at `idle`, its turn has ended.
+fn state(now: &str) -> Value {
+    json!({"say": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update":
+        {"sessionUpdate": "state_update", "state": now, "stopReason": "end_turn"}}}})
+}
+
+const JOINED: &str =
+    "(This is from Axiom, not from a person: Reviewer joined this session: it runs on ";
+
+/// Who joins while it works is told it then, in the same run, as Axiom's and not a person's.
+#[tokio::test]
+async fn who_joins_while_it_works_is_told_it_then() {
+    let mut t = T::new().await;
+    let lead = t
+        .agent(
+            "Lead",
+            &acp2(&[
+                hear("go"),
+                json!({"say": {"jsonrpc": "2.0", "id": "$p/id", "result": {}}}),
+                state("running"),
+                words("working"),
+                json!({"hear": {"method": "session/prompt"}, "as": "q"}),
+                json!({"say": {"jsonrpc": "2.0", "id": "$q/id", "result": {}}}),
+                words("noted"),
+                state("idle"),
+            ]),
+        )
+        .await;
+    let run = t.prompt(&lead, "go").await;
+    t.at_work(&lead).await;
+    t.agent("Reviewer", &acp(&turn(&[words("x")]))).await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let heard = lead.heard();
+    let (before, after) = heard.split_once(JOINED).unwrap_or_else(|| panic!("{heard}"));
+    assert!(before.contains("go"), "{heard}");
+    assert!(after.contains("asks before each change. You reach it with `agent`"), "{heard}");
+    assert_eq!(lead.told("Reviewer joined"), 1);
+    assert_eq!(t.runs(&lead), 1, "nothing began by itself");
+}
+
+/// One that is not at work is not woken: it is told with what it is given next, once.
+#[tokio::test]
+async fn who_joins_while_it_waits_is_told_with_its_next_words() {
+    let mut t = T::new().await;
+    let lead = t
+        .agent("Lead", &acp(&[hear("go"), done(), hear("again"), done(), hear("more"), done()]))
+        .await;
+    let run = t.prompt(&lead, "go").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    t.agent("Reviewer", &acp(&turn(&[words("x")]))).await;
+    t.still().await;
+    assert_eq!(t.runs(&lead), 1, "it was not woken");
+    for text in ["again", "more"] {
+        let run = t.prompt(&lead, text).await;
+        assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    }
+    let heard = lead.heard();
+    let (_, after) = heard.split_once(JOINED).unwrap_or_else(|| panic!("{heard}"));
+    assert!(after.contains("You reach it with `agent`, if that helps with what you do; nothing else is asked of you.)\\n\\nagain"), "{heard}");
+    assert_eq!(lead.told("Reviewer joined"), 1);
+}
+
+/// One that takes one thing at a time is told after the turn it is in, not never.
+#[tokio::test]
+async fn one_that_cannot_hear_while_it_works_is_told_later() {
+    let mut t = T::new().await;
+    let lead = t
+        .agent(
+            "Lead",
+            &acp(&[hear("go"), words("working"), sleep(800), done(), hear("again"), done()]),
+        )
+        .await;
+    let run = t.prompt(&lead, "go").await;
+    t.at_work(&lead).await;
+    t.agent("Reviewer", &acp(&turn(&[words("x")]))).await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    assert_eq!(lead.told("Reviewer joined"), 0, "it was busy");
+    let run = t.prompt(&lead, "again").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let heard = lead.heard();
+    assert!(heard.contains(")\\n\\nagain"), "{heard}");
+    assert_eq!(lead.told("Reviewer joined"), 1, "{heard}");
+}
+
+/// Without being told, one asked to tell another plays that one itself.
+#[tokio::test]
+async fn it_is_told_who_else_is_here_before_anything_else() {
+    let mut t = T::new().await;
+    let lead = t.agent("Lead", &acp(&turn(&[words("ok")]))).await;
+    t.agent("Looker", &acp(&turn(&[words("x")]))).await;
+    let run = t.prompt(&lead, "tell Looker hello").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let note = "(This is from Axiom, not from a person: You are Lead, one of the agents of this \
+                session. The others now: Looker. You reach them with Axiom's tool `agent`";
+    let heard = lead.heard();
+    let (before, after) = heard.split_once(note).unwrap_or_else(|| panic!("{heard}"));
+    // Before the person's words, in the same prompt, once.
+    assert!(!before.contains("tell Looker hello"), "{heard}");
+    assert!(after.contains("You are told when another joins.)\\n\\ntell Looker hello"), "{heard}");
+    assert_eq!(lead.told("You are Lead"), 1);
 }
 
 #[tokio::test]

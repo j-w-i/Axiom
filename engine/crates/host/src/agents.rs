@@ -71,6 +71,9 @@ pub struct Setup {
     pub plan: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planned: Option<ItemId>,
+    /// The agent of this session that started it; none where a person added it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<AgentId>,
 }
 
 /// Whose conversation, and how many turns of it.
@@ -106,6 +109,8 @@ const WORKSPACES: u32 = 10_000;
 struct Party {
     desk: Desk,
     agents: HashMap<AgentId, Arc<Slot>>,
+    /// Counts who has joined: those that can reach the others are told (`peers::news`).
+    roster: watch::Sender<u64>,
 }
 
 /// An agent while the host runs.
@@ -205,6 +210,22 @@ pub trait Switch: Send + Sync {
         told: Told,
     ) -> Pin<Box<dyn Future<Output = Result<RunId, WireError>> + Send>>;
     fn stop(&self, run: &RunId);
+    /// Adds an agent to the session, as a person would.
+    fn add(
+        self: Arc<Self>,
+        session: SessionId,
+        new: New,
+    ) -> Pin<Box<dyn Future<Output = Result<AgentId, WireError>> + Send>>;
+}
+
+/// An agent to be added to a session: by a person, or by another agent of it (`parent`).
+pub struct New {
+    pub name: String,
+    pub execution: Execution,
+    pub access: axiom_proto::Access,
+    pub trust: bool,
+    pub apart: bool,
+    pub parent: Option<AgentId>,
 }
 
 /// What one agent says to another.
@@ -346,6 +367,16 @@ impl Agents {
         f(all.entry(s.clone()).or_default())
     }
 
+    /// Somebody joined the session.
+    pub fn joined(&self, s: &SessionId) {
+        self.party(s, |p| p.roster.send_modify(|n| *n += 1));
+    }
+
+    /// Whenever somebody joins the session.
+    pub fn roster(&self, s: &SessionId) -> watch::Receiver<u64> {
+        self.party(s, |p| p.roster.subscribe())
+    }
+
     pub fn desk(&self, s: &SessionId) -> Desk {
         self.party(s, |p| p.desk.clone())
     }
@@ -459,7 +490,7 @@ impl Agents {
                  chosen in Settings, and a program's in that program",
             ));
         }
-        let (resume, began, apart, from) = (s.resume, s.began, s.apart, s.from);
+        let (resume, began, apart, from, parent) = (s.resume, s.began, s.apart, s.from, s.parent);
         let (plan, planned) = (s.plan, s.planned.filter(|_| s.plan));
         if name.trim().is_empty() || limits::text_len(&name) > 200 {
             return Err(bad("an agent's name has between 1 and 200 bytes"));
@@ -509,6 +540,7 @@ impl Agents {
             from,
             plan,
             planned,
+            parent,
         };
         let site = self.site(&setup, &AgentId("check".into()), false)?;
         // What no sandbox would let anybody work in, no program works in either.
@@ -536,6 +568,7 @@ impl Agents {
             from: None,
             plan: false,
             planned: None,
+            parent: None,
         };
         self.site(&s, who, true)
     }
@@ -1287,7 +1320,7 @@ pub fn added(agent: &AgentId, s: &Setup) -> Vec<Say> {
             agent: agent.clone(),
             name: s.name.clone(),
             execution: Box::new(s.execution.clone()),
-            parent: None,
+            parent: s.parent.clone(),
             access: Some(s.access),
             apart: s.apart.is_some(),
             from: None,
