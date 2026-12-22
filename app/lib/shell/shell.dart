@@ -117,7 +117,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   static const _roomy = 1180.0;
   late final _drafts = Drafts(widget.kept);
-  late final _start = StartDraft(widget.store);
+  late final _start = _asKept(StartDraft(widget.store));
+
+  /// With what was being written there when the window closed last, and kept from now on.
+  StartDraft _asKept(StartDraft d) {
+    if (_drafts.start case (final words, final folder)) d.restore(words, folder);
+    return d..addListener(() => _drafts.start = (d.say.text, d.folder.text));
+  }
 
   /// Another agent for a session, while it is set up.
   StartDraft? _more;
@@ -423,13 +429,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _drafts.keep(PrefsScope.of(context).keepDrafts);
-    if (_restored) return;
-    _restored = true;
-    if (_drafts.start case (final words, final folder)) _start.restore(words, folder);
-    _start.addListener(() => _drafts.start = (_start.say.text, _start.folder.text));
   }
-
-  bool _restored = false;
 
   /// The system asks whether the window may go.
   @override
