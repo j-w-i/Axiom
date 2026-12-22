@@ -16,6 +16,7 @@ use plain::{block, json, line};
 use serde_json::Value;
 
 mod plain;
+mod schedule;
 
 const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for each answer or event
   axiom status
@@ -40,6 +41,14 @@ const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for eac
   axiom say [--wait] SESSION AGENT TEXT         --wait: prints the answer, and ends with
                                                 0 done, 2 failed or cut short,
                                                 3 a person is asked; 1 as ever
+  axiom schedule                                what starts at a time
+  axiom schedule add NAME FOLDER WHEN read|ask|work TEXT [--account CONNECTION]
+        [--model MODEL] [--effort EFFORT] [--harness ID] [--trust] [--apart]
+                                                WHEN by this computer's clock: '09:00',
+                                                'weekdays 09:00', 'mon,thu 09:00',
+                                                '2026-12-24 09:00', 'every 2h'. Each start
+                                                asks first, and needs a host that runs
+  axiom schedule on|off|run|remove SCHEDULE
   axiom open FOLDER                             in the window, ready for a new session
   axiom answer SESSION REQUEST DIGEST once|session|deny
   axiom cancel SESSION RUN
@@ -180,6 +189,7 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
             execution: None,
             access: Some(access(a)?),
         },
+        ["schedule", ref rest @ ..] => schedule::call(rest)?,
         ["open", path] => {
             let path = std::fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))?;
             Call::Open { path: path.display().to_string() }
