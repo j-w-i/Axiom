@@ -367,3 +367,37 @@ async fn what_a_crash_lost_can_be_taken_back_and_said_again() {
     let lost = |b: &Body| matches!(b, Body::PromptTaken { item, .. } if *item == items[1]);
     assert!(t.log.iter().any(lost));
 }
+
+/// Whoever reads along may be quicker than whoever says it: what is taken back in that moment is not
+/// kept to be told all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_taken_back_the_moment_it_is_said_is_not_told() {
+    let [wait, cancelled] = stopped(2);
+    let mut t = T::new(&acp(&[hear("first;"), words("Working."), wait, cancelled])).await;
+    let a = t.agent("goose", Access::Ask).await;
+    let v = t.prompt(&a, "first;").await;
+    t.allow_start().await;
+    t.working().await;
+    let mut other = t.f.client().await;
+    let (session, agent) = (t.s.clone(), a.clone());
+    let saying = tokio::spawn(async move {
+        for n in 0..400 {
+            let (session, agent) = (session.clone(), agent.clone());
+            let text = format!("w{n};");
+            let call = Call::Prompt { session, agent, text, key: None, when: Some(When::After) };
+            other.call(call).await.unwrap();
+        }
+    });
+    for n in 0..400 {
+        let waits = |b: &Body| match b {
+            Body::PromptWaits { item, .. } => Some(item.clone()),
+            _ => None,
+        };
+        let item = t.until(waits).await.0;
+        assert_eq!(t.take(&a, &item).await.unwrap()["text"], format!("w{n};"));
+    }
+    saying.await.unwrap();
+    t.cancel(&v).await;
+    t.ended_with(Outcome::Cancelled).await;
+    assert_eq!(journal(&t.f).pending(&t.s, &a).unwrap(), []);
+}

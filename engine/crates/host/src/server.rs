@@ -1295,6 +1295,7 @@ async fn prompt(
             st.store
                 .put_pending(session, agent, item.clone(), text.clone())
                 .await
+            let saying = slot.saying.lock().await;
                 .map_err(|e| internal(e.to_string()))?;
             if after {
                 slot.later().insert(item.clone());
@@ -1308,6 +1309,7 @@ async fn prompt(
         Spoken::Start(t) => t,
     };
     if told.is_none() {
+            drop(saying);
         slot.wakes.store(0, Relaxed);
     }
     let chain = told.map(|t| t.chain).unwrap_or_default();

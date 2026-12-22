@@ -135,6 +135,9 @@ pub struct Slot {
     pub waits: Mutex<Vec<AgentId>>,
     /// Held while it is decided what of what waits is told it: nothing is taken back meanwhile.
     pub telling: tokio::sync::Mutex<()>,
+    /// Held from when something is in the journal until it is kept that it waits: before that nobody
+    /// can tell it from something that was lost. Taken after `telling`, if both are.
+    pub saying: tokio::sync::Mutex<()>,
     /// What waits until the turn that is on is over. Only while the host runs: over a restart all
     /// that waits goes with what is said next.
     later: Mutex<HashSet<ItemId>>,

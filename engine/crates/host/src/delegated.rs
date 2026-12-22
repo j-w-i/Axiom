@@ -277,6 +277,7 @@ impl Worker {
                 None => ("", &text),
             };
             let agent = &self.floor.agent;
+            let _saying = self.slot.saying.lock().await;
             self.floor.say(said(&item, run, agent, show, by, key.as_deref(), false)).await?;
             self.floor.sync().await?;
             self.floor.wait(&item, &text).await?;

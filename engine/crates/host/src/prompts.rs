@@ -88,6 +88,7 @@ pub async fn take(
     item: &ItemId,
 ) -> Result<String, WireError> {
     let _telling = slot.telling.lock().await;
+    let _saying = slot.saying.lock().await;
     match fate(store, session, agent, item).await? {
         Fate::Waits(text) => {
             let taken = store.take_back(session.clone(), agent.clone(), item.clone());
@@ -109,6 +110,7 @@ pub async fn waits(
     item: &ItemId,
 ) -> Result<String, WireError> {
     let _telling = slot.telling.lock().await;
+    let _saying = slot.saying.lock().await;
     match fate(store, session, agent, item).await? {
         Fate::Waits(text) => {
             let all = store.pending(session.clone(), agent.clone()).await.map_err(internal)?;
