@@ -370,3 +370,21 @@ fn a_single_time_is_not_lost() {
     assert!(t.all.due().unwrap().is_empty());
     assert_eq!((t.past(), t.all.list()[0].on), (vec![(Came::Missed, None, 0)], false));
 }
+
+/// The end of one is known also when it cannot be written down: it is not at work for ever.
+#[cfg(unix)]
+#[test]
+fn an_end_that_cannot_be_written_down_is_an_end() {
+    let mut t = T::new("2026-12-22T08:00");
+    let k = t.set(daily(9, 0, &[]));
+    let d = t.all.now(&k.id).unwrap();
+    let new = t.dir.path().join("schedules.new");
+    std::fs::create_dir(&new).unwrap();
+    t.end(&d, Outcome::Completed);
+    std::fs::remove_dir(&new).unwrap();
+    assert_eq!(t.past(), [(Came::Started, Some(Outcome::Completed), 0)]);
+    // With the next thing that is, it is on the drive.
+    t.all.turn(&k.id, false).unwrap();
+    t.again();
+    assert_eq!(t.past(), [(Came::Started, Some(Outcome::Completed), 0)]);
+}

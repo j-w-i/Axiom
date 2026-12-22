@@ -294,15 +294,23 @@ impl Schedules {
         let mut all = self.lock();
         let mut then = all.clone();
         let r = f(&mut then)?;
-        let text = serde_json::to_string_pretty(&then).map_err(internal)?;
-        private_file(&self.file, &text).map_err(internal)?;
+        self.write(&then)?;
         *all = then;
         let on = all.iter().any(|k| k.info.on);
         drop(all);
         self.on.send_if_modified(|was| std::mem::replace(was, on) != on);
         self.changed.notify_one();
+    }
+        self.told(all);
         Ok(r)
     }
+
+    fn write(&self, all: &[Kept]) -> Result<(), WireError> {
+        let text = serde_json::to_string_pretty(all).map_err(internal)?;
+        private_file(&self.file, &text).map_err(internal)
+    }
+
+    fn told(&self, all: MutexGuard<'_, Vec<Kept>>) {
 
     fn one<'a>(all: &'a mut [Kept], id: &str) -> Result<&'a mut Kept, WireError> {
         let none = || WireError::new(ErrorCode::NotFound, "no such schedule");
@@ -458,16 +466,13 @@ impl Schedules {
             .min()
     }
 
-    /// Notes what has come of one. It may have been removed meanwhile.
+    /// Notes what has come of one. It may have been removed meanwhile. It has happened, so it holds
+    /// also if it cannot be written down now: it is, with the next change.
     fn note(&self, d: &Due, f: impl FnOnce(&mut Kept)) {
-        let r = self.change(|all| {
-            let k = Self::one(all, &d.id)?;
-            f(k);
-            Ok(())
-        });
-        if let Err(e) = r
-            && e.code != ErrorCode::NotFound
-        {
+        let mut all = self.lock();
+        let Ok(k) = Self::one(&mut all, &d.id) else { return };
+        f(k);
+        if let Err(e) = self.write(&all) {
             log::note(format!("schedules: {}", e.message));
         }
     }
@@ -476,6 +481,7 @@ impl Schedules {
     fn turn_of<'a>(k: &'a mut Kept, d: &Due) -> Option<&'a mut Turn> {
         k.info.past.iter_mut().find(|t| t.at == d.at && t.came == Came::Started)
     }
+        self.told(all);
 }
 
 const MOVED: &str = "Another folder is at its path now, or none.";
