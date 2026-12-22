@@ -420,14 +420,110 @@ async fn it_is_spoken_to_while_it_goes_on_by_itself() {
     t.prompt("go").await;
     t.allow().await;
     t.ended().await;
-    // Before, while or after its run begins.
-    let said = t.prompt("and the other?").await;
-    let (run, _) = t.began().await;
-    assert_eq!(run, said);
+    let (run, why) = t.began().await;
+    assert_eq!(why, Some(Why::Itself));
+    t.says("It has ended.").await;
+    assert_eq!(t.prompt("and the other?").await, run);
     t.says("Both are done.").await;
     assert_eq!(t.ended().await.1, Outcome::Completed, "{}", t.heard());
     quiet(&mut t.c).await;
     assert_eq!(t.runs(), 2);
+}
+
+/// Whenever a person speaks around a turn that the program begins by itself, they are answered: before
+/// it, while its run is being made, in it, and just after.
+#[tokio::test]
+async fn whoever_speaks_in_that_moment_is_answered() {
+    for (before, after) in [(0, 0), (0, 5), (1, 1), (3, 0), (5, 5), (20, 0), (20, 30), (60, 0)] {
+        let mut t = T::new(
+            "claude",
+            &flat(&[
+                hears(),
+                vec![words("Left it running."), over(false), json!({"sleep": before})],
+                vec![words("It has ended."), json!({"sleep": after}), over(true)],
+                hears(),
+                vec![words("Heard."), over(false)],
+            ]),
+        )
+        .await;
+        t.prompt("go").await;
+        t.allow().await;
+        t.ended().await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        t.prompt("still there?").await;
+        t.says("Heard.").await;
+        assert_eq!(t.ended().await.1, Outcome::Completed, "{before} {after} {}", t.heard());
+        quiet(&mut t.c).await;
+        let all = history(&t.f, &t.s);
+        let bad = |b: &Body| matches!(b, Body::RunEnded { outcome, .. } if *outcome != Outcome::Completed);
+        assert!(!all.iter().any(bad), "{before} {after} {all:#?}");
+    }
+}
+
+/// The same where a program says what it is doing (ACP's version 2), and is told more while it works.
+#[tokio::test]
+async fn one_that_says_what_it_does_goes_on_too() {
+    let state = |now: &str| {
+        json!({"say": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update":
+            {"sessionUpdate": "state_update", "state": now, "stopReason": "end_turn"}}}})
+    };
+    let says = |t: &str| {
+        json!({"say": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update":
+            {"sessionUpdate": "agent_message_chunk", "messageId": t, "content": {"type": "text", "text": t}}}}})
+    };
+    let heard = json!({"hear": {"method": "session/prompt"}, "as": "p"});
+    let taken = json!({"say": {"jsonrpc": "2.0", "id": "$p/id", "result": {}}});
+    let mut t = T::new(
+        "goose",
+        &[
+            json!({"hear": {"method": "initialize"}}),
+            json!({"say": {"jsonrpc": "2.0", "id": 0, "result": {"protocolVersion": 2, "capabilities": {"session": {}}, "info": {"name": "a"}}}}),
+            json!({"hear": {"method": "session/new"}}),
+            json!({"say": {"jsonrpc": "2.0", "id": 1, "result": {"sessionId": "s1"}}}),
+            heard.clone(),
+            taken.clone(),
+            state("running"),
+            says("Begun."),
+            state("idle"),
+            json!({"sleep": 50}),
+            state("running"),
+            says("By itself."),
+            heard,
+            taken,
+            says("And that."),
+            state("idle"),
+        ],
+    )
+    .await;
+    t.prompt("go").await;
+    t.began().await;
+    t.allow().await;
+    let (_, why) = t.began().await;
+    assert_eq!(why, Some(Why::Itself));
+    t.says("By itself.").await;
+    t.prompt("and that?").await;
+    t.says("And that.").await;
+    assert_eq!(t.ended().await.1, Outcome::Completed, "{}", t.heard());
+    quiet(&mut t.c).await;
+    assert_eq!(t.runs(), 2);
+}
+
+/// Axiom's own name is nobody's: what stands under it is Axiom's word.
+#[tokio::test]
+async fn no_agent_is_called_axiom() {
+    let mut t = T::new("claude", &flat(&[])).await;
+    let add = |name: &str| Call::AgentAdd {
+        session: t.s.clone(),
+        name: name.into(),
+        execution: Execution { harness: "claude".into(), ..Execution::default() },
+        access: Access::Work,
+        trust: true,
+        apart: false,
+    };
+    let (no, yes) = (add(" axiom "), add("Axiomatic"));
+    let e = refused(t.c.call(no).await);
+    assert!(e.message.contains("Axiom's own"), "{e:?}");
+    t.c.call(yes).await.unwrap();
 }
 
 /// Stopped by a person, it stays stopped, and a word that comes just then is not stopped with it.

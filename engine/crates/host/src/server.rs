@@ -1290,6 +1290,10 @@ async fn prompt(
 /// Adds an agent to a session; those of it that can reach the others are told.
 async fn add(st: &Arc<State>, session: &SessionId, new: agents::New) -> Result<AgentId, WireError> {
     let agents::New { name, execution, access, trust, apart, parent } = new;
+    // What stands under it is Axiom's word (`told`).
+    if name.trim().eq_ignore_ascii_case(told::AXIOM) {
+        return Err(agents::bad("an agent cannot be called Axiom: that is Axiom's own name"));
+    }
     let workspace = workspace(st, session).await?;
     if agents::full(stored(st, session).await?.len()) {
         return Err(agents::bad("the session has as many agents as it may"));

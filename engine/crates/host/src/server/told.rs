@@ -20,7 +20,7 @@ const ANEW: &str = "This was asked of you before, and was cut short when Axiom's
      not have what was said then. What had been started may be done, half done or still running. Look \
      before you repeat anything that changes something; if you cannot tell, say so.";
 /// Who says so, where it is shown.
-const AXIOM: &str = "Axiom";
+pub(super) const AXIOM: &str = "Axiom";
 
 /// Writes that these runs are to stop, before they are told.
 pub(super) async fn stopping(st: &Arc<State>, session: &SessionId, runs: &[RunId]) {
