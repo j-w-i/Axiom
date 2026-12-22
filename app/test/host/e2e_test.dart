@@ -101,6 +101,27 @@ void main() {
     l.close();
   });
 
+  test('what a run used is asked for, and what nobody said is not nothing', () async {
+    final s = HostStore(paths: paths, binary: null, spawn: false);
+    await s.start();
+    final now = DateTime.now();
+    final to = now.add(const Duration(days: 1)), from = now.subtract(const Duration(days: 1));
+    Future<UsedSum> used(UsedBy by) => s.used(from, to, by, now.timeZoneOffset);
+    expect((await used(UsedBy.day)).rows, isEmpty);
+    final l = await link();
+    final id = ((await l.call('session.create', {'title': 'S'}))! as Json)['session']! as String;
+    await l.call('replay.start', {'session': id, 'path': script(3), 'speed': 1.0});
+    var sum = await used(UsedBy.session);
+    for (var n = 0; sum.all.runs == 0 && n < 100; n++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      sum = await used(UsedBy.session);
+    }
+    final r = sum.rows.single;
+    expect((r.key, r.name, r.tokens, r.runs, r.untold, r.unpriced), (id, 'S', null, 1, 1, 1));
+    l.close();
+    s.dispose();
+  });
+
   test('the host tells what it keeps everything to', () async {
     final s = HostStore(paths: paths, binary: null, spawn: false);
     await s.start();

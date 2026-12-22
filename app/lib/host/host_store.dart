@@ -1112,6 +1112,19 @@ class HostStore extends ChangeNotifier {
   Future<void> sayNow(String session, String agent, String item) =>
       _live.call('prompt.now', {'session': session, 'agent': agent, 'item': item}, _long);
 
+  /// What was used from [from] on and before [to], and what it cost; [offset] is how far from UTC a
+  /// day begins for who asks.
+  Future<UsedSum> used(DateTime from, DateTime to, UsedBy by, Duration offset) async =>
+      UsedSum.decode(
+        (await _live.call('usage.sum', {
+              'from': from.millisecondsSinceEpoch,
+              'to': to.millisecondsSinceEpoch,
+              'by': by.name,
+              'offset_minutes': offset.inMinutes,
+            }))!
+            as Json,
+      );
+
   Future<Awake> awake() async => Awake.decode((await _live.call('awake.look'))! as Json);
   Future<Awake> stayAwake(StayAwake v) async =>
       Awake.decode((await _live.call('awake.set', {'stay': v.name}))! as Json);

@@ -34,6 +34,7 @@ class SettingsPage extends StatelessWidget {
     this.onLook,
     this.texts,
     this.onSchedules,
+    this.onUsage,
     this.plans,
     this.notices,
     this.awake,
@@ -42,6 +43,9 @@ class SettingsPage extends StatelessWidget {
 
   /// Shows what starts at a time; null without a host.
   final VoidCallback? onSchedules;
+
+  /// Shows what was used and what it cost; null without a host.
+  final VoidCallback? onUsage;
 
   /// How much of accounts' plans is used; null without a host.
   final Widget? plans;
@@ -226,6 +230,12 @@ class SettingsPage extends StatelessWidget {
               'Schedules',
               'The same task every morning, every few hours, or once at a time.',
               AxButton(label: 'Open', onPressed: f),
+            ),
+          if (onUsage case final f?)
+            row(
+              'Usage',
+              'What agents have used and what it cost, by day, model, account and session.',
+              AxButton(label: 'Show usage', onPressed: f),
             ),
         ]),
       ],

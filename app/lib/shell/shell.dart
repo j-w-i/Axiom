@@ -53,6 +53,7 @@ import 'plans.dart';
 import 'settings.dart';
 import 'start.dart';
 import 'talk.dart';
+import 'usage_page.dart';
 import 'waiting.dart';
 import 'window.dart';
 
@@ -77,7 +78,7 @@ class Shell extends StatefulWidget {
 }
 
 /// What the display shows.
-enum _View { work, start, agent, accounts, settings, schedules, schedule, bring }
+enum _View { work, start, agent, accounts, settings, schedules, schedule, bring, usage }
 
 class _ShellState extends State<Shell> with WidgetsBindingObserver {
   String? _agent;
@@ -498,6 +499,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     ])
       Found(c.label, () => _run(c), icon: icon, keys: _keys.labelOf(c)),
     Found('Schedules', () => _show(_View.schedules), icon: AxIcon.clock),
+    Found('Usage', () => _show(_View.usage), detail: 'and what it cost', icon: AxIcon.list),
     Found('New schedule', () => _setSchedule(null), icon: AxIcon.clock),
     Found(
       'Bring in earlier conversations',
@@ -806,6 +808,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
               _View.schedules => 'Schedules',
               _View.schedule => _schedule?.was == null ? 'New schedule' : 'Edit schedule',
               _View.bring => 'Earlier conversations',
+              _View.usage => 'Usage',
               _View.work => null,
             };
             // What is said of the host goes before anything else.
@@ -874,7 +877,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                 awake: AwakeChoice(widget.store),
                 plans: PlansPart(widget.store, known: true),
                 onSchedules: () => _show(_View.schedules),
+                onUsage: () => _show(_View.usage),
               ),
+              _ when _view == _View.usage => UsagePage(s),
               _ when _view == _View.schedules => SchedulesPage(
                 s,
                 onNew: () => _setSchedule(null),
@@ -984,8 +989,10 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                                           _View.agent ||
                                           _View.schedules ||
                                           _View.settings ||
+                                          _View.usage ||
                                           _View.bring when s.current != null => _back,
                                           _View.schedule => () => _show(_View.schedules),
+                                          _View.usage => () => _show(_View.settings),
                                           _ => null,
                                         },
                                         onAccounts: () => _show(_View.accounts),
