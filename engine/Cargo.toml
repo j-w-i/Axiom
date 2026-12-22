@@ -35,6 +35,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls-no-p
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
 zeroize = "1"
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

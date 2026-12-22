@@ -35,6 +35,7 @@ use crate::{
     programs::{Programs, Said},
     replay,
     said::{self, Deed, Word},
+    schedules::{self, Schedules},
     session::{Joined, Opened, Refused, Say, Session, encode, lines},
     store::Store,
     texts::{self, Texts},
@@ -80,6 +81,10 @@ pub struct Config {
     pub vault: Arc<dyn Vault>,
     /// The shell a person's terminals run; `None`: theirs, as `SHELL` says, if it is the system's.
     pub shell: Option<PathBuf>,
+    /// What time it is for schedules, and how often it is looked at: a computer that slept, or whose
+    /// clock was set, is noticed by that.
+    pub clock: Arc<dyn schedules::Clock>,
+    pub clock_every: Duration,
 }
 impl Config {
     pub fn new(paths: Paths) -> Self {
@@ -97,6 +102,8 @@ impl Config {
             bridge: None,
             vault: Arc::new(MemoryVault::default()),
             shell: None,
+            clock: Arc::new(schedules::SystemClock),
+            clock_every: Duration::from_secs(20),
         }
     }
 }
@@ -145,6 +152,7 @@ struct State {
     /// What writes short texts (decision 0023).
     texts: Arc<Texts>,
     folders: crate::folders::Folders,
+    schedules: Arc<Schedules>,
     #[cfg(unix)]
     terminals: crate::terminals::Terminals,
 }
@@ -337,6 +345,10 @@ impl Host {
             open: watch::Sender::new(String::new()),
             folders: crate::folders::Folders::open(&p.data.join("folders.json"))?,
             texts: Arc::new(Texts::open(&p.data.join("texts.json"))?),
+            schedules: Arc::new(Schedules::open(
+                &p.data.join("schedules.json"),
+                cfg.clock.clone(),
+            )?),
             #[cfg(unix)]
             terminals: crate::terminals::Terminals::default(),
             cfg,
@@ -394,6 +406,8 @@ impl Host {
         look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let (mut lost, mut failed) = (None, 0u32);
         tokio::pin!(stop);
+        let clock =
+            tokio::spawn(schedules::keep(st.schedules.clone(), st.clone(), st.cfg.clock_every));
         {
             let idle = idle(&st);
             tokio::pin!(idle);
@@ -431,6 +445,7 @@ impl Host {
             }
         }
         st.close(true);
+        clock.abort();
         for (_, c) in st.runs().live.values() {
             let _ = c.send(true);
         }
@@ -552,21 +567,21 @@ impl Drop for Stranger {
     }
 }
 
-/// Resolves when nobody has been here for long enough, if that is a reason to stop.
+/// Resolves when nobody has been here for long enough, if that is a reason to stop. While a schedule
+/// is on, somebody has to be there for it.
 async fn idle(st: &State) {
     let Some(d) = st.cfg.idle_exit else {
         return std::future::pending().await;
     };
+    let mut on = st.schedules.on();
     loop {
         let changed = st.changed.notified();
         let quiet = st.connections.load(Relaxed) == 0 && st.runs().quiet();
-        if quiet {
-            tokio::select! {
-                () = tokio::time::sleep(d) => return,
-                () = changed => {}
-            }
-        } else {
-            changed.await;
+        let none = !*on.borrow_and_update();
+        tokio::select! {
+            () = tokio::time::sleep(d), if quiet && none => return,
+            () = changed => {}
+            _ = on.changed() => {}
         }
     }
 }
@@ -1089,6 +1104,7 @@ fn slow(c: &Call) -> bool {
             | Call::GitBranches { .. }
             | Call::GitCommit { .. }
             | Call::GitMessage { .. }
+            | Call::ScheduleRun { .. }
             | Call::TextsChoose { .. }
             | Call::TextsOff {}
             | Call::GitPush { .. }
@@ -1204,13 +1220,24 @@ async fn person(
     tool: &str,
     subject: String,
 ) -> Result<(), WireError> {
+    on_record(st, session, folder, tool, subject, vec!["a person".into()]).await
+}
+
+async fn on_record(
+    st: &Arc<State>,
+    session: &SessionId,
+    folder: &str,
+    tool: &str,
+    subject: String,
+    rules: Vec<String>,
+) -> Result<(), WireError> {
     let deed = Deed {
         chain: vec![],
         workspace: folder.to_owned(),
         tool: tool.into(),
         subject,
         decision: axiom_policy::Decision::Allow,
-        rules: vec!["a person".into()],
+        rules,
         answered: None,
     };
     st.agents
@@ -1277,16 +1304,12 @@ async fn prompt(
     Ok(json!({ "run": run, "queued": false }))
 }
 
-/// Adds an agent to a session; those of it that can reach the others are told.
-async fn add(st: &Arc<State>, session: &SessionId, new: agents::New) -> Result<AgentId, WireError> {
+/// An agent as it would be set up in a folder, checked.
+async fn to_be(st: &Arc<State>, workspace: String, new: agents::New) -> Result<Setup, WireError> {
     let agents::New { name, execution, access, trust, apart, parent } = new;
-    let workspace = workspace(st, session).await?;
-    if agents::full(stored(st, session).await?.len()) {
-        return Err(agents::bad("the session has as many agents as it may"));
-    }
     let a = st.agents.clone();
     let written = a.written(&st.store).await?;
-    let setup = blocking(move || {
+    blocking(move || {
         let apart = match apart {
             true => {
                 let folder = agents::real(workspace.as_ref())?.to_string();
@@ -1311,7 +1334,16 @@ async fn add(st: &Arc<State>, session: &SessionId, new: agents::New) -> Result<A
         };
         a.setup(s, &written)
     })
-    .await??;
+    .await?
+}
+
+/// Adds an agent to a session; those of it that can reach the others are told.
+async fn add(st: &Arc<State>, session: &SessionId, new: agents::New) -> Result<AgentId, WireError> {
+    let workspace = workspace(st, session).await?;
+    if agents::full(stored(st, session).await?.len()) {
+        return Err(agents::bad("the session has as many agents as it may"));
+    }
+    let setup = to_be(st, workspace, new).await?;
     let agent = AgentId::new();
     keep(st, session, &agent, &setup).await?;
     if let Err(e) = said(st, session, agents::added(&agent, &setup)).await {
@@ -1597,6 +1629,68 @@ impl Switch for State {
         new: agents::New,
     ) -> Pin<Box<dyn Future<Output = Result<AgentId, WireError>> + Send>> {
         Box::pin(async move { add(&self, &session, new).await })
+    }
+}
+
+/// What a schedule starts is started as a person starts it: a session, an agent, a prompt.
+impl schedules::Begins for State {
+    fn check(self: Arc<Self>, what: Schedule) -> schedules::Later<Result<Schedule, WireError>> {
+        Box::pin(async move {
+            let s = to_be(&self, what.workspace.clone(), lead(&what)).await?;
+            let workspace = s.folder().to_owned();
+            Ok(Schedule { workspace, execution: s.execution, ..what })
+        })
+    }
+    fn begin(
+        self: Arc<Self>,
+        what: Schedule,
+        title: String,
+        why: String,
+    ) -> schedules::Later<Result<schedules::Begun, WireError>> {
+        Box::pin(async move {
+            // Before there is a session of it.
+            let what = self.clone().check(what).await?;
+            if self.runs().closing {
+                return Err(stopping());
+            }
+            let session = SessionId::new();
+            self.store
+                .create(session.clone(), title, Some(what.workspace.clone()), now_ms())
+                .await
+                .map_err(|e| internal(e.to_string()))?;
+            let agent = add(&self, &session, lead(&what)).await?;
+            let rules = vec!["a schedule its person set".into()];
+            on_record(&self, &session, &what.workspace, "schedule", why, rules).await?;
+            let slot = self.agents.slot(&session, &agent);
+            let mut last = slot.last.subscribe();
+            let v = prompt(&self, session.clone(), agent.clone(), what.text, None, None).await?;
+            let run = RunId(v["run"].as_str().unwrap_or_default().to_owned());
+            let st = self.clone();
+            let end = async move {
+                let _held = slot;
+                let mine =
+                    |l: &Option<Arc<Finished>>| l.as_ref().is_some_and(|l| l.runs.contains(&run));
+                let end = last.wait_for(mine).await.ok()?.clone()?;
+                // Cut short with the host, it did not end by itself.
+                (!st.runs().closing).then(|| (end.outcome, end.error.clone()))
+            };
+            Ok(schedules::Begun { session, agent, end: Box::pin(end) })
+        })
+    }
+    fn closing(&self) -> bool {
+        self.runs().closing
+    }
+}
+
+/// The agent a schedule starts, as the window names the first of a session.
+fn lead(s: &Schedule) -> agents::New {
+    agents::New {
+        name: "Lead".into(),
+        execution: s.execution.clone(),
+        access: s.access,
+        trust: s.trust,
+        apart: s.apart,
+        parent: None,
     }
 }
 
@@ -2123,6 +2217,11 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             st.folders.remove(&id)?;
             Ok(json!({}))
         }
+        c @ (Call::Schedules {}
+        | Call::ScheduleSet { .. }
+        | Call::ScheduleTurn { .. }
+        | Call::ScheduleRun { .. }
+        | Call::ScheduleRemove { .. }) => schedules::handle(&st.schedules, st.clone(), c).await,
         Call::TerminalOpen { session, cols, rows, command } => {
             #[cfg(unix)]
             {

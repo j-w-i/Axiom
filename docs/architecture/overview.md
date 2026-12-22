@@ -64,7 +64,7 @@ begun.
 | `axiom-tools` | what the host does in a folder: finding, reading, walking and searching files, copies for agents that work apart, an agent's browser | spawn, policy, proto, browser |
 | `axiom-harness` | adapter contract, ACP client, adapters of the programs it drives | spawn, policy, proto |
 | `axiom-orchestra` | delegation, tasks, worktrees (M5) | harness |
-| `axiom-host` | sockets, subscriptions, lifecycle; agents and their programs, asking a person (`desk`), what a run says (`said`), Axiom's MCP server | all |
+| `axiom-host` | sockets, subscriptions, lifecycle; agents and their programs, asking a person (`desk`), what a run says (`said`), what begins at a time (`schedules`, decision 0027), Axiom's MCP server | all |
 | `axiom-cli` | command line | proto, host (its client and paths) |
 
 A crate is created when its first real code is written. Edges not in this table need a decision.

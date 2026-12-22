@@ -37,6 +37,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 zeroize.workspace = true
+# When a schedule comes (decision 0027): which offset holds where, and the hours that come twice or
+# never, which std does not know. MIT or Unlicense.
+jiff.workspace = true
 # A person's terminals are kept as screens in the host, so that no program's bytes reach the client
 # (decision 0022, T42). MIT.
 vt100 = "0.18"
