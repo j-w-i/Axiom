@@ -1139,3 +1139,38 @@ async fn who_stops_an_agent_stops_what_it_began() {
     assert_eq!(t.end_of(&child).await, Outcome::Cancelled);
     assert_eq!(slow.told("session/cancel"), 1);
 }
+
+/// SI-24 is about what an agent began. The run a person began is theirs, whoever else is owed its end:
+/// it goes on, and what the stopped one said and it has not heard is not told it any more.
+#[tokio::test]
+async fn who_stops_an_agent_leaves_what_a_person_gave_another() {
+    let mut t = T::new().await;
+    let [working, cancelled] = stopped();
+    let lead = t
+        .agent(
+            "Lead",
+            &acp(&[prompted(), tell("Builder", "Also this."), words("told"), working, cancelled]),
+        )
+        .await;
+    let builder = t
+        .agent(
+            "Builder",
+            &acp(&[hear("Work."), words("at it"), sleep(4000), words("built"), done(), prompted()]),
+        )
+        .await;
+    let own = t.prompt(&builder, "Work.").await;
+    t.at_work(&builder).await;
+    let run = t.prompt(&lead, "go").await;
+    t.at_work(&lead).await;
+    assert!(lead.last().contains("Builder has it"), "{}", lead.last());
+    t.c.call(Call::Cancel { session: t.s.clone(), run: run.clone() }).await.unwrap();
+    assert_eq!(t.end_of(&run).await, Outcome::Cancelled);
+    assert_eq!(t.end_of(&own).await, Outcome::Completed);
+    t.still().await;
+    assert_eq!(builder.told("session/cancel"), 0);
+    assert_eq!(builder.told("Also this."), 0, "{}", builder.heard());
+    assert_eq!(t.runs(&builder), 1);
+    // Who reads along sees that it was not heard.
+    let said = "Lead was stopped before this was heard: Also this.";
+    assert!(t.log.iter().any(|b| matches!(b, Body::ItemEnded { text, .. } if text == said)));
+}

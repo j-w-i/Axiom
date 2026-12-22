@@ -124,8 +124,8 @@ pub struct Slot {
     pub last: watch::Sender<Option<Arc<Finished>>>,
     /// Who began its run, from the session's own agent down, and itself.
     pub chain: Mutex<Vec<AgentId>>,
-    /// Runs it began by telling others, whose end it has not been told. As the journal has them, once
-    /// it has been in a run.
+    /// Runs of others it has told something, whose end it has not been told. As the journal has them,
+    /// once it has been in a run.
     pub owed: Mutex<HashMap<RunId, Debt>>,
     /// The journal has been asked.
     owes: tokio::sync::OnceCell<()>,
@@ -166,6 +166,12 @@ pub struct Running {
 #[derive(Debug, Clone)]
 pub struct Debt {
     pub child: AgentId,
+    /// The telling began the run: it is stopped with who told it (SI-24). One that was on, begun by
+    /// a person or by another agent, is theirs. Not in the journal: no run outlives its host.
+    pub began: bool,
+    /// What it was told in a run that was on, and how that begins: until it is heard, it can be
+    /// taken back.
+    pub said: Vec<(ItemId, String)>,
     /// What it came to, if that is known from the journal.
     pub ended: Option<Arc<Finished>>,
 }
@@ -208,7 +214,7 @@ pub trait Switch: Send + Sync {
         session: SessionId,
         agent: AgentId,
         told: Told,
-    ) -> Pin<Box<dyn Future<Output = Result<RunId, WireError>> + Send>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Took, WireError>> + Send>>;
     fn stop(&self, run: &RunId);
     /// Adds an agent to the session, as a person would.
     fn add(
@@ -226,6 +232,13 @@ pub struct New {
     pub trust: bool,
     pub apart: bool,
     pub parent: Option<AgentId>,
+}
+
+/// Where what one agent said to another went.
+pub struct Took {
+    pub run: RunId,
+    /// In a run that was on: where it waits to be heard. Otherwise it began the run.
+    pub item: Option<ItemId>,
 }
 
 /// What one agent says to another.
@@ -1199,9 +1212,9 @@ impl Slot {
         Ok(Spoken::Start(Box::new(Turnstile { slot: live })))
     }
 
-    /// What it began is nobody's any more.
-    pub fn forgive(&self) -> Vec<RunId> {
-        self.owed().drain().map(|(r, _)| r).collect()
+    /// It is owed nothing any more: what it was.
+    pub fn forgive(&self) -> Vec<(RunId, Debt)> {
+        self.owed().drain().collect()
     }
 
     pub fn owed(&self) -> MutexGuard<'_, HashMap<RunId, Debt>> {
@@ -1231,7 +1244,12 @@ impl Slot {
                             text: String::new(),
                         }),
                     };
-                    self.owed().entry(run).or_insert(Debt { child, ended: ended.map(Arc::new) });
+                    self.owed().entry(run).or_insert(Debt {
+                        child,
+                        began: false,
+                        said: Vec::new(),
+                        ended: ended.map(Arc::new),
+                    });
                 }
                 Ok(())
             })

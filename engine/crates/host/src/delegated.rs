@@ -1281,7 +1281,7 @@ fn noted(item: ItemId, text: &str) -> Vec<Say> {
 }
 
 impl Floor {
-    async fn notice(&self, run: &RunId, text: &str) -> Result<(), Refused> {
+    pub async fn notice(&self, run: &RunId, text: &str) -> Result<(), Refused> {
         let item = ItemId::new();
         let body = Body::ItemStarted {
             item: item.clone(),

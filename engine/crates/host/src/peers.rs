@@ -16,7 +16,7 @@ use axiom_tools::{Output, Spec};
 use serde_json::{Value, json};
 
 use crate::{
-    agents::{Agents, Apart, Debt, Finished, Floor, Setup, Slot, Told},
+    agents::{Agents, Apart, Debt, Finished, Floor, Setup, Slot, Told, Took},
     desk::Desk,
     said::{Deed, FROM_AXIOM, Say, said_no},
 };
@@ -612,14 +612,21 @@ async fn tell(f: &Floor, mine: Setup, p: Peer, text: String) -> Output {
         return bad("the host is stopping");
     };
     let slot = f.agents.slot(&f.session.id, &f.agent);
+    let begins = crate::waiting::begins(&text);
     let told = Told { by: mine.name, text, chain: chain(f, &slot) };
     match switch.tell(f.session.id.clone(), p.id.clone(), told).await {
-        Ok(run) => {
+        Ok(Took { run, item }) => {
             // What it comes to is this agent's to hear, also if neither host nor agent lasts as long.
             let (s, me) = (f.session.id.clone(), f.agent.clone());
             let kept = f.store.put_owed(s, me, run.clone(), p.id.clone()).await;
             let name = p.setup.name;
-            slot.owed().insert(run, Debt { child: p.id, ended: None });
+            let began = item.is_none();
+            // Told twice in one run, it is owed its end once.
+            slot.owed()
+                .entry(run)
+                .or_insert(Debt { child: p.id, began, said: Vec::new(), ended: None })
+                .said
+                .extend(item.map(|i| (i, begins)));
             let how = match kept {
                 Ok(()) => "What it comes to reaches you by itself; wait if you need it first.",
                 Err(_) => "wait says when it has finished.",

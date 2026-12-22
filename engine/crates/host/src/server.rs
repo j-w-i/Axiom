@@ -1260,7 +1260,12 @@ async fn prompt(
                 .put_pending(session, agent, item.clone(), text.clone())
                 .await
                 .map_err(|e| internal(e.to_string()))?;
-            let answer = json!({ "run": ear.tell(text, item, chain), "queued": true });
+            let mut answer = json!({ "run": ear.run, "queued": true });
+            if chain.is_some() {
+                // For who told it: it may be taken back.
+                answer["item"] = json!(item);
+            }
+            ear.tell(text, item, chain);
             if let Some(k) = key {
                 slot.remember(k, answer.clone());
             }
@@ -1437,6 +1442,36 @@ async fn collect(
     Ok(shown)
 }
 
+/// An agent was stopped: so is what it began (SI-24), and it is owed nothing any more. A run it only
+/// said something in is not its own, and goes on; what has not been heard there is taken back.
+async fn forgive(st: &Arc<State>, s: &Session, agent: &AgentId, name: &str, slot: &agents::Slot) {
+    let owed = slot.forgive();
+    let runs = owed.iter().map(|(r, _)| r.clone()).collect();
+    let _ = st.store.drop_owed(s.id.clone(), agent.clone(), runs).await;
+    for (run, debt) in owed {
+        if debt.began {
+            st.stop(&run);
+            continue;
+        }
+        let items = debt.said.iter().map(|(i, _)| i.clone()).collect();
+        let back =
+            st.store.heard(s.id.clone(), debt.child.clone(), items).await.unwrap_or_default();
+        let floor = agents::Floor {
+            agents: st.agents.clone(),
+            store: st.store.clone(),
+            session: s.clone(),
+            agent: debt.child,
+        };
+        for (_, text) in debt.said.iter().filter(|(i, _)| back.contains(i)) {
+            // It is shown there as said to it: who reads along is told that it was not heard.
+            if st.runs().live.contains_key(&run) {
+                let words = format!("{name} was stopped before this was heard: {text}");
+                let _ = floor.notice(&run, &words).await;
+            }
+        }
+    }
+}
+
 async fn start(
     st: &Arc<State>,
     session: SessionId,
@@ -1524,12 +1559,7 @@ async fn start(
             (outcome, error, text) = (e.outcome, e.error, last);
             let stopped = *cancel.borrow();
             if stopped {
-                // Who stops an agent stops what it began (SI-24), and is owed nothing of it.
-                let began = slot.forgive();
-                let _ = st.store.drop_owed(session.clone(), agent.clone(), began.clone()).await;
-                for r in began {
-                    st.stop(&r);
-                }
+                forgive(&st, &s, &agent, &setup.name, &slot).await;
             }
             if !slot.after(&mut inbox, stopped).await {
                 break;
@@ -1579,11 +1609,14 @@ impl Switch for State {
         session: SessionId,
         agent: AgentId,
         told: Told,
-    ) -> Pin<Box<dyn Future<Output = Result<RunId, WireError>> + Send>> {
+    ) -> Pin<Box<dyn Future<Output = Result<agents::Took, WireError>> + Send>> {
         Box::pin(async move {
             let text = said::from_agent(&told.by, &told.text);
             let v = prompt(&self, session, agent, text, None, Some(told)).await?;
-            Ok(RunId(v["run"].as_str().unwrap_or_default().to_owned()))
+            Ok(agents::Took {
+                run: RunId(v["run"].as_str().unwrap_or_default().to_owned()),
+                item: v["item"].as_str().map(|i| ItemId(i.to_owned())),
+            })
         })
     }
     fn stop(&self, run: &RunId) {
