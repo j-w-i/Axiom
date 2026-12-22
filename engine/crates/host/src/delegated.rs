@@ -177,7 +177,8 @@ impl Known {
             runs: self.runs.map(|r| r.providers()).unwrap_or_default(),
             chosen: false,
             install: self.install.filter(|_| missing).map(str::to_owned),
-            asks: self.runs.is_some() || self.harness.takes_tools(&Default::default()),
+            // Pi only where it runs an account's model: that is not promised here.
+            asks: self.harness.takes_tools(&Default::default()),
         }
     }
 

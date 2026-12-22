@@ -509,4 +509,121 @@ void main() {
     // The program writes with `/bin/sh`, and the host's own tests of programs are of macOS and
     // Linux only (`host/tests/delegated.rs`).
   }, skip: Platform.isWindows);
+
+  testWidgets('an agent wants to know something, and hears what is said', (t) async {
+    await t.runAsync(() async {
+      final work = Directory('${dir.path}/w')..createSync();
+      final store = HostStore(paths: paths, binary: hostBinary, spawn: false);
+      await store.start();
+      final mine = Directory('${dir.path}/mine')..createSync();
+      final program = '${mine.path}/agent-x';
+      File(fakeAgent).copySync(program);
+      File('${mine.path}/script.jsonl').writeAsStringSync(
+        [
+          {
+            'hear': {'method': 'initialize'},
+          },
+          {
+            'say': {
+              'jsonrpc': '2.0',
+              'id': 0,
+              'result': {'protocolVersion': 1, 'agentCapabilities': <String, Object?>{}},
+            },
+          },
+          {
+            'hear': {'method': 'session/new'},
+          },
+          {
+            'say': {
+              'jsonrpc': '2.0',
+              'id': 1,
+              'result': {'sessionId': 's1'},
+            },
+          },
+          {
+            'hear': {'method': 'session/prompt'},
+          },
+          // Axiom's own tool, over the server the host gave it.
+          {
+            'mcp': {
+              'name': 'ask',
+              'arguments': {
+                'questions': [
+                  {
+                    'head': 'Store',
+                    'text': 'Where should it be kept?',
+                    'options': [
+                      {'label': 'SQLite', 'detail': 'One file'},
+                      {'label': 'Postgres'},
+                    ],
+                  },
+                  {'text': 'What is it called?'},
+                ],
+              },
+            },
+          },
+          {
+            'say': {
+              'jsonrpc': '2.0',
+              'id': 2,
+              'result': {'stopReason': 'end_turn'},
+            },
+          },
+        ].map(json.encode).join('\n'),
+      );
+      final harness = await store.setProgram(
+        name: 'Agent X',
+        path: program,
+        args: const [],
+        vars: const [],
+      );
+      await store.loadHarnesses();
+      expect(store.harnesses.firstWhere((h) => h.id == harness).asks, isTrue);
+      final id = await store.create('S', workspace: work.path);
+      await store.open(id);
+      final x = Execution(harness: harness);
+      final agent = await store.addAgent(id, 'Lead', x, Access.ask, trust: true);
+      Future<void> until(bool Function() f) async {
+        final end = DateTime.now().add(const Duration(seconds: 20));
+        while (!f()) {
+          expect(DateTime.now().isBefore(end), isTrue, reason: 'too long');
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          await t.pump();
+        }
+      }
+
+      final m = store.current!;
+      await store.prompt(id, agent, 'Go.');
+      await until(() => m.requests.isNotEmpty);
+      await store.answer(id, m.requests.values.single.opened, Answer.once);
+      // The list comes after, and may still have the request before it.
+      await until(() => m.questions.isNotEmpty && store.needs.any((w) => w.need == Need.question));
+      final q = m.questions.values.single;
+      expect([for (final a in q.asks) a.text], ['Where should it be kept?', 'What is it called?']);
+      expect([store.needs.single.need, store.needs.single.question], [Need.question, q.question]);
+      const said = [
+        Pick('1', options: ['2']),
+        Pick('2', words: 'ax'),
+      ];
+      await expectLater(
+        store.reply(id, q, said.sublist(1)),
+        throwsA(isA<Failed>().having((f) => f.message, 'why', 'not everything is answered')),
+      );
+      await store.reply(id, q, said);
+      await until(() => m.agents[agent]!.ended == Outcome.completed);
+      expect(m.questions, isEmpty);
+      final used = json.decode(File('${mine.path}/used.jsonl').readAsStringSync().trim()) as Json;
+      expect(used['text'], contains('Where should it be kept?\n- Postgres\nWhat is it called?\n'));
+      expect(used['text'], contains('- in their own words: ax'));
+      expect(
+        m.agents[agent]!.items.map((i) => i.plain).join('|'),
+        contains('It asked, and you answered.\nWhere should it be kept?\nPostgres'),
+      );
+      await expectLater(
+        store.dismiss(id, q),
+        throwsA(isA<Failed>().having((f) => f.code, 'code', 'not_found')),
+      );
+      store.dispose();
+    });
+  }, skip: Platform.isWindows);
 }

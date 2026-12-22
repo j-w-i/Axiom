@@ -576,6 +576,9 @@ async fn harnesses_are_listed_without_being_run() {
     assert_eq!(of("claude").access, [Access::Read, Access::Work]);
     assert!(!of("claude").needs_trust);
     assert!(of("codex").program.is_none() && of("codex").problem.is_some());
+    // Which can ask their person: those that are given Axiom's tools by whatever they document.
+    let asks: Vec<&str> = all.iter().filter(|h| !h.asks).map(|h| h.id.as_str()).collect();
+    assert_eq!(asks, ["pi"]);
     assert!(!t.f.dir.path().join("bin/seen.json").exists());
 }
 
