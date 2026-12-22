@@ -8,7 +8,9 @@ use std::{
 };
 
 use axiom_journal::Unseen;
-use axiom_proto::{AgentId, Answerable, Body, Event, Need, RequestId, SessionId, Waits, limits};
+use axiom_proto::{
+    AgentId, Answerable, Body, Event, Need, QuestionId, RequestId, SessionId, Waits, limits,
+};
 use tokio::sync::watch;
 
 /// Of what is asked about, what is listed. Whoever answers sees all of it where it is asked.
@@ -17,14 +19,23 @@ const SHOWN: usize = 300;
 struct One {
     session: SessionId,
     agent: AgentId,
+    /// Whether it may do something, or something it wants to know.
+    name: Name,
     what: String,
     subject: String,
     at: u64,
 }
 
+/// By what it is answered.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Name {
+    Request(RequestId),
+    Question(QuestionId),
+}
+
 pub struct Waiting {
     /// By when they were asked.
-    all: Mutex<BTreeMap<(u64, RequestId), One>>,
+    all: Mutex<BTreeMap<(u64, Name), One>>,
     unseen: Mutex<BTreeMap<(SessionId, AgentId), Unseen>>,
     changed: watch::Sender<usize>,
 }
@@ -35,7 +46,7 @@ impl Default for Waiting {
 }
 
 impl Waiting {
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<(u64, RequestId), One>> {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<(u64, Name), One>> {
         self.all.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -64,7 +75,7 @@ impl Waiting {
         was
     }
 
-    fn said(&self, all: &BTreeMap<(u64, RequestId), One>) {
+    fn said(&self, all: &BTreeMap<(u64, Name), One>) {
         let n = all.len() + self.ends().len();
         // Also one for another: how many there are is not all that is asked after.
         let _ = self.changed.send_replace(n);
@@ -88,20 +99,36 @@ impl Waiting {
                     ..
                 } => {
                     let subject = begins(subject);
+                    let name = Name::Request(request.clone());
                     let one = One {
                         session: session.clone(),
                         agent: agent.clone(),
+                        name: name.clone(),
                         what: what.clone(),
                         subject,
                         at: e.at,
                     };
-                    all.insert((e.at, request.clone()), one);
+                    all.insert((e.at, name), one);
+                    changed = true;
+                }
+                Body::QuestionOpened { question, agent, asks, .. } => {
+                    let name = Name::Question(question.clone());
+                    let one = One {
+                        session: session.clone(),
+                        agent: agent.clone(),
+                        name: name.clone(),
+                        what: "wants to know".into(),
+                        subject: asks.first().map(|a| begins(&a.text)).unwrap_or_default(),
+                        at: e.at,
+                    };
+                    all.insert((e.at, name), one);
                     changed = true;
                 }
                 Body::RequestClosed { request, .. } => {
-                    let n = all.len();
-                    all.retain(|k, o| k.1 != *request || o.session != *session);
-                    changed |= all.len() != n;
+                    changed |= close(&mut all, session, &Name::Request(request.clone()));
+                }
+                Body::QuestionClosed { question, .. } => {
+                    changed |= close(&mut all, session, &Name::Question(question.clone()));
                 }
                 _ => {}
             }
@@ -124,7 +151,8 @@ impl Waiting {
     /// Who asked it.
     pub fn asked(&self, session: &SessionId, request: &RequestId) -> Option<AgentId> {
         let all = self.lock();
-        let one = all.iter().find(|(k, o)| k.1 == *request && o.session == *session);
+        let name = Name::Request(request.clone());
+        let one = all.iter().find(|(k, o)| k.1 == name && o.session == *session);
         one.map(|(_, o)| o.agent.clone())
     }
 
@@ -135,18 +163,28 @@ impl Waiting {
 
     /// The longest first. Names are the caller's to add.
     pub fn list(&self) -> Vec<Waits> {
-        let one = |(k, o): (&(u64, RequestId), &One)| Waits {
-            need: Need::Asks,
+        let one = |o: &One| Waits {
+            need: match o.name {
+                Name::Request(_) => Need::Asks,
+                Name::Question(_) => Need::Question,
+            },
             session: o.session.clone(),
             title: String::new(),
             agent: o.agent.clone(),
             name: String::new(),
-            request: Some(k.1.clone()),
+            request: match &o.name {
+                Name::Request(r) => Some(r.clone()),
+                Name::Question(_) => None,
+            },
+            question: match &o.name {
+                Name::Request(_) => None,
+                Name::Question(q) => Some(q.clone()),
+            },
             what: o.what.clone(),
             subject: o.subject.clone(),
             at: o.at,
         };
-        let mut out: Vec<Waits> = self.lock().iter().map(one).collect();
+        let mut out: Vec<Waits> = self.lock().values().map(one).collect();
         let mut ends: Vec<Unseen> = self.ends().values().cloned().collect();
         // What went wrong before what is only to be read.
         ends.sort_by_key(|u| (need(&u.kind) == Need::Finished, u.at));
@@ -157,12 +195,20 @@ impl Waiting {
             agent: u.agent,
             name: String::new(),
             request: None,
+            question: None,
             what: String::new(),
             subject: u.words,
             at: u.at,
         }));
         out
     }
+}
+
+/// Whether it was there.
+fn close(all: &mut BTreeMap<(u64, Name), One>, session: &SessionId, name: &Name) -> bool {
+    let n = all.len();
+    all.retain(|k, o| k.1 != *name || o.session != *session);
+    all.len() != n
 }
 
 pub const FINISHED: &str = "finished";

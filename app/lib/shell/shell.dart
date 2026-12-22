@@ -222,7 +222,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   /// What has waited longest after the one that is shown.
   void _nextRequest() {
-    final all = widget.store.needs.where((w) => w.need == Need.asks).toList();
+    final all = widget.store.needs.where((w) => w.open).toList();
     if (all.isEmpty) return;
     final m = widget.store.current;
     final agent = _agent ?? m?.agents.keys.firstOrNull;
@@ -349,7 +349,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         Command.smaller ||
         Command.usual => true,
         Command.next || Command.previous => s.sessions.length > 1,
-        Command.request => s.needs.any((w) => w.need == Need.asks),
+        Command.request => s.needs.any((w) => w.open),
         Command.stop || Command.findHere || Command.model || Command.access => _commands.can(c),
         _ => false,
       })
@@ -789,6 +789,9 @@ ActivityView? _activity(AgentModel a, HostStore s) {
   if (asks != null) {
     return ActivityView(AxIcon.shield, _upper(oneLine(literal(asks.opened.what), 60)));
   }
+  if (s.current?.questions.values.any((q) => q.agent == a.id) ?? false) {
+    return const ActivityView(AxIcon.comment, 'Wants to know something');
+  }
   if (a.ended == Outcome.failed) {
     return const ActivityView(AxIcon.warn, 'Stopped with an error', failed: true);
   }
@@ -1022,7 +1025,7 @@ class _Strip extends StatelessWidget {
     }
     final asks = [
       for (final w in needs)
-        if (w.need == Need.asks) w,
+        if (w.open) w,
     ];
     final stopped = [
       for (final w in needs)
@@ -1201,7 +1204,7 @@ class _Side extends StatelessWidget {
           ),
           for (final w in all)
             NeedsRow(
-              key: ValueKey((w.session, w.agent, w.request)),
+              key: ValueKey((w.session, w.agent, w.request, w.question)),
               agent: w.name.isEmpty ? 'An agent' : oneLine(literal(w.name), 40),
               what: switch (w.need) {
                 Need.failed => 'failed',
@@ -1215,6 +1218,7 @@ class _Side extends StatelessWidget {
                 _ => AgentState.asking,
               },
               subject: oneLine(literal(w.subject), 120),
+              words: w.need == Need.question,
               session: w.title.isEmpty ? 'Session' : oneLine(literal(w.title), 60),
               age: ageOf(w.at),
               onOpen: () => _then(() => onAnswer(w)),
@@ -1542,7 +1546,7 @@ class _Display extends StatelessWidget {
     final c = Ax.of(context).colors;
     final acts = a.access != null;
     if (_attended &&
-        store.needs.any((w) => w.session == session.id && w.agent == a.id && w.need != Need.asks)) {
+        store.needs.any((w) => w.session == session.id && w.agent == a.id && !w.open)) {
       WidgetsBinding.instance.addPostFrameCallback((_) => store.seen(session.id, a.id));
     }
     if (looks && acts && !a.apart) {

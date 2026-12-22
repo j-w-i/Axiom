@@ -128,6 +128,42 @@ fn main() -> Result<(), serde_json::Error> {
             ],
             text: Some("# P".into()),
         },
+        Body::QuestionOpened {
+            question: QuestionId("w_1".into()),
+            agent: AgentId("a_1".into()),
+            run: Some(RunId("r_1".into())),
+            asks: vec![
+                Ask {
+                    id: "1".into(),
+                    head: "Store".into(),
+                    text: "Which one?".into(),
+                    options: vec![
+                        AskOption {
+                            id: "1".into(),
+                            label: "SQLite".into(),
+                            detail: "One file".into(),
+                        },
+                        AskOption {
+                            id: "2".into(),
+                            label: "Postgres".into(),
+                            ..AskOption::default()
+                        },
+                    ],
+                    many: true,
+                    own: true,
+                },
+                Ask { id: "2".into(), text: "Its name?".into(), own: true, ..Ask::default() },
+            ],
+            digest: "d".into(),
+        },
+        Body::QuestionClosed {
+            question: QuestionId("w_1".into()),
+            how: questions::Closed::Answered,
+            said: vec![
+                Pick { id: "1".into(), options: vec!["2".into()], words: Some("or both".into()) },
+                Pick { id: "2".into(), options: vec![], words: Some("Axiom".into()) },
+            ],
+        },
     ];
     let cut = vec![
         Event {
@@ -478,6 +514,7 @@ fn main() -> Result<(), serde_json::Error> {
                 runs: vec!["anthropic".into(), "lm-studio".into()],
                 chosen: true,
                 install: Some("npm install -g @deepseek-ai/dsh@0.2.2-rc.5".into()),
+                asks: true,
             }])?,
         },
         Message::Ok {
@@ -509,6 +546,21 @@ fn main() -> Result<(), serde_json::Error> {
             })?,
         },
         Message::Open { open: "/w".into() },
+        Message::Ok {
+            id: 40,
+            result: serde_json::to_value([Waits {
+                need: Need::Question,
+                session: SessionId("s_1".into()),
+                title: "T".into(),
+                agent: AgentId("a_1".into()),
+                name: "Lead".into(),
+                request: None,
+                question: Some(QuestionId("w_1".into())),
+                what: "wants to know".into(),
+                subject: "Which one?".into(),
+                at: 7,
+            }])?,
+        },
     ] {
         println!("{}", serde_json::to_string(&m)?);
     }

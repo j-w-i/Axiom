@@ -11,15 +11,15 @@ use std::{
 
 use axiom_harness::{
     Answer, By, Caps, ChoiceKind, Diff, Done, Error, Event, Events, Frame, Frames, Gone, Handle,
-    Harness, KNOWN, Kind, Level, Lost, Name, Names, NotFound, Program, Progress, Prompts, Question,
-    Ready, Server, Settled, Site, Start, Took, Trust, Why, find, find::take,
+    Harness, Inquiry, KNOWN, Kind, Level, Lost, Name, Names, NotFound, Program, Progress, Prompts,
+    Question, Ready, Reply, Server, Settled, Site, Start, Took, Trust, Why, find, find::take,
 };
 use axiom_policy::{
     Access, Approval, Ask, Place, Reach, Unsandboxed, audit::Containment, rules::Decision,
 };
 use axiom_proto::{
     AgentState, Answerable, Body, HarnessInfo, ItemId, ItemKind, Lane, ModelInfo, Outcome,
-    Provenance, RequestId, RunId, Todo, TodoState, Usage, UsedOn, limits,
+    Provenance, QuestionId, RequestId, RunId, Todo, TodoState, Usage, UsedOn, limits,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -32,6 +32,7 @@ use crate::{
     copies,
     desk::Desk,
     programs::How,
+    questions::{self, Questions},
     said::{Deed, Ended, FROM_AGENT, FROM_AXIOM, Refused, Say, Word, said},
 };
 
@@ -176,6 +177,7 @@ impl Known {
             runs: self.runs.map(|r| r.providers()).unwrap_or_default(),
             chosen: false,
             install: self.install.filter(|_| missing).map(str::to_owned),
+            asks: self.runs.is_some() || self.harness.takes_tools(&Default::default()),
         }
     }
 
@@ -443,6 +445,9 @@ impl Worker {
             items: HashMap::new(),
             asked: JoinSet::new(),
             questions: HashMap::new(),
+            wants: self.floor.agents.questions(&self.floor.session.id),
+            wondered: JoinSet::new(),
+            wonders: HashMap::new(),
             slot: self.slot.clone(),
             model: self.setup.execution.model.clone(),
             runs_on: None,
@@ -556,6 +561,10 @@ struct Attempt {
     items: HashMap<String, Open>,
     asked: JoinSet<(String, RequestId, Ask, Option<Approval>)>,
     questions: HashMap<String, (AbortHandle, RequestId, Option<String>)>,
+    /// What it wants to know, by its own names: no approval is among these (SI-2).
+    wants: Questions,
+    wondered: JoinSet<(String, Option<Reply>)>,
+    wonders: HashMap<String, (AbortHandle, QuestionId)>,
     slot: Arc<Slot>,
     model: Option<String>,
     /// As it says.
@@ -631,6 +640,8 @@ impl Attempt {
         let r = self.work(&mut inbox, words, &mut cancel).await;
         self.asked.abort_all();
         while self.asked.join_next().await.is_some() {}
+        self.wondered.abort_all();
+        while self.wondered.join_next().await.is_some() {}
         let (outcome, error, gone) = match r {
             Ok(d) => (d.outcome, d.error, false),
             // Whether it still works on it is not known: it is ended.
@@ -877,6 +888,11 @@ impl Attempt {
                         self.answer(q, id, &ask, approval).await?;
                     }
                 }
+                Some(a) = self.wondered.join_next(), if !self.wondered.is_empty() => {
+                    if let Ok((q, r)) = a {
+                        self.known(q, r).await?;
+                    }
+                }
             }
         }
     }
@@ -914,6 +930,39 @@ impl Attempt {
         let closed = Body::RequestClosed { request: id, answer: words.into() };
         let standing = &self.slot.standing;
         Ok(standing.goes_on(&self.floor, &name, vec![Say::Event(closed)]).await?)
+    }
+
+    /// What a person said goes to who wanted to know.
+    async fn known(&mut self, q: String, r: Option<Reply>) -> Result<(), Stop> {
+        let Some((_, id)) = self.wonders.remove(&q) else { return Ok(()) };
+        // It may have stopped waiting this moment.
+        let heard = self.handle.reply(&q, r.clone().unwrap_or(Reply::Dismissed)).await.is_ok();
+        let name = id.0.clone();
+        let say = vec![questions::closed(id, r.as_ref(), heard)];
+        Ok(self.slot.standing.goes_on(&self.floor, &name, say).await?)
+    }
+
+    /// Something it wants to know goes to its person, whole, or is said not to have been asked.
+    async fn wonder(&mut self, q: Inquiry) -> Result<(), Stop> {
+        let Some(run) = self.run.clone() else {
+            let _ = self.handle.reply(&q.id, Reply::Dismissed).await;
+            return Ok(());
+        };
+        let mut open = match self.wants.open(&self.floor.agent, q.asks) {
+            Ok(o) => o,
+            Err(why) => {
+                let words = format!("{} wanted to ask something and was not let: {why}", self.name);
+                let _ = self.handle.reply(&q.id, Reply::Refused(why)).await;
+                return self.notice(&words).await;
+            }
+        };
+        let id = open.id.clone();
+        let say = vec![open.opened(&self.floor, Some(run))];
+        self.slot.standing.waits(&self.floor, &id.0, say).await?;
+        let name = q.id.clone();
+        let task = self.wondered.spawn(async move { (name, open.wait().await) });
+        self.wonders.insert(q.id, (task, id));
+        Ok(())
     }
 
     /// Tells the session what the program said.
@@ -988,6 +1037,17 @@ impl Attempt {
                     let closed = Body::RequestClosed { request, answer: answer.into() };
                     let standing = &self.slot.standing;
                     standing.goes_on(&self.floor, &name, vec![Say::Event(closed)]).await?;
+                }
+            }
+            Event::Wondered(q) => self.wonder(*q).await?,
+            Event::WonderClosed { id, how } => {
+                if how != Settled::Answered
+                    && let Some((task, question)) = self.wonders.remove(&id)
+                {
+                    task.abort();
+                    let name = question.0.clone();
+                    let say = vec![questions::closed(question, None, false)];
+                    self.slot.standing.goes_on(&self.floor, &name, say).await?;
                 }
             }
             Event::Usage(s) => {
@@ -1239,6 +1299,10 @@ impl Attempt {
         for (_, (task, request, _)) in self.questions.drain() {
             task.abort();
             say.push(Say::Event(Body::RequestClosed { request, answer: "expired".into() }));
+        }
+        for (_, (task, question)) in self.wonders.drain() {
+            task.abort();
+            say.push(questions::closed(question, None, false));
         }
         say
     }

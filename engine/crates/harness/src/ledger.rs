@@ -57,6 +57,7 @@ pub(crate) struct Ledger {
     /// Of those, the ones whose arguments, or whose diffs, as they are now were too long to keep.
     cut: BTreeSet<(String, bool)>,
     asked: BTreeSet<String>,
+    wondered: BTreeSet<String>,
     ended: BTreeSet<String>,
     order: VecDeque<String>,
 }
@@ -65,8 +66,9 @@ impl Ledger {
     pub fn turn(&self) -> bool {
         self.turn
     }
+    /// What waits for a person.
     pub fn asked(&self) -> usize {
-        self.asked.len()
+        self.asked.len() + self.wondered.len()
     }
     /// Whether all that was told of this tool call was kept, and could be shown.
     pub fn is_whole(&self, tool: &str) -> bool {
@@ -167,7 +169,7 @@ impl Ledger {
                 }
             }
             Event::Asked(q) => {
-                if self.asked.len() >= MOST_ASKED {
+                if self.asked() >= MOST_ASKED {
                     return Err(Flood("it asks too many things at once"));
                 }
                 if !self.is_over('q', &q.id) && self.asked.insert(q.id.clone()) {
@@ -178,6 +180,20 @@ impl Ledger {
                 if self.asked.remove(&id) {
                     self.over('q', &id);
                     out.push(Event::AskClosed { id, how });
+                }
+            }
+            Event::Wondered(q) => {
+                if self.asked() >= MOST_ASKED {
+                    return Err(Flood("it asks too many things at once"));
+                }
+                if !self.is_over('w', &q.id) && self.wondered.insert(q.id.clone()) {
+                    out.push(Event::Wondered(q));
+                }
+            }
+            Event::WonderClosed { id, how } => {
+                if self.wondered.remove(&id) {
+                    self.over('w', &id);
+                    out.push(Event::WonderClosed { id, how });
                 }
             }
             Event::Plan(p) => out.push(Event::Plan(bound_plan(p))),
@@ -267,6 +283,10 @@ impl Ledger {
             for id in std::mem::take(&mut self.asked) {
                 self.over('q', &id);
                 out.push(Event::AskClosed { id, how: Settled::Withdrawn });
+            }
+            for id in std::mem::take(&mut self.wondered) {
+                self.over('w', &id);
+                out.push(Event::WonderClosed { id, how: Settled::Withdrawn });
             }
         }
         self.turn = false;
@@ -378,6 +398,7 @@ pub(crate) fn weight(e: &Event) -> usize {
         Event::ToolEnded(t) => o(&t.output) + d(&t.diffs) + o(&t.error),
         Event::Plan(p) => o(&p.text) + p.steps.iter().map(|s| s.0.len()).sum::<usize>(),
         Event::Asked(q) => size(&q.subject) + o(&q.detail),
+        Event::Wondered(q) => axiom_proto::limits::encoded_len(&q.asks),
         Event::Unknown { raw, .. } => raw.len(),
         Event::Notice { text, .. } => text.len(),
         _ => 0,

@@ -10,7 +10,7 @@ use std::{
 use axiom_host::{client::Client, paths::Paths, signal};
 use axiom_proto::{
     Access, AgentId, Answer, Answerable, Body, Call, Event, Execution, ItemKind, Limit, Message,
-    Outcome, RequestId, RunId, SecretText, SessionId, Unit,
+    Outcome, QuestionId, RequestId, RunId, SecretText, SessionId, Unit,
 };
 use plain::{block, json, line};
 use serde_json::Value;
@@ -338,6 +338,11 @@ enum End {
         what: String,
         subject: String,
     },
+    /// It wants to know something: that is its person's to say, in the app.
+    Wonders {
+        question: QuestionId,
+        subject: String,
+    },
 }
 
 /// Follows one agent from what is said to it to the end of it.
@@ -360,6 +365,10 @@ impl Watch {
             }
             Body::RequestOpened { request, agent, what, subject, .. } if agent == self.agent => {
                 return Some(End::Asks { request, what, subject });
+            }
+            Body::QuestionOpened { question, agent, asks, .. } if agent == self.agent => {
+                let subject = asks.into_iter().map(|a| a.text).collect::<Vec<_>>().join(" / ");
+                return Some(End::Wonders { question, subject });
             }
             Body::RunEnded { run, outcome, error } if self.run.as_ref() == Some(&run) => {
                 self.run = None;
@@ -392,12 +401,16 @@ async fn waited(
         let waits = c.call(Call::Waiting {}).await?;
         let waits = waits.as_array().cloned().unwrap_or_default();
         let one = waits.iter().find(|x| {
-            x["need"] == "asks"
+            (x["need"] == "asks" || x["need"] == "question")
                 && x["session"] == session.0.as_str()
                 && x["agent"] == w.agent.0.as_str()
         });
         if let Some(x) = one {
             let text = |k: &str| x[k].as_str().unwrap_or_default().to_owned();
+            if x["need"] == "question" {
+                let question = QuestionId(text("question"));
+                return ends(&w, End::Wonders { question, subject: text("subject") }, compact);
+            }
             let (request, what) = (RequestId(text("request")), text("what"));
             return ends(&w, End::Asks { request, what, subject: text("subject") }, compact);
         }
@@ -421,7 +434,8 @@ async fn waited(
                     } else if w.run.is_some() {
                         end = None;
                     }
-                    let last = matches!(end, Some(End::Asks { .. })) || (end.is_some() && !queued);
+                    let last = matches!(end, Some(End::Asks { .. } | End::Wonders { .. }))
+                        || (end.is_some() && !queued);
                     if last && let Some(end) = end {
                         return ends(&w, end, compact);
                     }
@@ -445,7 +459,7 @@ fn ends(w: &Watch, end: End, compact: bool) -> Result<u8, Error> {
     let code = match &end {
         End::Ran(Outcome::Completed, _) => 0,
         End::Ran(..) => FAILED,
-        End::Asks { .. } => ASKS,
+        End::Asks { .. } | End::Wonders { .. } => ASKS,
     };
     if compact {
         let v = match &end {
@@ -454,6 +468,9 @@ fn ends(w: &Watch, end: End, compact: bool) -> Result<u8, Error> {
             }
             End::Asks { request, what, subject } => {
                 serde_json::json!({"request": request, "what": what, "subject": subject})
+            }
+            End::Wonders { question, subject } => {
+                serde_json::json!({"question": question, "subject": subject})
             }
         };
         writeln!(out, "{}", json(&serde_json::to_string(&v)?))?;
@@ -471,6 +488,10 @@ fn ends(w: &Watch, end: End, compact: bool) -> Result<u8, Error> {
             End::Asks { request, what, subject } => {
                 let (r, what, subject) = (line(&request.0), line(&what), line(&subject));
                 writeln!(io::stderr(), "axiom: a person is asked ({r}): {what}: {subject}")?;
+            }
+            End::Wonders { question, subject } => {
+                let (q, subject) = (line(&question.0), line(&subject));
+                writeln!(io::stderr(), "axiom: it wants to know something ({q}): {subject}")?;
             }
         }
     }
@@ -514,6 +535,16 @@ fn event(out: &mut impl Write, shown: &mut HashMap<String, String>, e: Event) ->
             writeln!(out, "? {}: {}{scope}", line(&what), line(&subject))?;
             if answerable == Answerable::Live && !digest.is_empty() {
                 writeln!(out, "  answer {} {}", line(&request.0), line(&digest))?;
+            }
+        }
+        // Nothing here answers it: it is answered where all of it is shown.
+        Body::QuestionOpened { question, asks, .. } => {
+            writeln!(out, "?? it wants to know ({}):", line(&question.0))?;
+            for a in asks {
+                writeln!(out, "   {}", line(&a.text))?;
+                for o in a.options {
+                    writeln!(out, "   - {}", line(&o.label))?;
+                }
             }
         }
         Body::AgentAdded { agent, name, .. } => {
@@ -588,6 +619,33 @@ mod tests {
         ] {
             assert_eq!(amount(most, unit), want);
         }
+    }
+
+    #[test]
+    fn what_it_wants_to_know_is_shown_with_its_options() {
+        let option = |l: &str| axiom_proto::AskOption { label: l.into(), ..Default::default() };
+        let asks = vec![axiom_proto::Ask {
+            text: "Which\none?".into(),
+            options: vec![option("A"), option("B\u{202e}")],
+            ..Default::default()
+        }];
+        let opened = Body::QuestionOpened {
+            question: QuestionId("w_1".into()),
+            agent: AgentId("a".into()),
+            run: None,
+            asks,
+            digest: "d".into(),
+        };
+        let mut w = Watch {
+            agent: AgentId("a".into()),
+            items: HashMap::new(),
+            said: String::new(),
+            run: None,
+        };
+        let want = "?? it wants to know (w_1):\n   Which\\none?\n   - A\n   - B\\u{202e}\n";
+        assert_eq!(screen(vec![opened.clone()]), want);
+        let ends = w.event(opened);
+        assert!(matches!(ends, Some(End::Wonders { subject, .. }) if subject == "Which\none?"));
     }
 
     #[test]

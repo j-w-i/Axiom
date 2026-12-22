@@ -71,13 +71,7 @@ fn how_it_is_started() {
             "--permission-mode dontAsk --permission-prompts none --tools Read,Glob,Grep --disallowedTools AskUserQuestion --strict-mcp-config",
         ],
     );
-    both(
-        Stdio,
-        Access::Ask,
-        &[
-            "--permission-mode default --permission-prompt-tool stdio --disallowedTools AskUserQuestion",
-        ],
-    );
+    both(Stdio, Access::Ask, &["--permission-mode default --permission-prompt-tool stdio"]);
     both(
         Refused,
         Access::Work,
@@ -811,4 +805,100 @@ fn the_effort_it_begins_with_is_as_its_page_says() {
     // Not one it says the model takes.
     assert_eq!(default_effort("opus", &["low".into(), "max".into()]), None);
     assert_eq!(default_effort("opus", &[]), None);
+}
+
+/// As its page has it (code.claude.com/docs/en/agent-sdk/user-input, read 2026-12-22): "Handle
+/// clarifying questions", the two questions of step 3 and the answer of "Response format".
+#[test]
+fn what_it_wants_to_know_is_answered_with_its_own_questions() {
+    let questions = json!([
+        {"question": "How should I format the output?", "header": "Format", "multiSelect": false, "options": [
+            {"label": "Summary", "description": "Brief overview"},
+            {"label": "Detailed", "description": "Full explanation"}]},
+        {"question": "Which sections should I include?", "header": "Sections", "multiSelect": true, "options": [
+            {"label": "Introduction", "description": "Opening context"},
+            {"label": "Conclusion", "description": "Final summary"}]}
+    ]);
+    let asks = |id: &str, questions: &Value| {
+        json!({"type": "control_request", "request_id": id, "request": {"subtype": "can_use_tool",
+            "tool_name": "AskUserQuestion", "input": {"questions": questions}, "tool_use_id": "tu"}})
+    };
+    let pick = |id: &str, options: &[&str], words: Option<&str>| axiom_proto::Pick {
+        id: id.into(),
+        options: options.iter().map(|o| (*o).to_owned()).collect(),
+        words: words.map(str::to_owned),
+    };
+    let mut d = at_work();
+    d.sent();
+    d.hear(asks("r1", &questions));
+    // Told again after a gap, the one that is open stands.
+    d.hear(asks("r1", &questions));
+    let e = d.events();
+    let [Event::Wondered(q)] = e.as_slice() else { panic!("{e:?}") };
+    assert_eq!(axiom_proto::questions::check(&q.asks), Ok(()));
+    let (a, b) = (&q.asks[0], &q.asks[1]);
+    assert_eq!((a.head.as_str(), a.many, a.own, a.options.len()), ("Format", false, true, 2));
+    assert_eq!((b.many, b.options[1].detail.as_str()), (true, "Final summary"));
+    // An answer to whether it may is none to this, nor the other way round (SI-2).
+    assert_eq!(d.choose(&q.id, "allow"), Err(Refused::NotAsked));
+    d.reply(&q.id, Reply::Said(vec![pick("1", &["1"], None), pick("2", &["1", "2"], None)]))
+        .unwrap();
+    let v = d.one();
+    assert_eq!(
+        (&v["type"], &v["response"]["request_id"]),
+        (&json!("control_response"), &json!("r1"))
+    );
+    let want = json!({"behavior": "allow", "updatedInput": {"questions": questions, "answers": {
+        "How should I format the output?": "Summary",
+        "Which sections should I include?": ["Introduction", "Conclusion"]}}});
+    assert_eq!(v["response"]["response"], want);
+    assert_eq!(d.reply(&q.id, Reply::Dismissed), Err(Refused::NotAsked));
+    // In own words; nothing; and what was not asked at all.
+    d.hear(asks("r2", &questions));
+    d.reply(
+        "q3",
+        Reply::Said(vec![pick("1", &[], Some("As a poem")), pick("2", &["2"], Some("and a joke"))]),
+    )
+    .unwrap();
+    let answers = &d.one()["response"]["response"]["updatedInput"]["answers"];
+    assert_eq!(answers["How should I format the output?"], "As a poem");
+    assert_eq!(answers["Which sections should I include?"], json!(["Conclusion", "and a joke"]));
+    d.hear(asks("r3", &questions));
+    d.reply("q4", Reply::Dismissed).unwrap();
+    let deny = json!({"behavior": "deny", "message": "The person did not answer; go on with your best judgement, or stop."});
+    assert_eq!(d.one()["response"]["response"], deny);
+    d.told();
+    d.hear(asks("r4", &json!([questions[0], questions[0]])));
+    assert_eq!(
+        d.one()["response"]["response"]["message"],
+        "It was not asked: two of the questions have the same text."
+    );
+    assert!(d.told().is_empty());
+    d.hear(asks("r5", &questions));
+    d.hear(json!({"type": "control_cancel_request", "request_id": "r5"}));
+    assert_eq!(d.told()[1..], ["known q6 Withdrawn"]);
+    // Its turn ends: nobody waits for an answer.
+    d.hear(asks("r6", &questions));
+    d.hear(result(json!({})));
+    assert_eq!(d.told()[1..], ["known q7 Withdrawn", "done Completed success"]);
+}
+
+/// In `dontAsk`, and where nobody answers, it is refused without a word to the client.
+#[test]
+fn it_wants_to_know_only_where_it_would_be_heard() {
+    use Prompts::{Refused, Stdio};
+    for (p, a, taken) in [
+        (Refused, Access::Read, true),
+        (Refused, Access::Work, true),
+        (Stdio, Access::Read, true),
+        (Stdio, Access::Ask, false),
+        (Stdio, Access::Work, false),
+    ] {
+        let args = launch(p, &start(a)).unwrap().args.join(" ");
+        assert_eq!(
+            args.contains("--disallowedTools AskUserQuestion"),
+            taken,
+            "{p:?} {a:?}: {args}"
+        );
+    }
 }

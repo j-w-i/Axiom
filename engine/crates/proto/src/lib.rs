@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod limits;
+pub mod questions;
 pub mod script;
+
+pub use questions::{Ask, AskOption, Pick};
 
 /// Raised when a change would be misread by the other side.
 pub const PROTOCOL: u32 = 1;
@@ -41,7 +44,7 @@ macro_rules! ids {
         }
     )*};
 }
-ids!(SessionId "s", AgentId "a", RunId "r", ItemId "i", RequestId "q");
+ids!(SessionId "s", AgentId "a", RunId "r", ItemId "i", RequestId "q", QuestionId "w");
 
 /// Sortable by creation time: milliseconds, then 64 random bits.
 fn fresh(prefix: &str) -> String {
@@ -398,6 +401,25 @@ pub enum Body {
     },
     #[serde(rename = "request.closed")]
     RequestClosed { request: RequestId, answer: String },
+    /// An agent asks its person something: no approval (SI-2), and nothing is allowed by an answer.
+    #[serde(rename = "question.opened")]
+    QuestionOpened {
+        question: QuestionId,
+        agent: AgentId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<RunId>,
+        asks: Vec<Ask>,
+        /// Names exactly these. Sent back with the answer.
+        digest: String,
+    },
+    #[serde(rename = "question.closed")]
+    QuestionClosed {
+        question: QuestionId,
+        how: questions::Closed,
+        /// If it was answered.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        said: Vec<Pick>,
+    },
     #[serde(rename = "usage")]
     Usage {
         agent: AgentId,
@@ -479,9 +501,11 @@ pub struct SessionInfo {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Need {
-    /// A question that is open.
+    /// A question that is open: may it do something.
     #[default]
     Asks,
+    /// It wants to know something, and allows nothing by it: `question`.
+    Question,
     /// Its run failed, and nobody has seen that.
     Failed,
     /// What it runs on is spent.
@@ -504,6 +528,8 @@ pub struct Waits {
     /// Of a question.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<RequestId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<QuestionId>,
     #[serde(default)]
     pub what: String,
     /// The beginning of what it is about. All of it is where it is asked, and is answered there.
@@ -1050,6 +1076,9 @@ pub struct HarnessInfo {
     /// version Axiom names. Axiom runs nothing of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<String>,
+    /// It can ask its person something, with Axiom's tool or its own, whatever its access.
+    #[serde(default, skip_serializing_if = "not")]
+    pub asks: bool,
 }
 
 /// How a program is started, as its person has said it, of it or of one account of it.
@@ -1377,6 +1406,18 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         words: Option<String>,
     },
+    /// A person answers what an agent wants to know. All of it, and only what was shown.
+    #[serde(rename = "question.answer")]
+    QuestionAnswer {
+        session: SessionId,
+        question: QuestionId,
+        /// The question's digest, as it was shown.
+        digest: String,
+        answers: Vec<Pick>,
+    },
+    /// A person puts it away: the agent hears that nobody answered.
+    #[serde(rename = "question.dismiss")]
+    QuestionDismiss { session: SessionId, question: QuestionId },
     /// A person has seen what an agent came to.
     #[serde(rename = "agent.seen")]
     Seen { session: SessionId, agent: AgentId },
@@ -1791,6 +1832,8 @@ pub const KNOWN: &[&str] = &[
     "item.ended",
     "request.opened",
     "request.closed",
+    "question.opened",
+    "question.closed",
     "usage",
     "todo",
 ];

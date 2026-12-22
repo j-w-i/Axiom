@@ -31,6 +31,7 @@ use crate::{
     mcp,
     paths::{Paths, private_dir, private_file},
     programs::{How, Programs, Said},
+    questions::Questions,
     said::{Deed, Ended, Refused, Say, Word},
     session::{self, Session},
     standing::Standing,
@@ -109,6 +110,8 @@ const WORKSPACES: u32 = 10_000;
 #[derive(Default)]
 struct Party {
     desk: Desk,
+    /// What its agents want to know. Another desk: nothing is allowed there.
+    questions: Questions,
     agents: HashMap<AgentId, Arc<Slot>>,
     /// Counts who has joined: those that can reach the others are told (`peers::news`).
     roster: watch::Sender<u64>,
@@ -219,6 +222,14 @@ pub trait Switch: Send + Sync {
         told: Told,
     ) -> Pin<Box<dyn Future<Output = Result<Took, WireError>> + Send>>;
     fn stop(&self, run: &RunId);
+    /// Says something to an agent as its person does. Under the same `key` it is said once.
+    fn say(
+        self: Arc<Self>,
+        session: SessionId,
+        agent: AgentId,
+        text: String,
+        key: String,
+    ) -> Pin<Box<dyn Future<Output = Result<(), WireError>> + Send>>;
     /// Adds an agent to the session, as a person would.
     fn add(
         self: Arc<Self>,
@@ -297,7 +308,7 @@ impl Slot {
 
 /// Forgetting costs no more than asking, and reading, once more.
 fn forget_idle(all: &mut HashMap<SessionId, Party>) {
-    all.retain(|_, p| !p.agents.values().all(Slot::idle));
+    all.retain(|_, p| !p.questions.none() || !p.agents.values().all(Slot::idle));
 }
 
 type Live = Option<Now>;
@@ -395,6 +406,15 @@ impl Agents {
 
     pub fn desk(&self, s: &SessionId) -> Desk {
         self.party(s, |p| p.desk.clone())
+    }
+
+    /// Whether an agent of any session waits to know something.
+    pub fn wonder(&self) -> bool {
+        self.parties().values().any(|p| !p.questions.none())
+    }
+
+    pub fn questions(&self, s: &SessionId) -> Questions {
+        self.party(s, |p| p.questions.clone())
     }
 
     pub fn slot(&self, s: &SessionId, a: &AgentId) -> Arc<Slot> {
@@ -625,8 +645,12 @@ impl Agents {
 
     /// Programs of delegated agents end.
     pub async fn end(&self) {
-        let slots: Vec<Arc<Slot>> =
-            self.parties().values().flat_map(|p| p.agents.values().cloned()).collect();
+        let slots: Vec<Arc<Slot>> = {
+            let all = self.parties();
+            // Those that are still open hold their session.
+            all.values().for_each(|p| p.questions.end());
+            all.values().flat_map(|p| p.agents.values().cloned()).collect()
+        };
         for s in slots {
             *s.attempt.lock().await = None;
             s.browser.end().await;
@@ -1263,6 +1287,11 @@ impl Slot {
     /// Of a delegated agent: its program runs.
     pub async fn has_program(&self) -> bool {
         self.attempt.lock().await.as_ref().is_some_and(|a| !a.is_closed())
+    }
+
+    /// The run it is in.
+    pub async fn run(&self) -> Option<RunId> {
+        self.live.lock().await.as_ref().filter(|n| !n.tx.is_closed()).map(|n| n.run.clone())
     }
 
     /// Whether it is in a run.

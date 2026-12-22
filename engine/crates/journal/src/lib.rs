@@ -6,8 +6,8 @@
 use std::{path::Path, time::Duration};
 
 use axiom_proto::{
-    AgentId, AgentState, Body, Event, ItemId, ItemKind, Outcome, RequestId, RunId, SessionId,
-    SessionInfo, limits,
+    AgentId, AgentState, Body, Event, ItemId, ItemKind, Outcome, QuestionId, RequestId, RunId,
+    SessionId, SessionInfo, limits, questions,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
@@ -112,6 +112,7 @@ const ITEM: i64 = 0;
 const REQUEST: i64 = 1;
 const RUN: i64 = 2;
 const AGENT: i64 = 3;
+const QUESTION: i64 = 4;
 
 /// The writer. There is one per file (the host holds a lock).
 pub struct Journal {
@@ -147,7 +148,9 @@ pub fn durability(b: &Body) -> Durability {
         | Body::RunStarted { .. }
         | Body::ItemStarted { kind: ItemKind::Prompt | ItemKind::Tool, .. }
         | Body::RequestOpened { .. }
-        | Body::RequestClosed { .. } => Durability::Intent,
+        | Body::RequestClosed { .. }
+        | Body::QuestionOpened { .. }
+        | Body::QuestionClosed { .. } => Durability::Intent,
         _ => Durability::Stream,
     }
 }
@@ -783,6 +786,11 @@ fn ending(db: &Connection, id: &SessionId, at: u64) -> Result<Option<(u64, Vec<E
             REQUEST => Body::RequestClosed { request: RequestId(it), answer: "expired".into() },
             RUN => Body::RunEnded { run: RunId(it), outcome: Outcome::Interrupted, error: None },
             AGENT => Body::AgentState { agent: AgentId(it), state: AgentState::Paused },
+            QUESTION => Body::QuestionClosed {
+                question: QuestionId(it),
+                how: questions::Closed::Expired,
+                said: vec![],
+            },
             k => return Err(Error::Damaged(format!("an open thing of kind {k}"))),
         };
         out.push(Event { seq: last + 1 + out.len() as u64, at, body });
@@ -846,6 +854,8 @@ fn track(db: &Connection, id: &SessionId, seq: u64, body: &Body) -> Result<()> {
         Body::ItemEnded { item, .. } => (ITEM, &item.0, false),
         Body::RequestOpened { request, .. } => (REQUEST, &request.0, true),
         Body::RequestClosed { request, .. } => (REQUEST, &request.0, false),
+        Body::QuestionOpened { question, .. } => (QUESTION, &question.0, true),
+        Body::QuestionClosed { question, .. } => (QUESTION, &question.0, false),
         Body::RunStarted { run, .. } => (RUN, &run.0, true),
         Body::RunEnded { run, .. } => (RUN, &run.0, false),
         Body::AgentState { agent, state } => {
@@ -971,6 +981,24 @@ mod tests {
                 Intent,
             ),
             (Body::RequestClosed { request: q, answer: "a".into() }, Intent),
+            (
+                Body::QuestionOpened {
+                    question: QuestionId("w".into()),
+                    agent: a.clone(),
+                    run: None,
+                    asks: vec![],
+                    digest: String::new(),
+                },
+                Intent,
+            ),
+            (
+                Body::QuestionClosed {
+                    question: QuestionId("w".into()),
+                    how: questions::Closed::Answered,
+                    said: vec![],
+                },
+                Intent,
+            ),
             (Body::AgentState { agent: a.clone(), state: AgentState::Running }, Stream),
             (
                 Body::Usage {

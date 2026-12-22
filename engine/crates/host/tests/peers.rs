@@ -13,35 +13,39 @@ use serde_json::{Value, json};
 use crate::common;
 use common::*;
 
-const FAKE: &str = env!("CARGO_BIN_EXE_host-fake-agent");
+pub(crate) const FAKE: &str = env!("CARGO_BIN_EXE_host-fake-agent");
 
-struct T {
-    f: Fixture,
-    c: Client,
-    s: SessionId,
-    log: Vec<Body>,
+pub(crate) struct T {
+    pub(crate) f: Fixture,
+    pub(crate) c: Client,
+    pub(crate) s: SessionId,
+    pub(crate) log: Vec<Body>,
     /// Whatever a person is asked, they allow, once; but what is asked of as this, they deny.
-    yes: bool,
-    no: Option<&'static str>,
-    programs: usize,
+    pub(crate) yes: bool,
+    pub(crate) no: Option<&'static str>,
+    pub(crate) programs: usize,
 }
 
 /// An agent, and the folder of its program: what it plays, what it heard, what it used.
-struct A {
-    id: AgentId,
-    dir: PathBuf,
+pub(crate) struct A {
+    pub(crate) id: AgentId,
+    pub(crate) dir: PathBuf,
 }
 
 impl T {
-    fn config(f: &Fixture) -> Config {
+    pub(crate) fn config(f: &Fixture) -> Config {
         let mut c = Config::new(f.paths.clone());
         c.home = Some(f.dir.path().join("home"));
         c.vault = Arc::new(MemoryVault::default());
         c.programs = Some(vec![f.dir.path().join("bin")]);
         c.bridge = Some(env!("CARGO_BIN_EXE_axiom-host").into());
+        // Where a test wants an agent not to wait long for its person.
+        if let Ok(ms) = std::fs::read_to_string(f.dir.path().join("patience")) {
+            c.patience = Duration::from_millis(ms.parse().unwrap());
+        }
         c
     }
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let f = fixture();
         for d in ["w", "home", "bin"] {
             std::fs::create_dir(f.dir.path().join(d)).unwrap();
@@ -58,7 +62,7 @@ impl T {
     /// An agent whose program, one of the person's own (0016), plays `script` the first time it is
     /// started. It asks before each change: that is all such a program may.
     /// A program of the person's own that plays `script`, and the harness it is known as.
-    async fn program(&mut self, script: &[Value]) -> (String, A) {
+    pub(crate) async fn program(&mut self, script: &[Value]) -> (String, A) {
         self.programs += 1;
         let dir = self.f.dir.path().join(format!("program{}", self.programs));
         std::fs::create_dir(&dir).unwrap();
@@ -78,7 +82,7 @@ impl T {
         let harness = self.c.call(call).await.unwrap()["harness"].as_str().unwrap().to_owned();
         (harness, a)
     }
-    async fn agent(&mut self, name: &str, script: &[Value]) -> A {
+    pub(crate) async fn agent(&mut self, name: &str, script: &[Value]) -> A {
         let (harness, a) = self.program(script).await;
         let execution = Execution { harness, ..Execution::default() };
         let call = Call::AgentAdd {
@@ -93,16 +97,16 @@ impl T {
         A { id: AgentId(v["agent"].as_str().unwrap().into()), ..a }
     }
     /// What its program plays the next time it is started; what it heard and used before is kept.
-    fn then(&self, a: &A, script: &[Value]) {
+    pub(crate) fn then(&self, a: &A, script: &[Value]) {
         let text: String = script.iter().map(|v| format!("{v}\n")).collect();
         std::fs::write(a.dir.join("script.jsonl"), text).unwrap();
     }
-    async fn prompt(&mut self, a: &A, text: &str) -> RunId {
+    pub(crate) async fn prompt(&mut self, a: &A, text: &str) -> RunId {
         let (session, agent) = (self.s.clone(), a.id.clone());
         let call = Call::Prompt { session, agent, text: text.into(), key: None };
         RunId(self.c.call(call).await.unwrap()["run"].as_str().unwrap().into())
     }
-    async fn take(&mut self, b: Body) {
+    pub(crate) async fn take(&mut self, b: Body) {
         if let Body::RequestOpened { request, digest, what, .. } = &b
             && self.yes
         {
@@ -111,7 +115,7 @@ impl T {
         }
         self.log.push(b);
     }
-    async fn until<R>(&mut self, mut f: impl FnMut(&Body) -> Option<R>) -> R {
+    pub(crate) async fn until<R>(&mut self, mut f: impl FnMut(&Body) -> Option<R>) -> R {
         loop {
             let m = self.c.next_within(Duration::from_secs(30)).await.unwrap();
             let Some(m) = m else { panic!("nothing more after {:#?}", self.log) };
@@ -127,7 +131,7 @@ impl T {
             }
         }
     }
-    async fn end_of(&mut self, run: &RunId) -> Outcome {
+    pub(crate) async fn end_of(&mut self, run: &RunId) -> Outcome {
         for b in &self.log {
             if let Body::RunEnded { run: r, outcome, .. } = b
                 && r == run
@@ -143,7 +147,7 @@ impl T {
         .await
     }
     /// The next run of an agent to end, after what has been seen.
-    async fn next_end(&mut self, a: &A) -> Outcome {
+    pub(crate) async fn next_end(&mut self, a: &A) -> Outcome {
         let mut mine: Option<RunId> = None;
         let id = a.id.clone();
         self.until(|b| match b {
@@ -156,7 +160,7 @@ impl T {
         })
         .await
     }
-    async fn question(&mut self) -> (RequestId, String, String, String) {
+    pub(crate) async fn question(&mut self) -> (RequestId, String, String, String) {
         self.until(|b| match b {
             Body::RequestOpened { request, digest, subject, scope, .. } => {
                 Some((request.clone(), digest.clone(), subject.clone(), scope.clone()))
@@ -165,12 +169,12 @@ impl T {
         })
         .await
     }
-    async fn answer(&mut self, request: RequestId, answer: Answer, digest: String) {
+    pub(crate) async fn answer(&mut self, request: RequestId, answer: Answer, digest: String) {
         let call = Call::Answer { session: self.s.clone(), request, answer, digest, words: None };
         self.c.call(call).await.unwrap();
     }
     /// What is said meanwhile, for a while.
-    async fn hear_for(&mut self, d: Duration) {
+    pub(crate) async fn hear_for(&mut self, d: Duration) {
         let until = tokio::time::Instant::now() + d;
         loop {
             let left = until.saturating_duration_since(tokio::time::Instant::now());
@@ -185,7 +189,7 @@ impl T {
         }
     }
     /// Nothing more begins by itself. What a person is asked meanwhile is answered.
-    async fn still(&mut self) {
+    pub(crate) async fn still(&mut self) {
         self.hear_for(Duration::from_millis(900)).await;
         let since = std::time::Instant::now();
         while self.c.call(Call::Status {}).await.unwrap()["runs"] != 0 {
@@ -194,12 +198,12 @@ impl T {
         }
         self.hear_for(Duration::from_millis(50)).await;
     }
-    async fn restart(&mut self) {
+    pub(crate) async fn restart(&mut self) {
         self.c.call(Call::Shutdown { force: true }).await.unwrap();
         self.again().await;
     }
     /// After the host has gone.
-    async fn again(&mut self) {
+    pub(crate) async fn again(&mut self) {
         while self.f.paths.token().exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -210,26 +214,26 @@ impl T {
         self.c.call(Call::Follow { session: self.s.clone(), after }).await.unwrap();
     }
     /// Runs of an agent that have begun.
-    fn runs(&self, a: &A) -> usize {
+    pub(crate) fn runs(&self, a: &A) -> usize {
         let of = |b: &&Body| matches!(b, Body::RunStarted { agent, .. } if *agent == a.id);
         self.log.iter().filter(of).count()
     }
-    fn audit_of(v: Value) -> Vec<axiom_policy::audit::Entry> {
+    pub(crate) fn audit_of(v: Value) -> Vec<axiom_policy::audit::Entry> {
         serde_json::from_value(v).unwrap()
     }
 }
 
 impl A {
     /// All its program was told, over all its starts.
-    fn heard(&self) -> String {
+    pub(crate) fn heard(&self) -> String {
         std::fs::read_to_string(self.dir.join("heard.jsonl")).unwrap_or_default()
     }
     /// How often its program was told `what`.
-    fn told(&self, what: &str) -> usize {
+    pub(crate) fn told(&self, what: &str) -> usize {
         self.heard().matches(what).count()
     }
     /// What it was answered by Axiom's tool, in order.
-    fn used(&self) -> Vec<(String, bool)> {
+    pub(crate) fn used(&self) -> Vec<(String, bool)> {
         let all = std::fs::read_to_string(self.dir.join("used.jsonl")).unwrap_or_default();
         let one = |l: &str| {
             let v: Value = serde_json::from_str(l).unwrap();
@@ -238,17 +242,17 @@ impl A {
         all.lines().map(one).collect()
     }
     /// What it was answered last.
-    fn last(&self) -> String {
+    pub(crate) fn last(&self) -> String {
         self.used().pop().map(|u| u.0).unwrap_or_default()
     }
-    fn started(&self) -> bool {
+    pub(crate) fn started(&self) -> bool {
         self.dir.join("seen.json").exists()
     }
 }
 
 // What a program plays.
 
-fn acp(more: &[Value]) -> Vec<Value> {
+pub(crate) fn acp(more: &[Value]) -> Vec<Value> {
     let mut all = vec![
         json!({"hear": {"method": "initialize"}}),
         json!({"say": {"jsonrpc": "2.0", "id": 0, "result": {"protocolVersion": 1, "agentCapabilities": {}}}}),
@@ -259,55 +263,55 @@ fn acp(more: &[Value]) -> Vec<Value> {
     all
 }
 /// Its next prompt, which says exactly `text`.
-fn hear(text: &str) -> Value {
+pub(crate) fn hear(text: &str) -> Value {
     json!({"hear": {"method": "session/prompt", "params": {"prompt": [{"type": "text", "text": text}]}}, "as": "p"})
 }
 /// Its next prompt, whatever it says.
-fn prompted() -> Value {
+pub(crate) fn prompted() -> Value {
     json!({"hear": {"method": "session/prompt"}, "as": "p"})
 }
-fn words(t: &str) -> Value {
+pub(crate) fn words(t: &str) -> Value {
     json!({"say": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update":
         {"sessionUpdate": "agent_message_chunk", "messageId": t, "content": {"type": "text", "text": t}}}}})
 }
 /// The end of the turn it was prompted to.
-fn done() -> Value {
+pub(crate) fn done() -> Value {
     json!({"say": {"jsonrpc": "2.0", "id": "$p/id", "result": {"stopReason": "end_turn"}}})
 }
 /// A turn: whatever it is told, it does `steps`.
-fn turn(steps: &[Value]) -> Vec<Value> {
+pub(crate) fn turn(steps: &[Value]) -> Vec<Value> {
     let mut all = vec![prompted()];
     all.extend_from_slice(steps);
     all.push(done());
     all
 }
 /// It works until it is stopped, and then it is.
-fn stopped() -> [Value; 2] {
+pub(crate) fn stopped() -> [Value; 2] {
     [
         json!({"until": {"method": "session/cancel"}}),
         json!({"say": {"jsonrpc": "2.0", "id": "$p/id", "result": {"stopReason": "cancelled"}}}),
     ]
 }
 /// It answers its prompt with an error.
-fn fails(words: &str) -> Value {
+pub(crate) fn fails(words: &str) -> Value {
     json!({"say": {"jsonrpc": "2.0", "id": "$p/id", "error": {"code": -32603, "message": words}}})
 }
-fn sleep(ms: u64) -> Value {
+pub(crate) fn sleep(ms: u64) -> Value {
     json!({"sleep": ms})
 }
 /// Axiom's `agent` tool, through the server it was given.
-fn uses(args: Value) -> Value {
+pub(crate) fn uses(args: Value) -> Value {
     json!({"mcp": {"name": "agent", "arguments": args}})
 }
-fn tell(name: &str, text: &str) -> Value {
+pub(crate) fn tell(name: &str, text: &str) -> Value {
     uses(json!({"do": "tell", "name": name, "text": text}))
 }
-fn wait() -> Value {
+pub(crate) fn wait() -> Value {
     uses(json!({"do": "wait", "seconds": 20}))
 }
 
 /// The agents added to the session, by name: who started each, and whether it works apart.
-fn added(log: &[Body]) -> Vec<(String, Option<AgentId>, Option<Access>, bool)> {
+pub(crate) fn added(log: &[Body]) -> Vec<(String, Option<AgentId>, Option<Access>, bool)> {
     let of = |b: &Body| match b {
         Body::AgentAdded { name, parent, access, apart, .. } => {
             Some((name.clone(), parent.clone(), *access, *apart))
@@ -406,7 +410,7 @@ fn acp2(more: &[Value]) -> Vec<Value> {
 
 impl T {
     /// Until `a` says something in the run it is in.
-    async fn at_work(&mut self, a: &A) {
+    pub(crate) async fn at_work(&mut self, a: &A) {
         let id = a.id.clone();
         self.until(|b| match b {
             Body::ItemStarted { agent, kind: ItemKind::Prose, .. } if *agent == id => Some(()),
@@ -1176,7 +1180,7 @@ async fn who_stops_an_agent_leaves_what_a_person_gave_another() {
 }
 
 /// The state an agent was last said to be in.
-fn last_state(log: &[Body], a: &A) -> Option<AgentState> {
+pub(crate) fn last_state(log: &[Body], a: &A) -> Option<AgentState> {
     log.iter().rev().find_map(|b| match b {
         Body::AgentState { agent, state } if *agent == a.id => Some(*state),
         _ => None,

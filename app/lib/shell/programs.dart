@@ -216,6 +216,7 @@ class _ProgramsPartState extends State<ProgramsPart> {
     final said = _said(h.id);
     final parts = [
       if (h.own) 'your own',
+      if (h.asks) 'can ask you questions',
       if (h.program case final p?) oneLine(literal(p), 80),
       if (said != null && said.vars.isNotEmpty)
         said.vars.length == 1 ? '1 variable' : '${said.vars.length} variables',

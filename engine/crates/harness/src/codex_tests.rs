@@ -700,7 +700,6 @@ fn questions_that_are_not_put_to_anyone() {
     assert_eq!(d.one()["result"], json!({"action": "decline", "content": null}));
     assert_eq!(d.told(), ["notice Warning: Not asked: an MCP server wants to know: Your key?"]);
     for m in [
-        "item/tool/requestUserInput",
         "item/tool/call",
         "account/chatgptAuthTokens/refresh",
         "attestation/generate",
@@ -753,4 +752,55 @@ fn how_it_may_be_started() {
         s.trust = Trust::Withheld;
         assert!(matches!(launch(&s), Err(Error::Untrusted)));
     }
+}
+
+/// As `ToolRequestUserInputParams.json` and `ToolRequestUserInputResponse.json` of its repository
+/// have it, read 2026-12-22.
+#[test]
+fn what_it_wants_to_know() {
+    let m = "item/tool/requestUserInput";
+    let one = json!({"id": "db", "header": "Store", "question": "Which one?", "isOther": true,
+        "options": [{"label": "SQLite (Recommended)", "description": "One file"}, {"label": "Postgres", "description": "A server"}]});
+    let free =
+        json!({"id": "name", "header": "Name", "question": "What is it called?", "options": null});
+    let pick = |id: &str, options: &[&str], words: Option<&str>| axiom_proto::Pick {
+        id: id.into(),
+        options: options.iter().map(|o| (*o).to_owned()).collect(),
+        words: words.map(str::to_owned),
+    };
+    let all = json!({"isBlocking": true, "turnId": "t1", "questions": [one, free]});
+    let mut d = at_work();
+    d.hear(ask(m, json!(1), all.clone()));
+    let e = d.events();
+    let [Event::Wondered(q)] = e.as_slice() else { panic!("{e:?}") };
+    assert_eq!(axiom_proto::questions::check(&q.asks), Ok(()));
+    assert_eq!((q.asks[0].id.as_str(), q.asks[0].own, q.asks[0].many), ("db", true, false));
+    assert_eq!((q.asks[1].own, q.asks[1].options.len()), (true, 0));
+    assert_eq!(d.choose(&q.id, "accept"), Err(Refused::NotAsked));
+    d.reply(&q.id, Reply::Said(vec![pick("db", &["2"], None), pick("name", &[], Some("Axiom"))]))
+        .unwrap();
+    let want =
+        json!({"answers": {"db": {"answers": ["Postgres"]}, "name": {"answers": ["Axiom"]}}});
+    assert_eq!(d.one(), json!({"id": 1, "result": want}));
+    d.hear(ask(m, json!(2), all.clone()));
+    d.reply("q2", Reply::Dismissed).unwrap();
+    assert_eq!(d.one(), json!({"id": 2, "result": {"answers": {}}}));
+    d.hear(ask(m, json!(3), all.clone()));
+    d.reply("q3", Reply::Refused("too long".into())).unwrap();
+    assert_eq!(d.one()["error"], json!({"code": -32602, "message": "too long"}));
+    d.hear(ask(m, json!(4), all.clone()));
+    d.told();
+    d.hear(note("serverRequest/resolved", json!({"requestId": 4})));
+    assert_eq!(d.told(), ["known q4 Withdrawn"]);
+    // A secret is not asked for: what is said is read by its model (SI-3).
+    let mut secret = all;
+    secret["questions"][1]["isSecret"] = json!(true);
+    d.hear(ask(m, json!(5), secret));
+    assert_eq!(d.one()["error"]["message"], "a secret is not asked for here");
+    assert_eq!(
+        d.told(),
+        [
+            "notice Warning: Not asked: Codex wants to know something secret. Give it to Codex itself."
+        ]
+    );
 }

@@ -130,6 +130,20 @@ class AgentModel extends ChangeNotifier {
     );
   }
 
+  /// What it wanted to know stays in the conversation, with what was said to it.
+  void _heard(QuestionOpened q, Put how, List<Pick> said) {
+    final asked = [for (final x in q.asks) x.text].join('\n');
+    items.add(
+      ItemModel('${q.question} said', id, q.run ?? '', ItemKind.notice, '', null)
+        ..outcome = Outcome.completed
+        .._ended = switch (how) {
+          Put.answered => 'It asked, and you answered.\n${saidOf(q.asks, said)}',
+          Put.dismissed => 'It asked, and you did not answer.\n$asked',
+          _ => 'It asked, and no longer waits for an answer.\n$asked',
+        },
+    );
+  }
+
   /// What its person has said to it, the last first, the same only once in a row.
   List<String> get said {
     final all = <String>[];
@@ -170,6 +184,9 @@ class SessionModel extends ChangeNotifier {
   final Map<String, ItemModel> _open = {};
   final Map<String, String> _runs = {};
   final Map<String, RequestModel> requests = {};
+
+  /// What agents want to know, that is open. None of [requests] (SI-2).
+  final Map<String, QuestionOpened> questions = {};
 
   void apply(List<Event> events) {
     final items = <ItemModel>{}, touched = <AgentModel>{};
@@ -296,6 +313,16 @@ class SessionModel extends ChangeNotifier {
         return true;
       case RequestClosed(:final request):
         requests.remove(request);
+        return true;
+      case final QuestionOpened b:
+        questions[b.question] = b;
+        return true;
+      case QuestionClosed(:final question, :final how, :final said):
+        final q = questions.remove(question);
+        if (agents[q?.agent] case final a?) {
+          a._heard(q!, how, said);
+          touched.add(a);
+        }
         return true;
       case UsageReported(:final agent, :final usage, :final provenance, :final cut):
         // An answer that broke off says nothing of how full the context is.

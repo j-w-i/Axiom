@@ -33,7 +33,7 @@ use crate::{
     paths::{Lock, Paths, Same, private_dir, private_file},
     peers,
     programs::{Programs, Said},
-    replay,
+    questions, replay,
     said::{self, Deed, Word},
     session::{Joined, Opened, Refused, Say, Session, encode, lines},
     store::Store,
@@ -80,6 +80,8 @@ pub struct Config {
     pub vault: Arc<dyn Vault>,
     /// The shell a person's terminals run; `None`: theirs, as `SHELL` says, if it is the system's.
     pub shell: Option<PathBuf>,
+    /// How long an agent waits in the tool `ask` for its answer, before it goes on without.
+    pub patience: Duration,
 }
 impl Config {
     pub fn new(paths: Paths) -> Self {
@@ -97,6 +99,7 @@ impl Config {
             bridge: None,
             vault: Arc::new(MemoryVault::default()),
             shell: None,
+            patience: questions::PATIENCE,
         }
     }
 }
@@ -559,7 +562,8 @@ async fn idle(st: &State) {
     };
     loop {
         let changed = st.changed.notified();
-        let quiet = st.connections.load(Relaxed) == 0 && st.runs().quiet();
+        // A question that waits for its person would be lost with the host.
+        let quiet = st.connections.load(Relaxed) == 0 && st.runs().quiet() && !st.agents.wonder();
         if quiet {
             tokio::select! {
                 () = tokio::time::sleep(d) => return,
@@ -1560,6 +1564,7 @@ async fn start(
             (outcome, error, text) = (e.outcome, e.error, last);
             let stopped = *cancel.borrow();
             if stopped {
+                st.agents.questions(&session).forget(&agent);
                 forgive(&st, &s, &agent, &setup.name, &slot).await;
             }
             if !slot.after(&mut inbox, stopped).await {
@@ -1620,6 +1625,17 @@ impl Switch for State {
             })
         })
     }
+    fn say(
+        self: Arc<Self>,
+        session: SessionId,
+        agent: AgentId,
+        text: String,
+        key: String,
+    ) -> Pin<Box<dyn Future<Output = Result<(), WireError>> + Send>> {
+        Box::pin(
+            async move { prompt(&self, session, agent, text, Some(key), None).await.map(drop) },
+        )
+    }
     fn stop(&self, run: &RunId) {
         if let Some((_, c)) = self.runs().live.get(run) {
             let _ = c.send(true);
@@ -1640,7 +1656,7 @@ impl Switch for State {
 /// (0017). A browser only where one can be started.
 fn specs() -> Vec<axiom_tools::Spec> {
     let browser = cfg!(unix).then(axiom_tools::browse::spec);
-    peers::specs().into_iter().chain(browser).collect()
+    peers::specs().into_iter().chain(questions::specs()).chain(browser).collect()
 }
 
 pub fn tool_names() -> Vec<String> {
@@ -1676,7 +1692,13 @@ async fn by_peer(
     let s = st.open(&session).await?;
     let floor =
         agents::Floor { agents: st.agents.clone(), store: st.store.clone(), session: s, agent };
-    let o = peers::call(&floor, &st.agents.desk(&session), &args).await;
+    let o = match tool.as_str() {
+        questions::TOOL => {
+            let all = st.agents.questions(&session);
+            questions::call(&floor, &all, &args, st.cfg.patience).await
+        }
+        _ => peers::call(&floor, &st.agents.desk(&session), &args).await,
+    };
     Ok(json!({"ok": o.ok, "text": o.text}))
 }
 
@@ -1958,6 +1980,14 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                 let text = format!("I said no to what you asked for: {words}");
                 prompt(st, session, agent, text, None, None).await?;
             }
+            Ok(json!({}))
+        }
+        Call::QuestionAnswer { session, question, digest, answers } => {
+            st.agents.questions(&session).answer(&question, &digest, answers)?;
+            Ok(json!({}))
+        }
+        Call::QuestionDismiss { session, question } => {
+            st.agents.questions(&session).dismiss(&question)?;
             Ok(json!({}))
         }
         Call::Connections {} => {

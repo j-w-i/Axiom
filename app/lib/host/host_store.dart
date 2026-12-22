@@ -286,7 +286,7 @@ class HostStore extends ChangeNotifier {
     final link = _link;
     if (link == null) return;
     for (final w in needs) {
-      if (w.session != session || w.agent != agent || w.need == Need.asks) continue;
+      if (w.session != session || w.agent != agent || w.open) continue;
       // Said once; the host says when it is gone.
       if (!_seen.add((session, agent, w.at))) continue;
       unawaited(
@@ -832,6 +832,18 @@ class HostStore extends ChangeNotifier {
         'digest': r.digest,
         'words': ?words,
       });
+
+  /// To what an agent wants to know: one for each thing it asked.
+  Future<void> reply(String session, QuestionOpened q, List<Pick> said) =>
+      _live.call('question.answer', {
+        'session': session,
+        'question': q.question,
+        'digest': q.digest,
+        'answers': [for (final p in said) p.encode()],
+      });
+
+  Future<void> dismiss(String session, QuestionOpened q) =>
+      _live.call('question.dismiss', {'session': session, 'question': q.question});
 
   Future<void> cancel(String session, String run) =>
       _live.call('run.cancel', {'session': session, 'run': run});

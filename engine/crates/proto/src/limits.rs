@@ -228,6 +228,8 @@ impl Body {
                 }
                 clip_opt(text, PLAN);
             }
+            // Whole, or refused where they are made: `questions::check`, `questions::answers`.
+            Body::QuestionOpened { .. } | Body::QuestionClosed { .. } => {}
             Body::RequestOpened { .. } | Body::AgentState { .. } | Body::RunStarted { .. } => {}
         }
     }

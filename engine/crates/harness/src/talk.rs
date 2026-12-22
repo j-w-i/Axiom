@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use crate::{
-    event::{Answer, By, Done, Event, Level, Probe, Refused, Took, Why},
+    event::{Answer, By, Done, Event, Level, Probe, Refused, Reply, Took, Why},
     frames::shown,
 };
 
@@ -58,6 +58,10 @@ pub(crate) trait Talk: Send {
     fn heard(&mut self, v: Value, o: &mut Out);
     fn prompt(&mut self, text: &str, by: By, o: &mut Out) -> Result<Took, Refused>;
     fn answer(&mut self, id: &str, a: &Answer, o: &mut Out) -> Result<(), Refused>;
+    /// What a person said to what it wants to know.
+    fn reply(&mut self, _id: &str, _r: &Reply, _o: &mut Out) -> Result<(), Refused> {
+        Err(Refused::NotAsked)
+    }
     /// Asks for the turn to end. Whether it could be asked.
     fn interrupt(&mut self, o: &mut Out) -> bool;
     /// The last words before its input is closed.
