@@ -350,3 +350,23 @@ fn what_is_at_work_is_not_forgotten() {
     t.end(&first, Outcome::Completed);
     assert_eq!(t.all.now(&k.id).unwrap().at, utc("2026-12-20T09:00"));
 }
+
+/// One for a single time comes, or is said to be missed, wherever the computer went and however long
+/// it was away: it does not stay on for ever, and the host with it.
+#[test]
+fn a_single_time_is_not_lost() {
+    let t = T::new("2026-12-23T22:30");
+    t.set(once("2026-12-24", 9, 0));
+    // Where it is nine already, for half an hour.
+    *t.clock.1.lock().unwrap() = zone("Australia/Sydney");
+    assert_eq!(t.all.list()[0].next, Some(utc("2026-12-23T22:00")));
+    let due = t.all.due().unwrap();
+    assert_eq!((due.len(), due[0].at), (1, utc("2026-12-23T22:00")));
+    assert!(!t.all.list()[0].on && t.all.due().unwrap().is_empty());
+
+    let t = T::new("2026-12-23T22:30");
+    t.set(once("2026-12-24", 9, 0));
+    t.clock.to("2028-12-24T09:00");
+    assert!(t.all.due().unwrap().is_empty());
+    assert_eq!((t.past(), t.all.list()[0].on), (vec![(Came::Missed, None, 0)], false));
+}

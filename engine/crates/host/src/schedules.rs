@@ -117,7 +117,11 @@ fn next(when: &When, zone: &TimeZone, anchor: u64, after: u64) -> Option<u64> {
 
 /// The last time it came after `after` and until `now`, and how many times it did before that.
 fn last(when: &When, zone: &TimeZone, anchor: u64, after: u64, now: u64) -> Option<(u64, u32)> {
-    let mut at = next(when, zone, anchor, after.max(now.saturating_sub(COUNTED)))?;
+    let from = match when {
+        When::Once { .. } => after,
+        _ => after.max(now.saturating_sub(COUNTED)),
+    };
+    let mut at = next(when, zone, anchor, from)?;
     if at > now {
         return None;
     }
@@ -306,7 +310,7 @@ impl Schedules {
     }
 
     fn shown(&self, k: &Kept, zone: &TimeZone) -> ScheduleInfo {
-        let at = || next(&k.info.what.when, zone, k.anchor, k.after);
+        let at = || next(&k.info.what.when, zone, k.anchor, k.since());
         ScheduleInfo { next: if k.info.on { at() } else { None }, ..k.info.clone() }
     }
 
@@ -415,7 +419,7 @@ impl Schedules {
     /// then does not begin it twice.
     pub fn due(&self) -> Result<Vec<Due>, WireError> {
         let (now, zone) = (self.clock.now(), self.clock.zone());
-        let came = |k: &Kept| last(&k.info.what.when, &zone, k.anchor, k.after, now);
+        let came = |k: &Kept| last(&k.info.what.when, &zone, k.anchor, k.since(), now);
         // The clock was wrong when it was set or came last.
         let wrong = |k: &Kept| k.after > now + DAY;
         if !self.lock().iter().any(|k| k.info.on && (wrong(k) || came(k).is_some())) {
@@ -449,7 +453,7 @@ impl Schedules {
         let (now, zone) = (self.clock.now(), self.clock.zone());
         let all = self.lock();
         let on = all.iter().filter(|k| k.info.on);
-        on.filter_map(|k| next(&k.info.what.when, &zone, k.anchor, k.after))
+        on.filter_map(|k| next(&k.info.what.when, &zone, k.anchor, k.since()))
             .map(|t| Duration::from_millis(t.saturating_sub(now)))
             .min()
     }
