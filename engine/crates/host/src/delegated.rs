@@ -587,11 +587,13 @@ struct Words {
     /// All there have been, by when they came: nothing is told twice.
     came: HashMap<ItemId, usize>,
 }
+    /// So many have come.
+    n: usize,
 
 impl Words {
     fn new(now: Vec<(ItemId, String)>) -> Self {
-        let came = now.iter().enumerate().map(|(n, w)| (w.0.clone(), n)).collect();
-        Self { now, later: Vec::new(), came }
+        let came: HashMap<_, _> = now.iter().enumerate().map(|(n, w)| (w.0.clone(), n)).collect();
+        Self { n: now.len(), now, later: Vec::new(), came }
     }
 
     /// One has come, or is wanted now after all. The chain it brings, if it is to be told now.
@@ -606,12 +608,26 @@ impl Words {
         if self.came.contains_key(&item) {
             return None;
         }
-        self.came.insert(item.clone(), self.came.len());
+        self.came.insert(item.clone(), self.n);
+        self.n += 1;
         if after { &mut self.later } else { &mut self.now }.push((item, w.text));
         w.chain.filter(|_| !after)
     }
 
     /// The turn is over: all of them, in the order in which they came.
+    /// Those that wait for the end of the turn no longer are let go: a turn may be long, and what is
+    /// taken back in it is not held until it is over. One that is wanted now comes once more.
+    fn only(&mut self, waits: &HashSet<ItemId>) {
+        let Self { later, came, .. } = self;
+        later.retain(|(i, _)| {
+            let stays = waits.contains(i);
+            if !stays {
+                came.remove(i);
+            }
+            stays
+        });
+    }
+
     fn turned(&mut self) {
         self.now.append(&mut self.later);
         self.now.sort_by_key(|w| self.came.get(&w.0).copied());
@@ -901,6 +917,7 @@ impl Attempt {
                 Some(w) = inbox.recv(), if !stopping && words.now.is_empty() => {
                     let after = self.after(&w);
                     self.asked_by(words.put(w, after));
+                    words.only(&self.slot.later());
                     // One that takes one thing at a time is not even asked: it is told what waits
                     // after this turn, and until then it can be taken back.
                     if words.now.is_empty() || self.steer == Steer::No {
@@ -1524,4 +1541,43 @@ fn result(diffs: &[Diff], error: Option<&str>) -> Option<Value> {
         out.insert("diff".into(), json!(text));
     }
     (!out.is_empty()).then_some(Value::Object(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word(n: usize) -> Word {
+        let text = format!("w{n}");
+        Word { text, item: Some(ItemId(n.to_string())), shown: None, chain: None, key: None }
+    }
+
+    #[test]
+    fn what_is_taken_back_in_a_turn_is_not_held_until_it_is_over() {
+        let mut w = Words::new(vec![(ItemId("first".into()), "first".into())]);
+        w.now.clear();
+        let mut waits = HashSet::new();
+        for n in 0..100 {
+            w.only(&waits);
+            // Every tenth stays.
+            waits.retain(|i: &ItemId| i.0.ends_with('0'));
+            waits.insert(ItemId(n.to_string()));
+            w.put(word(n), true);
+        }
+        assert!(w.later.len() <= 12 && w.came.len() <= 13, "{}", w.later.len());
+        // Wanted now after all: it comes again, whether it was let go meanwhile or not.
+        waits.remove(&ItemId("90".into()));
+        w.put(word(80), false);
+        w.only(&waits);
+        w.put(word(90), false);
+        let texts = |w: &Words| w.now.iter().map(|w| w.1.clone()).collect::<Vec<_>>();
+        assert_eq!(texts(&w), ["w80", "w90"]);
+        w.now.clear();
+        w.put(word(100), true);
+        w.turned();
+        assert_eq!(
+            texts(&w),
+            ["w0", "w10", "w20", "w30", "w40", "w50", "w60", "w70", "w99", "w100"]
+        );
+    }
 }
