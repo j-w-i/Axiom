@@ -28,7 +28,7 @@ use crate::{
     connections::{Connections, MemoryVault, Vault},
     copies,
     faults::{Access, Faults},
-    files,
+    files, find,
     import::{self, Of},
     links, log,
     net::{self, Boxed, Listener},
@@ -1238,6 +1238,7 @@ fn slow(c: &Call) -> bool {
             | Call::ImportLook { .. }
             | Call::ImportBring { .. }
             | Call::ImportOriginal { .. }
+            | Call::SessionSearch { .. }
     )
 }
 
@@ -2157,6 +2158,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             st.arranging.told();
             Ok(json!({ "session": id }))
         }
+        Call::SessionSearch { words, limit } => value(find::search(&st.store, words, limit).await?),
         Call::SessionTitle { session, title } => {
             let titled = arranged::titled(&st.store, &session, title).await?;
             said(st, &session, vec![Say::Event(titled)]).await?;

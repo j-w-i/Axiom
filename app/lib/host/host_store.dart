@@ -12,6 +12,7 @@ import 'git.dart';
 import 'link.dart';
 import 'proto.dart';
 import 'schedule.dart';
+import 'search.dart';
 import 'session_model.dart';
 
 /// Where the host keeps its files. Mirrors `paths.rs`.
@@ -278,6 +279,10 @@ class HostStore extends ChangeNotifier {
     await refresh().catchError((Object _) {});
     return before;
   }
+
+  /// Looks for words in all sessions, also in those that are not in [sessions].
+  Future<Searched> search(String words) async =>
+      Searched.decode((await _live.call('session.search', {'words': words}))! as Json);
 
   /// After how many days without a word sessions are set aside by themselves; null: they are not.
   Future<int?> asideAfter() async => ((await _live.call('session.rule'))! as Json)['days'] as int?;

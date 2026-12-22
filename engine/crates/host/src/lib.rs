@@ -18,6 +18,7 @@ mod desk;
 mod editor;
 mod faults;
 mod files;
+mod find;
 mod folders;
 mod handed;
 pub mod hidden;

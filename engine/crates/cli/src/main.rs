@@ -25,6 +25,7 @@ const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for eac
   axiom status
   axiom limits                                  what the host keeps everything to
   axiom sessions
+  axiom find WORDS                              in what sessions are called and what was said
   axiom plans                                   how much of each account's plan is used
   axiom waiting                                 what waits for a person
   axiom new TITLE [WORKSPACE]
@@ -172,6 +173,7 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
         ["status"] => Call::Status {},
         ["limits"] => Call::Limits {},
         ["sessions"] => Call::list(),
+        ["find", words] => Call::SessionSearch { words: words.into(), limit: None },
         ["plans"] => Call::AccountLimits {},
         ["waiting"] => Call::Waiting {},
         ["continue", s, a, run, ref rest @ ..] if rest.iter().all(|r| *r == "--anew") => {

@@ -17,6 +17,7 @@ pub mod questions;
 mod quota;
 mod schedules;
 pub mod script;
+mod search;
 pub mod terminal;
 mod told;
 
@@ -26,6 +27,7 @@ pub use import::*;
 pub use prompts::{Hears, Moment};
 pub use quota::{AccountLimits, LimitStop, PlanWindow, WindowKind};
 pub use schedules::*;
+pub use search::{FoundSaid, FoundSession, MOST_HITS, SEARCH_WORDS, SNIPPET, Searched};
 pub use told::{Continued, Why};
 
 pub use questions::{Ask, AskOption, Pick};
@@ -1284,6 +1286,14 @@ pub enum Call {
         title: String,
         #[serde(default)]
         workspace: Option<String>,
+    },
+    /// Looks for words in all sessions: what they are called, and what was said in them. At most
+    /// `limit` of each, [`MOST_HITS`] if nothing is said. Answers with [`Searched`].
+    #[serde(rename = "session.search")]
+    SessionSearch {
+        words: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
     },
     /// Names a session, from 1 to [`limits::TITLE`] bytes; with no words, it has the name again that
     /// it was made with.

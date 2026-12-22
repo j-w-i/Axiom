@@ -12,6 +12,7 @@ use axiom_proto::{
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
 mod arranged;
+mod search;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -53,7 +54,7 @@ impl Error {
     }
 }
 
-const SCHEMA: i64 = 6;
+const SCHEMA: i64 = 7;
 /// How long opening waits for another process.
 const OPENING: Duration = Duration::from_secs(1);
 /// How long a read does. It needs to only while another process recovers the file.
@@ -122,6 +123,7 @@ const QUESTION: i64 = 4;
 /// The writer. There is one per file (the host holds a lock).
 pub struct Journal {
     db: Connection,
+    walk: search::Walk,
     #[cfg(test)]
     synced: Vec<i64>,
 }
@@ -243,11 +245,15 @@ impl Journal {
             if v < 6 {
                 tx.execute_batch(arranged::TABLE)?;
             }
+            if v < 7 {
+                tx.execute_batch(search::TABLES)?;
+            }
             tx.pragma_update(None, "user_version", SCHEMA)?;
             tx.commit()?;
         }
         Ok(Self {
             db,
+            walk: search::Walk::default(),
             #[cfg(test)]
             synced: Vec::new(),
         })
@@ -383,6 +389,7 @@ impl Journal {
             .optional()?
             .ok_or_else(|| Error::NoSession(id.clone()))?;
         let mut want = have;
+        let mut notes = Vec::new();
         {
             let mut put = tx.prepare_cached(
                 "insert into event(session, seq, at, delta_of, body) values(?,?,?,?,?)",
@@ -405,6 +412,7 @@ impl Journal {
                     }
                     _ => {}
                 }
+                notes.extend(search::note(&tx, id, e.at, &e.body)?);
                 track(&tx, id, e.seq, &e.body)?;
                 put.execute(params![
                     id.0,
@@ -421,6 +429,7 @@ impl Journal {
             )?
             .execute(params![as_i64(last.seq), worked.map(|e| as_i64(e.at)), id.0])?;
         }
+        search::keep(&tx, id, &notes)?;
         tx.commit()?;
         Ok(())
     }
