@@ -17,6 +17,7 @@ mod editor;
 mod faults;
 mod files;
 mod folders;
+mod import;
 mod limits;
 mod log;
 pub mod mcp;
@@ -34,6 +35,7 @@ mod store;
 #[cfg(unix)]
 mod terminals;
 mod texts;
+mod transcripts;
 pub mod vault;
 mod waiting;
 

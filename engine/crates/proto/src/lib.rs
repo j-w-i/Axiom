@@ -6,8 +6,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod import;
 pub mod limits;
 pub mod script;
+
+pub use import::*;
 
 /// Raised when a change would be misread by the other side.
 pub const PROTOCOL: u32 = 1;
@@ -436,6 +439,9 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
     },
+    /// Where the beginning of the session is from (decision 0026).
+    #[serde(rename = "session.brought")]
+    SessionBrought(Box<BroughtIn>),
     /// Something newer than this build.
     #[serde(untagged)]
     Unknown(Value),
@@ -1584,6 +1590,34 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<u64>,
     },
+    /// The conversations a program of the person's own (`claude`, `codex`; `account`: another
+    /// account of it) has of a folder: a [`Looked`]. Its files are read for that, now and only then
+    /// (decision 0026).
+    #[serde(rename = "import.look")]
+    ImportLook {
+        folder: String,
+        program: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+    },
+    /// Brings some of them in, each as a session of the folder whose agent goes on with it: an array
+    /// of [`Brought`]. One that is here already is not brought in again.
+    #[serde(rename = "import.bring")]
+    ImportBring {
+        folder: String,
+        program: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+        ids: Vec<String>,
+        /// Of the agents, as in `agent.add`.
+        access: Access,
+        #[serde(default)]
+        trust: bool,
+    },
+    /// Whether the program's own file of what was brought in is still as it was: an [`Original`], or
+    /// `null` where there is none, or its agent has gone on with it here.
+    #[serde(rename = "import.original")]
+    ImportOriginal { session: SessionId },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1798,6 +1832,7 @@ pub const KNOWN: &[&str] = &[
     "request.closed",
     "usage",
     "todo",
+    "session.brought",
 ];
 
 impl Body {
