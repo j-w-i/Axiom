@@ -491,6 +491,7 @@ mod tests {
             name: String::new(),
             args: None,
             args_cut: 0,
+            key: None,
         })
     }
     fn text(i: &str, t: impl Into<String>) -> Say {

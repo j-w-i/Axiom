@@ -416,23 +416,58 @@ impl Journal {
     }
 
     /// What a person said has gone to who hears it. Those that still waited: what is not among them
-    /// was taken back, and is not to be told.
+    /// was taken back, and is not to be told. Each with its place, for [`Self::unheard`].
     pub fn heard(
         &mut self,
         id: &SessionId,
         agent: &AgentId,
         items: &[ItemId],
-    ) -> Result<Vec<ItemId>> {
+    ) -> Result<Vec<(u64, ItemId)>> {
         self.commit(Durability::Intent, |j| {
-            let mut q =
-                j.db.prepare_cached("delete from pending where session=? and agent=? and item=?")?;
+            let mut q = j.db.prepare_cached(
+                "delete from pending where session=? and agent=? and item=? returning n",
+            )?;
             let mut waited = Vec::new();
             for i in items {
-                if q.execute(params![id.0, agent.0, i.0])? > 0 {
-                    waited.push(i.clone());
+                let n = q.query_row(params![id.0, agent.0, i.0], |r| r.get(0)).optional()?;
+                if let Some(n) = n {
+                    waited.push((as_u64(n), i.clone()));
                 }
             }
             Ok(waited)
+        })
+    }
+
+    /// It was not heard after all: it waits again, where it stood. What was said since comes after.
+    pub fn unheard(
+        &mut self,
+        id: &SessionId,
+        agent: &AgentId,
+        items: &[(u64, ItemId, String)],
+    ) -> Result<()> {
+        self.commit(Durability::Intent, |j| {
+            let mut free = j.db.prepare_cached(
+                "select not exists(select 1 from pending where session=? and agent=? and n=?)",
+            )?;
+            let mut put = j.db.prepare_cached(
+                "insert into pending(session, agent, n, item, body) values(?1, ?2, ?3, ?4, ?5)",
+            )?;
+            // The last number is given again once its owner is gone: whoever has it moves up, with
+            // all behind it.
+            let mut up = j.db.prepare_cached(
+                "update pending set n = -n - 1 where session=? and agent=? and n>=?",
+            )?;
+            let mut there = j
+                .db
+                .prepare_cached("update pending set n = -n where session=? and agent=? and n<0")?;
+            for (n, item, body) in items {
+                if !free.query_row(params![id.0, agent.0, as_i64(*n)], |r| r.get::<_, bool>(0))? {
+                    up.execute(params![id.0, agent.0, as_i64(*n)])?;
+                    there.execute(params![id.0, agent.0])?;
+                }
+                put.execute(params![id.0, agent.0, as_i64(*n), item.0, body])?;
+            }
+            Ok(())
         })
     }
 
@@ -663,6 +698,21 @@ impl Reader {
             .prepare_cached("select body from frame where session=? and agent=? order by n")?;
         let rows = q.query_map(params![id.0, agent.0], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The last events of a session that hold `words`, the last first; looked for in the last
+    /// `among` of them.
+    pub fn last_with(&self, id: &SessionId, words: &str, among: u32) -> Result<Vec<Body>> {
+        let mut q = self.db.prepare_cached(
+            "select body from (select body from event where session=? order by seq desc limit ?)
+             where instr(body, ?) > 0",
+        )?;
+        let mut rows = q.query(params![id.0, among, words])?;
+        let mut all = Vec::new();
+        while let Some(r) = rows.next()? {
+            all.extend(decode(r.get_ref(0)?.as_str().unwrap_or_default()));
+        }
+        Ok(all)
     }
 
     /// What a person said to an agent that it has not heard, in order.
@@ -926,6 +976,7 @@ mod tests {
             name: String::new(),
             args: None,
             args_cut: 0,
+            key: None,
         };
         vec![
             (Body::SessionTitled { title: "t".into() }, Intent),

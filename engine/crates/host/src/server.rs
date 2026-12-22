@@ -33,6 +33,7 @@ use crate::{
     paths::{Lock, Paths, Same, private_dir, private_file},
     peers,
     programs::{Programs, Said},
+    prompts::{self, Before},
     replay,
     said::{self, Deed, Word},
     session::{Joined, Opened, Refused, Say, Session, encode, lines},
@@ -1098,6 +1099,8 @@ fn slow(c: &Call) -> bool {
             | Call::CopyBack { .. }
             | Call::CopyRenew { .. }
             | Call::CopyRemove { .. }
+            // It waits for what is being told.
+            | Call::PromptTake { .. }
             | Call::ConnectionAdd { .. }
             | Call::ConnectionRemove { .. }
             | Call::FileRead { .. }
@@ -1221,7 +1224,9 @@ async fn person(
 
 /// What is said to an agent whose copy of the folder is made, or looked through, first.
 async fn copies_first(st: &Arc<State>, c: &Call) -> bool {
-    let Call::Prompt { session, agent, .. } = c else { return false };
+    let (Call::Prompt { session, agent, .. } | Call::PromptNow { session, agent, .. }) = c else {
+        return false;
+    };
     let s = setup(st, session, agent).await;
     s.is_ok_and(|s| s.apart.is_some())
 }
@@ -1235,6 +1240,7 @@ async fn prompt(
     agent: AgentId,
     text: String,
     key: Option<String>,
+    when: When,
     told: Option<Told>,
 ) -> Result<Value, WireError> {
     let slot = st.agents.slot(&session, &agent);
@@ -1248,18 +1254,51 @@ async fn prompt(
     if let Some(v) = key.as_deref().and_then(|k| slot.answered(k)) {
         return Ok(v);
     }
+    // Not remembered: it may have been said to a host of before.
+    if let Some(k) = &key
+        && let Some(b) = prompts::before(&st.store, &slot, &session, &agent, k).await?
+    {
+        match b {
+            Before::Said(run) => {
+                let answer = json!({ "run": run, "queued": false });
+                slot.remember(k.clone(), answer.clone());
+                return Ok(answer);
+            }
+            // It is said anew, in another item.
+            Before::Lost(item) => {
+                let agent = agent.clone();
+                said(st, &session, vec![Say::Event(Body::PromptTaken { agent, item })]).await?;
+            }
+        }
+    }
+    let after = when == When::After;
     let turnstile = match spoken {
         Spoken::Heard(ear) => {
+            // They leave the way that is bounded by itself.
+            if after && slot.later().len() >= agents::INBOX {
+                return Err(WireError::new(
+                    ErrorCode::Busy,
+                    "the agent has as much to hear as it may",
+                ));
+            }
             // In the journal, and waiting to be heard, before it is said to be.
             let item = ItemId::new();
             let show = shown.as_ref().map_or(&text, |s| &s.1);
             // What it does once it has it is at the asking of those who told it (SI-23).
             let chain = told.map(|t| t.chain.into_iter().chain([agent.clone()]).collect());
-            said(st, &session, said::said(&item, &ear.run, &agent, show, &by)).await?;
+            said(
+                st,
+                &session,
+                said::said(&item, &ear.run, &agent, show, &by, key.as_deref(), after),
+            )
+            .await?;
             st.store
                 .put_pending(session, agent, item.clone(), text.clone())
                 .await
                 .map_err(|e| internal(e.to_string()))?;
+            if after {
+                slot.later().insert(item.clone());
+            }
             let answer = json!({ "run": ear.tell(text, item, chain), "queued": true });
             if let Some(k) = key {
                 slot.remember(k, answer.clone());
@@ -1272,9 +1311,54 @@ async fn prompt(
         slot.wakes.store(0, Relaxed);
     }
     let chain = told.map(|t| t.chain).unwrap_or_default();
-    let word = Word { text, item: None, shown, chain: None };
+    let word = Word { text, item: None, shown, chain: None, key: key.clone() };
     let run = start(st, session, agent, turnstile, Opening::Said { word, key, chain }).await?;
     Ok(json!({ "run": run, "queued": false }))
+}
+
+/// Takes back what a person said and the agent has not heard.
+async fn take(
+    st: &Arc<State>,
+    session: SessionId,
+    agent: AgentId,
+    item: ItemId,
+) -> Result<Value, WireError> {
+    let slot = st.agents.slot(&session, &agent);
+    let r = prompts::take(&st.store, &slot, &session, &agent, &item).await;
+    let word = match &r {
+        Ok(_) => Body::PromptTaken { agent, item },
+        // Whoever asks has it as waiting still: a mark that a host of before left.
+        Err(e) if e.code == ErrorCode::Heard => Body::PromptHeard { agent, items: vec![item] },
+        Err(_) => return r.map(Value::from),
+    };
+    said(st, &session, vec![Say::Event(word)]).await?;
+    Ok(json!({ "text": r? }))
+}
+
+/// Says what waits as soon as it can be heard: to one that is not at work, at once.
+async fn now(
+    st: &Arc<State>,
+    session: SessionId,
+    agent: AgentId,
+    item: ItemId,
+) -> Result<Value, WireError> {
+    let slot = st.agents.slot(&session, &agent);
+    let spoken = slot.speak().await?;
+    let text = prompts::waits(&st.store, &slot, &session, &agent, &item).await?;
+    let run = match spoken {
+        Spoken::Heard(ear) => {
+            let was = slot.later().remove(&item);
+            if was {
+                said(st, &session, vec![agents::waiting(&agent, &item, false)]).await?;
+            }
+            ear.tell(text, item, None)
+        }
+        Spoken::Start(turnstile) => {
+            slot.wakes.store(0, Relaxed);
+            start(st, session, agent, turnstile, Opening::Waits).await?
+        }
+    };
+    Ok(json!({ "run": run }))
 }
 
 /// Adds an agent to a session; those of it that can reach the others are told.
@@ -1329,6 +1413,8 @@ enum Opening {
     Said { word: Word, key: Option<String>, chain: Vec<AgentId> },
     /// What others have come to is told to it.
     Told,
+    /// A person has what they said before and it has not heard said to it now.
+    Waits,
 }
 
 /// Runs of an agent that others' ends may begin, one after another, with no person in between.
@@ -1452,12 +1538,18 @@ async fn start(
     let s = st.open(&session).await?;
     let run = RunId::new();
     let (live, cancel) = Live::new(st, &session, &run)?;
+    let anew = matches!(opening, Opening::Waits);
     let (word, key) = match opening {
         Opening::Said { word, key, chain } => {
             let mut now = slot.chain.lock().unwrap_or_else(PoisonError::into_inner);
             *now = chain;
             now.push(agent.clone());
             (Some(word), key)
+        }
+        Opening::Waits => {
+            let mut now = slot.chain.lock().unwrap_or_else(PoisonError::into_inner);
+            *now = vec![agent.clone()];
+            (None, None)
         }
         // As deep as it was when it told them.
         Opening::Told => {
@@ -1490,16 +1582,18 @@ async fn start(
             setup = copies::ready(a, &st.store, &session, &agent, setup.clone(), c).await?;
             // What is taken in here is answered.
             let owed = collect(&st, &session, &agent, &slot).await?;
-            if word.is_none() && owed.is_empty() {
+            if word.is_none() && owed.is_empty() && !anew {
                 return Err(agents::bad("there is nothing to tell it"));
             }
+            // What waits is told it as it begins.
+            slot.later().clear();
             let rx = turnstile.enter(&run, &cancel);
             let mut a =
                 agents::Worker::load(&st.agents, &st.store, s.clone(), &agent, &setup, rx).await?;
             // In the order in which it is told.
-            let owed = owed
-                .into_iter()
-                .flat_map(|(item, by, show)| said::said(&item, &run, &agent, &show, &by));
+            let owed = owed.into_iter().flat_map(|(item, by, show)| {
+                said::said(&item, &run, &agent, &show, &by, None, false)
+            });
             a.begin(&run, owed.collect(), word).await.map_err(refused)?;
             Ok(a)
         };
@@ -1531,7 +1625,11 @@ async fn start(
                     st.stop(&r);
                 }
             }
-            if !slot.after(&mut inbox, stopped).await {
+            let waits = async {
+                let all = st.store.pending(session.clone(), agent.clone()).await;
+                all.map_or(true, |a| !a.is_empty())
+            };
+            if !slot.after(&mut inbox, stopped, waits).await {
                 break;
             }
             // What was said too late for that run begins another, from what is kept: whatever
@@ -1582,7 +1680,7 @@ impl Switch for State {
     ) -> Pin<Box<dyn Future<Output = Result<RunId, WireError>> + Send>> {
         Box::pin(async move {
             let text = said::from_agent(&told.by, &told.text);
-            let v = prompt(&self, session, agent, text, None, Some(told)).await?;
+            let v = prompt(&self, session, agent, text, None, When::Now, Some(told)).await?;
             Ok(RunId(v["run"].as_str().unwrap_or_default().to_owned()))
         })
     }
@@ -1903,15 +2001,17 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             st.open.send_replace(path);
             Ok(json!({ "windows": windows }))
         }
-        Call::Prompt { session, agent, text, key } => {
+        Call::Prompt { session, agent, text, key, when } => {
             if key.as_ref().is_some_and(|k| k.len() > KEY) {
                 return Err(agents::bad("a prompt's name has at most 100 bytes"));
             }
             if text.trim().is_empty() || limits::text_len(&text) > limits::TEXT {
                 return Err(agents::bad("what is said has between 1 byte and 1 MiB"));
             }
-            prompt(st, session, agent, text, key, None).await
+            prompt(st, session, agent, text, key, when.unwrap_or_default(), None).await
         }
+        Call::PromptTake { session, agent, item } => take(st, session, agent, item).await,
+        Call::PromptNow { session, agent, item } => now(st, session, agent, item).await,
         Call::Answer { session, request, answer, digest, words } => {
             let words = words.filter(|w| !w.trim().is_empty());
             let asked = st.waiting.asked(&session, &request);
@@ -1922,7 +2022,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                 && st.agents.slot(&session, &agent).has_program().await
             {
                 let text = format!("I said no to what you asked for: {words}");
-                prompt(st, session, agent, text, None, None).await?;
+                prompt(st, session, agent, text, None, When::Now, None).await?;
             }
             Ok(json!({}))
         }
@@ -2366,6 +2466,7 @@ mod tests {
             name: String::new(),
             args: None,
             args_cut: 0,
+            key: None,
         })
     }
 

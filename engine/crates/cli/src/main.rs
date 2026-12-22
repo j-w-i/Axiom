@@ -9,8 +9,8 @@ use std::{
 
 use axiom_host::{client::Client, paths::Paths, signal};
 use axiom_proto::{
-    Access, AgentId, Answer, Answerable, Body, Call, Event, Execution, ItemKind, Limit, Message,
-    Outcome, RequestId, RunId, SecretText, SessionId, Unit,
+    Access, AgentId, Answer, Answerable, Body, Call, Event, Execution, ItemId, ItemKind, Limit,
+    Message, Outcome, RequestId, RunId, SecretText, SessionId, Unit, When,
 };
 use plain::{block, json, line};
 use serde_json::Value;
@@ -40,6 +40,10 @@ const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for eac
   axiom say [--wait] SESSION AGENT TEXT         --wait: prints the answer, and ends with
                                                 0 done, 2 failed or cut short,
                                                 3 a person is asked; 1 as ever
+  axiom say --after SESSION AGENT TEXT          to be heard when its turn is over
+  axiom take SESSION AGENT ITEM                 back what it has not heard (axiom follow says
+                                                which); prints it
+  axiom now SESSION AGENT ITEM                  what waits is to be heard as soon as it can be
   axiom open FOLDER                             in the window, ready for a new session
   axiom answer SESSION REQUEST DIGEST once|session|deny
   axiom cancel SESSION RUN
@@ -189,6 +193,24 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
             agent: AgentId(agent.into()),
             text: text.into(),
             key: None,
+            when: None,
+        },
+        ["say", "--after", s, agent, text] => Call::Prompt {
+            session: SessionId(s.into()),
+            agent: AgentId(agent.into()),
+            text: text.into(),
+            key: None,
+            when: Some(When::After),
+        },
+        ["take", s, agent, item] => Call::PromptTake {
+            session: SessionId(s.into()),
+            agent: AgentId(agent.into()),
+            item: ItemId(item.into()),
+        },
+        ["now", s, agent, item] => Call::PromptNow {
+            session: SessionId(s.into()),
+            agent: AgentId(agent.into()),
+            item: ItemId(item.into()),
         },
         ["answer", s, r, digest, a] => Call::Answer {
             session: SessionId(s.into()),
@@ -519,6 +541,13 @@ fn event(out: &mut impl Write, shown: &mut HashMap<String, String>, e: Event) ->
         Body::AgentAdded { agent, name, .. } => {
             writeln!(out, "+ {} {}", line(&agent.0), line(&name))?;
         }
+        Body::PromptWaits { item, .. } => writeln!(out, "-- waits {}", line(&item.0))?,
+        Body::PromptHeard { items, .. } => {
+            for i in items {
+                writeln!(out, "-- heard {}", line(&i.0))?;
+            }
+        }
+        Body::PromptTaken { item, .. } => writeln!(out, "-- taken back {}", line(&item.0))?,
         Body::RunStarted { run, .. } => writeln!(out, "-- run {}", line(&run.0))?,
         _ => {}
     }

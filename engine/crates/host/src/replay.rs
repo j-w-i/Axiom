@@ -179,6 +179,7 @@ impl Player {
                         name,
                         args,
                         args_cut: 0,
+                        key: None,
                     })
                 }
                 Act::Text { item, text } => match items.get(&item) {

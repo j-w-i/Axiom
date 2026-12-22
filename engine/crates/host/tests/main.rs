@@ -10,6 +10,7 @@ mod files;
 mod host;
 mod live;
 mod peers;
+mod prompts;
 mod terminals;
 mod texts;
 mod trouble;

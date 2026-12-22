@@ -59,6 +59,7 @@ fn main() -> Result<(), serde_json::Error> {
             name: "read".into(),
             args: Some(json!({"path": "x"})),
             args_cut: 0,
+            key: None,
         },
         Body::ItemDelta { item: i.clone(), text: "tö\n\"k\"".into() },
         Body::ItemEnded {
@@ -141,6 +142,7 @@ fn main() -> Result<(), serde_json::Error> {
                 name: "write".into(),
                 args: None,
                 args_cut: 300_000,
+                key: None,
             },
         },
         Event {
@@ -155,6 +157,26 @@ fn main() -> Result<(), serde_json::Error> {
             },
         },
     ];
+    let (agent, item) = (AgentId("a_1".into()), ItemId("i_3".into()));
+    let said = vec![
+        Body::ItemStarted {
+            item: item.clone(),
+            run: RunId("r_1".into()),
+            agent: agent.clone(),
+            kind: ItemKind::Prompt,
+            name: String::new(),
+            args: None,
+            args_cut: 0,
+            key: Some("k_1".into()),
+        },
+        Body::PromptWaits { agent: agent.clone(), item: item.clone(), after: true },
+        Body::PromptWaits { agent: agent.clone(), item: item.clone(), after: false },
+        Body::PromptHeard { agent: agent.clone(), items: vec![item.clone()] },
+        Body::PromptTaken { agent: agent.clone(), item },
+        Body::AgentHears { agent, how: Hears::After },
+    ];
+    let said = said.into_iter().zip(15..);
+    let said = said.map(|(body, seq)| Event { seq, at: 1000 + seq, body }).collect();
     let session = SessionId("s_1".into());
     let events: Vec<_> = bodies
         .into_iter()
@@ -509,6 +531,8 @@ fn main() -> Result<(), serde_json::Error> {
             })?,
         },
         Message::Open { open: "/w".into() },
+        Message::Events { session: SessionId("s_1".into()), events: said },
+        Message::Err { id: 26, error: WireError::new(ErrorCode::Heard, "heard") },
     ] {
         println!("{}", serde_json::to_string(&m)?);
     }
