@@ -1405,6 +1405,14 @@ pub enum Call {
     /// A person has seen what an agent came to.
     #[serde(rename = "agent.seen")]
     Seen { session: SessionId, agent: AgentId },
+    /// They want to see it again: what an agent came to last waits for them as it did, since when it
+    /// ended. Without `agent`, of the one that ended last.
+    #[serde(rename = "agent.unseen")]
+    Unseen {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<AgentId>,
+    },
     /// What waits for a person, in all sessions: questions, the longest first, and what agents came
     /// to that nobody has seen.
     #[serde(rename = "host.waiting")]

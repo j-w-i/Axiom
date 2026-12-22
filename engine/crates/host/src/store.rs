@@ -231,6 +231,12 @@ impl Store {
     pub async fn finished(&self, id: SessionId, agent: AgentId) -> Result<Option<String>> {
         self.read_with(move |r| r.finished(&id, &agent)).await
     }
+    pub async fn all_finished(&self, id: SessionId) -> Result<Vec<(AgentId, String)>> {
+        self.read_with(move |r| r.all_finished(&id)).await
+    }
+    pub async fn ended(&self, id: SessionId, run: RunId) -> Result<Option<u64>> {
+        self.read_with(move |r| r.ended(&id, &run)).await
+    }
     pub async fn pending(&self, id: SessionId, agent: AgentId) -> Result<Vec<(ItemId, String)>> {
         self.read_with(move |r| r.pending(&id, &agent)).await
     }

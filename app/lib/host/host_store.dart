@@ -304,6 +304,7 @@ class HostStore extends ChangeNotifier {
   Future<void> open(String id) async {
     final link = _link;
     if (current case final c? when c.id != id) {
+      _kept.remove(c.id);
       _forget();
       if (link != null) unawaited(link.unfollow(c.id).catchError((_) {}));
     }
@@ -352,7 +353,7 @@ class HostStore extends ChangeNotifier {
   void seen(String session, String agent) {
     // Said again when the host answers once more.
     final link = _link;
-    if (link == null) return;
+    if (link == null || _kept.contains(session)) return;
     for (final w in needs) {
       if (w.session != session || w.agent != agent || w.need == Need.asks) continue;
       // Said once; the host says when it is gone.
@@ -364,6 +365,24 @@ class HostStore extends ChangeNotifier {
       );
     }
     if (_seen.length > 1000) _seen.clear();
+  }
+
+  /// Sessions whose person wants to be told of them again: what is before them is not what they have
+  /// seen, until they have been elsewhere.
+  final _kept = <String>{};
+
+  /// What came of a session last waits for its person again.
+  Future<void> unseen(String session) async {
+    _kept.add(session);
+    try {
+      await _live.call('agent.unseen', {'session': session});
+    } on Object {
+      _kept.remove(session);
+      rethrow;
+    }
+    // It has the time it had, and is to be said once more.
+    _seen.removeWhere((s) => s.$1 == session);
+    if (current?.id != session) _kept.remove(session);
   }
 
   /// Ways to reach providers, as the host has them.

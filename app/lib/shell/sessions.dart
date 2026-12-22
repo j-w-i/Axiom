@@ -375,6 +375,15 @@ class Desk extends ChangeNotifier {
     }
   }
 
+  Future<void> unseen(String id) async {
+    say(null);
+    try {
+      await store.unseen(id);
+    } on Object catch (e) {
+      say('Not marked: ${wordsOf(e)}');
+    }
+  }
+
   @override
   void dispose() {
     _gone = true;
@@ -450,7 +459,22 @@ class _NameFieldState extends State<NameField> {
   );
 }
 
-enum _Do { rename, pin, unpin, up, down, snooze, wake, aside, back, soon, tomorrow, monday, woken }
+enum _Do {
+  rename,
+  pin,
+  unpin,
+  up,
+  down,
+  snooze,
+  wake,
+  aside,
+  back,
+  unseen,
+  soon,
+  tomorrow,
+  monday,
+  woken,
+}
 
 /// What can be done with one session.
 class SessionMenu extends StatefulWidget {
@@ -473,6 +497,7 @@ class _SessionMenuState extends State<SessionMenu> {
     final monday = DateTime(now.year, now.month, now.day + 8 - now.weekday, 9);
     final pinned = d.pinned, at = pinned.indexOf(x.id);
     final asks = d.store.needs.any((w) => w.session == x.id && w.need == Need.asks);
+    final waits = d.store.needs.any((w) => w.session == x.id);
     return AxMenu<_Do>(
       // Another menu, that takes the keyboard anew.
       key: ValueKey(_snoozing),
@@ -497,6 +522,8 @@ class _SessionMenuState extends State<SessionMenu> {
                 if (at >= 0 && at < pinned.length - 1)
                   const AxMenuItem(_Do.down, 'Move down', detail: 'Alt+Down'),
               ],
+              if (!x.running && !waits && a.aside == null)
+                const AxMenuItem(_Do.unseen, 'Mark as not seen'),
               if (a.aside == null) ...[
                 AxMenuItem(_Do.snooze, a.snoozed ? 'Another time…' : 'Snooze…'),
                 AxMenuItem(
@@ -524,6 +551,8 @@ class _SessionMenuState extends State<SessionMenu> {
             unawaited(d.aside(id));
           case _Do.back:
             unawaited(d.back(id));
+          case _Do.unseen:
+            unawaited(d.unseen(id));
           case _Do.soon:
             unawaited(d.snooze(id, soon));
           case _Do.tomorrow:

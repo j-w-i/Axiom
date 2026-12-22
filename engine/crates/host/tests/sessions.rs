@@ -369,6 +369,38 @@ async fn a_new_question_or_a_failure_wakes_it() {
     t.waits_for(Need::Failed).await;
     t.back(&s).await;
 }
+/// What its person has seen waits for them again, since when it ended, until they see it again or it
+/// is at work.
+#[tokio::test]
+async fn what_was_seen_can_be_not_seen() {
+    let mut t = T::new().await;
+    let s = t.session("a").await;
+    let unseen = |agent| Call::Unseen { session: s.clone(), agent };
+    let e = refused(t.c.call(unseen(None)).await);
+    assert!(e.message.contains("nothing has come to an end"), "{e:?}");
+    let script = [hear("go"), end(2), hear("more"), json!({"sleep": 600}), end(3)];
+    let a = t.agent(&s, &acp(&script)).await;
+    t.prompt(&s, &a, "go").await;
+    t.answer(Answer::Once).await;
+    let first = t.waits_for(Need::Finished).await;
+    let seen = Call::Seen { session: s.clone(), agent: a.clone() };
+    t.c.call(seen.clone()).await.unwrap();
+    assert!(t.waiting().await.is_empty());
+    t.c.call(unseen(None)).await.unwrap();
+    let again = t.waits(1).await.remove(0);
+    assert_eq!((again.need, &again.agent, &again.subject), (first.need, &a, &first.subject));
+    assert!(again.at <= first.at && first.at - again.at < 10_000, "{again:?} {first:?}");
+    // It is kept, and is old to a session that was put off after it.
+    t.restart().await;
+    assert_eq!(t.waits(1).await[0].at, again.at);
+    t.arrange(&s, Arrange::Snooze { until: None }).await;
+    t.c.call(unseen(Some(a.clone()))).await.unwrap();
+    t.stays(&s).await;
+    t.c.call(seen).await.unwrap();
+    let nobody = Some(AgentId("a_none".into()));
+    assert!(t.c.call(unseen(nobody)).await.is_err());
+}
+
 impl T {
     async fn waits_for(&mut self, need: Need) -> Waits {
         for _ in 0..200 {

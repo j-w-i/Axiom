@@ -1424,30 +1424,75 @@ async fn unseen(st: Arc<State>, session: SessionId, agent: AgentId) {
     if !same || !own || owed || slot.busy().await {
         return;
     }
-    let error = end.error.as_deref().unwrap_or_default();
-    let (kind, words) = match end.outcome {
-        Outcome::Completed => (waiting::FINISHED, waiting::begins(&end.text)),
-        Outcome::Failed if error.starts_with("billing") => (waiting::LIMIT, waiting::begins(error)),
-        Outcome::Failed => (waiting::FAILED, waiting::begins(error)),
-        // A person did it, or the host is ending.
-        _ => return,
-    };
-    let at = now_ms();
-    let one = axiom_journal::Unseen {
-        session: session.clone(),
-        agent: agent.clone(),
-        kind: kind.into(),
-        words: words.clone(),
-        at,
-    };
-    let (id, a) = (session.clone(), agent.clone());
-    if st.store.put_unseen(id, a, kind, words, at).await.is_ok() {
-        st.waiting.unseen(one);
+    let Some(what) = came_to(&end) else { return };
+    if waits(&st, &session, &agent, what, now_ms()).await.is_ok() {
         // It was spoken to this moment.
         if slot.busy().await && st.waiting.seen(&session, &agent) {
             let _ = st.store.drop_unseen(session, agent).await;
         }
     }
+}
+
+/// What it is for a person that an agent has come to, and words for it. Nothing if a person stopped
+/// it, or the host did.
+fn came_to(end: &Finished) -> Option<(&'static str, String)> {
+    let error = end.error.as_deref().unwrap_or_default();
+    match end.outcome {
+        Outcome::Completed => Some((waiting::FINISHED, waiting::begins(&end.text))),
+        Outcome::Failed if error.starts_with("billing") => {
+            Some((waiting::LIMIT, waiting::begins(error)))
+        }
+        Outcome::Failed => Some((waiting::FAILED, waiting::begins(error))),
+        _ => None,
+    }
+}
+
+async fn waits(
+    st: &Arc<State>,
+    session: &SessionId,
+    agent: &AgentId,
+    (kind, words): (&'static str, String),
+    at: u64,
+) -> Result<(), WireError> {
+    let (id, a) = (session.clone(), agent.clone());
+    let kept = st.store.put_unseen(id, a, kind, words.clone(), at).await;
+    kept.map_err(|e| internal(e.to_string()))?;
+    st.waiting.unseen(axiom_journal::Unseen {
+        session: session.clone(),
+        agent: agent.clone(),
+        kind: kind.into(),
+        words,
+        at,
+    });
+    Ok(())
+}
+
+/// Its person has seen it and wants to be told of it again, as it was: since when it ended.
+async fn again(
+    st: &Arc<State>,
+    session: SessionId,
+    agent: Option<AgentId>,
+) -> Result<(), WireError> {
+    let wrong = |e: axiom_journal::Error| internal(e.to_string());
+    let mut last: Option<(u64, AgentId, (&'static str, String))> = None;
+    for (a, body) in st.store.all_finished(session.clone()).await.map_err(wrong)? {
+        if agent.as_ref().is_some_and(|x| *x != a) {
+            continue;
+        }
+        let Ok(end) = serde_json::from_str::<Finished>(&body) else { continue };
+        let (Some(what), Some(run)) = (came_to(&end), end.runs.last()) else { continue };
+        let at = st.store.ended(session.clone(), run.clone()).await.map_err(wrong)?;
+        if let Some(at) = at.filter(|at| last.as_ref().is_none_or(|l| l.0 < *at)) {
+            last = Some((at, a, what));
+        }
+    }
+    let Some((at, agent, what)) = last else {
+        return Err(agents::bad("nothing has come to an end here"));
+    };
+    if st.agents.slot(&session, &agent).busy().await {
+        return Err(WireError::new(ErrorCode::Busy, "it is at work"));
+    }
+    waits(st, &session, &agent, what, at).await
 }
 
 /// What an agent is owed and others have come to: at once no longer owed, and waiting to be heard.
@@ -1821,6 +1866,10 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             if st.waiting.seen(&session, &agent) {
                 st.store.drop_unseen(session, agent).await.map_err(|e| internal(e.to_string()))?;
             }
+            Ok(json!({}))
+        }
+        Call::Unseen { session, agent } => {
+            again(st, session, agent).await?;
             Ok(json!({}))
         }
         Call::Waiting {} => {

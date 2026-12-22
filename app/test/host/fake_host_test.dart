@@ -265,6 +265,31 @@ void main() {
     });
   });
 
+  testWidgets('what is marked as not seen stays so until its person has been elsewhere', (t) async {
+    await t.runAsync(() async {
+      final s = store();
+      await s.start();
+      await s.open('x');
+      s.needs = const [Waits('x', 'T', 'a', 'Ada', '', '', 'done', 7, need: Need.finished)];
+      int said() => h.asked.where((m) => m == 'agent.seen').length;
+      Future<void> soon() => Future<void>.delayed(const Duration(milliseconds: 60));
+      s.seen('x', 'a');
+      await soon();
+      expect(said(), 1);
+      await s.unseen('x');
+      // It is before its person with every frame.
+      s.seen('x', 'a');
+      await soon();
+      expect(said(), 1);
+      await s.open('y');
+      await s.open('x');
+      s.seen('x', 'a');
+      await soon();
+      expect(said(), 2);
+      s.dispose();
+    });
+  });
+
   testWidgets('a host that is silent is asked again on another connection', (t) async {
     await t.runAsync(() async {
       final s = store(

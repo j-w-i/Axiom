@@ -729,6 +729,29 @@ impl Reader {
     pub fn away(&self) -> Result<Vec<(SessionId, Arranged)>> {
         arranged::away(&self.db)
     }
+    /// What every agent of a session came to last.
+    pub fn all_finished(&self, id: &SessionId) -> Result<Vec<(AgentId, String)>> {
+        let mut q = self.db.prepare_cached("select agent, body from finished where session=?")?;
+        let rows = q.query_map([&id.0], |r| Ok((AgentId(r.get(0)?), r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+    /// When a run ended. Looked for from the end, where it mostly is.
+    pub fn ended(&self, id: &SessionId, run: &RunId) -> Result<Option<u64>> {
+        let mut q = self
+            .db
+            .prepare_cached("select at, body from event where session=? order by seq desc")?;
+        let mut rows = q.query([&id.0])?;
+        while let Some(r) = rows.next()? {
+            let body = r.get_ref(1)?.as_str().unwrap_or_default();
+            // Most are something else, and need not be read for that.
+            if body.contains("\"run.ended\"")
+                && matches!(decode(body), Some(Body::RunEnded { run: r, .. }) if r == *run)
+            {
+                return Ok(Some(as_u64(r.get(0)?)));
+            }
+        }
+        Ok(None)
+    }
     /// The audit record after `after`, at most `most` entries.
     pub fn audit(&self, after: u64, most: u32) -> Result<Vec<String>> {
         let mut q =

@@ -56,6 +56,15 @@ class Hosted extends HostStore {
   Future<void> open(String id) async => opened.add(id);
 
   @override
+  Future<void> unseen(String session) async {
+    acts.add({'unseen': session});
+    if (no case final words?) {
+      no = null;
+      throw Failed(0, 'bad_request', words);
+    }
+  }
+
+  @override
   Future<void> rename(String session, String title) async {
     acts.add({'title': title, 'session': session});
     rows[session]!['title'] = title.isEmpty ? 'first name' : title;
@@ -464,6 +473,23 @@ void main() {
     await t.tap(row('Token'), buttons: kSecondaryButton);
     await t.pumpAndSettle();
     expect(find.text('It is at work'), findsOneWidget);
+    s.dispose();
+  });
+
+  testWidgets('what was seen is marked as not seen', (t) async {
+    final s = some()
+      ..current = opened('c', 'Write the guide')
+      ..needs = [waits('b', Need.finished)];
+    await window(t, s);
+    await choose(t, 'Fix the', 'Mark as not seen');
+    expect(s.acts.single, {'unseen': 'a'});
+    s.no = 'nothing has come to an end here';
+    await choose(t, 'Fix the', 'Mark as not seen');
+    expect(find.text('Not marked: nothing has come to an end here'), findsOneWidget);
+    // It waits already.
+    await t.tap(row('Queue'), buttons: kSecondaryButton);
+    await t.pumpAndSettle();
+    expect(find.bySemanticsLabel('Mark as not seen'), findsNothing);
     s.dispose();
   });
 
