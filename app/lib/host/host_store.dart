@@ -814,14 +814,31 @@ class HostStore extends ChangeNotifier {
       });
 
   /// [key] names what is said: again under the same name, it is heard once.
-  Future<void> prompt(String session, String agent, String text, {String? key}) =>
-      _live.call('agent.prompt', {
-        'session': session,
-        'agent': agent,
-        'text': text,
-        'key': ?key,
-        // A copy of the folder may have to be made first.
-      }, _long);
+  /// [after]: when the turn that is on is over, and not as soon as it can hear it.
+  Future<void> prompt(
+    String session,
+    String agent,
+    String text, {
+    String? key,
+    bool after = false,
+  }) => _live.call('agent.prompt', {
+    'session': session,
+    'agent': agent,
+    'text': text,
+    'key': ?key,
+    if (after) 'when': 'after',
+    // A copy of the folder may have to be made first.
+  }, _long);
+
+  /// Takes back what waits to be heard: the words. Fails if the agent has heard them.
+  Future<String> takeBack(String session, String agent, String item) async {
+    final r = await _live.call('prompt.take', {'session': session, 'agent': agent, 'item': item});
+    return (r! as Json)['text']! as String;
+  }
+
+  /// Has it heard as soon as it can be; by an agent that is not at work, at once.
+  Future<void> sayNow(String session, String agent, String item) =>
+      _live.call('prompt.now', {'session': session, 'agent': agent, 'item': item}, _long);
 
   /// [words]: with a no, why.
   Future<void> answer(String session, RequestOpened r, Answer a, {String? words}) =>

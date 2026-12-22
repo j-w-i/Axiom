@@ -31,7 +31,20 @@ class Composer extends StatefulWidget {
     this.autofocus = false,
     this.high = 25,
     this.earlier,
+    this.focus,
+    this.onOther,
+    this.onLast,
   });
+
+  /// Where the words are written, if that is kept elsewhere.
+  final FocusNode? focus;
+
+  /// Sends it in the other of two ways: with Control or Command, and Shift too where Enter does not
+  /// send by itself. As [onSubmit].
+  final FutureOr<bool> Function(String)? onOther;
+
+  /// Alt+↑ in an empty box: what was sent last and can still be changed.
+  final VoidCallback? onLast;
 
   /// What it is heard as, if not by its placeholder.
   final String? label;
@@ -73,7 +86,7 @@ class Composer extends StatefulWidget {
 
 class _ComposerState extends State<Composer> {
   late final _text = widget.controller ?? TextEditingController();
-  final _focus = FocusNode();
+  late final _focus = widget.focus ?? FocusNode();
   @override
   void initState() {
     super.initState();
@@ -118,7 +131,8 @@ class _ComposerState extends State<Composer> {
   void dispose() {
     _text.removeListener(_changed);
     if (widget.controller == null) _text.dispose();
-    _focus.dispose();
+    _focus.removeListener(_changed);
+    if (widget.focus == null) _focus.dispose();
     super.dispose();
   }
 
@@ -132,32 +146,38 @@ class _ComposerState extends State<Composer> {
     if (up || e.logicalKey == LogicalKeyboardKey.arrowDown) {
       final plain = !k.isShiftPressed && !k.isAltPressed && !k.isControlPressed && !k.isMetaPressed;
       final composing = _text.value.composing;
+      if (up && k.isAltPressed && e is KeyDownEvent && _text.text.isEmpty) {
+        if (widget.onLast case final last?) {
+          last();
+          return KeyEventResult.handled;
+        }
+      }
       if (e is KeyUpEvent || !plain || (composing.isValid && !composing.isCollapsed)) {
         return KeyEventResult.ignored;
       }
       return _recall(up ? 1 : -1) ? KeyEventResult.handled : KeyEventResult.ignored;
     }
-    if (!enter || e is! KeyDownEvent || k.isShiftPressed || k.isAltPressed) {
-      return KeyEventResult.ignored;
-    }
+    if (!enter || e is! KeyDownEvent || k.isAltPressed) return KeyEventResult.ignored;
     // With the command key it is sent either way; without, if Enter sends.
     final held = Command.isMac ? k.isMetaPressed : k.isControlPressed;
-    if (!held && !PrefsScope.of(context).enterSends) return KeyEventResult.ignored;
+    final sends = PrefsScope.of(context).enterSends;
+    final other = widget.onOther != null && held && k.isShiftPressed != sends;
+    if (!other && (k.isShiftPressed || !held && !sends)) return KeyEventResult.ignored;
     final v = _text.value;
     if (v.composing.isValid && !v.composing.isCollapsed) return KeyEventResult.ignored;
-    unawaited(_submit());
+    unawaited(_submit(other ? widget.onOther! : widget.onSubmit));
     return KeyEventResult.handled;
   }
 
-  Future<void> _submit() async {
+  Future<void> _submit(FutureOr<bool> Function(String) send) async {
     final written = _text.text, s = written.trim();
     if (!widget.enabled || !(widget.ready ?? s.isNotEmpty)) return;
     if (widget.ready != null) {
-      await widget.onSubmit(s);
+      await send(s);
       return;
     }
     _text.clear();
-    final taken = await widget.onSubmit(s);
+    final taken = await send(s);
     if (taken || !(mounted || widget.controller != null)) return;
     final since = _text.text;
     final all = since.trim().isEmpty ? written : '$written\n\n$since';
@@ -253,7 +273,7 @@ class _ComposerState extends State<Composer> {
                             round: true,
                             size: 30,
                             onPressed: (widget.ready ?? !empty) && widget.enabled
-                                ? () => unawaited(_submit())
+                                ? () => unawaited(_submit(widget.onSubmit))
                                 : null,
                           ),
                       ],

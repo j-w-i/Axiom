@@ -39,6 +39,7 @@ import 'new_session.dart';
 import 'settings.dart';
 import 'start.dart';
 import 'talk.dart';
+import 'waiting.dart';
 import 'window.dart';
 
 /// The application's window, on what the host says. Nothing here is specimen data.
@@ -1557,7 +1558,7 @@ class _Display extends StatelessWidget {
             Expanded(
               child: ListenableBuilder(
                 listenable: a,
-                builder: (context, full) => a.last != null || a.ended != null
+                builder: (context, full) => a.last != null || a.ended != null || a.waits.isNotEmpty
                     ? full!
                     : Padding(
                         padding: EdgeInsets.fromLTRB(
@@ -1584,6 +1585,16 @@ class _Display extends StatelessWidget {
                               }
                             },
                       onQuote: acts && !a.loop ? (q) => drafts.of(session.id, a.id).add(q) : null,
+                      foot: acts && !a.loop
+                          ? WaitingRows(
+                              store,
+                              session.id,
+                              a,
+                              draft: drafts.of(session.id, a.id),
+                              live: !stale,
+                              key: ValueKey(('waits', session.id, a.id)),
+                            )
+                          : null,
                     ),
                   ),
                 ),

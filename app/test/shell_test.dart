@@ -533,6 +533,9 @@ void main() {
     await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
     await keys(t, LogicalKeyboardKey.comma);
     await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    // It stands below what fits in this window.
+    await t.ensureVisible(find.text('Limits'));
+    await t.pump();
     await t.tap(find.text('Limits'));
     await t.pump();
     await t.pump();

@@ -2,6 +2,8 @@
 /// decodes what it writes, so the two cannot drift apart unnoticed.
 library;
 
+part 'prompts.dart';
+
 const int protocol = 1;
 
 T _enum<T extends Enum>(List<T> all, Object? v, T other) =>
@@ -1130,6 +1132,10 @@ sealed class Body {
           run: j['run'] as String?,
           text: j['text'] as String?,
         ),
+        'prompt.waits' => PromptWaits._decode(j),
+        'prompt.heard' => PromptHeard._decode(j),
+        'prompt.taken' => PromptTaken._decode(j),
+        'agent.hears' => AgentHears._decode(j),
         _ => UnknownBody('$type'),
       };
     } on TypeError {
@@ -1152,6 +1158,10 @@ sealed class Body {
     'request.closed',
     'usage',
     'todo',
+    'prompt.waits',
+    'prompt.heard',
+    'prompt.taken',
+    'agent.hears',
   };
 }
 

@@ -283,6 +283,8 @@ class Asked extends HostStore {
   Suggested suggested = const Suggested('', TextsModel('', '', '', ''));
   @override
   Future<void> loadTexts() async {
+    // As the host does: never while the page that asks is being built.
+    await null;
     super.texts = writes;
     notifyListeners();
   }
@@ -347,10 +349,23 @@ class Asked extends HostStore {
   @override
   Future<void> open(String id) => _do(['open', id], null);
   @override
-  Future<void> prompt(String session, String agent, String text, {String? key}) {
+  Future<void> prompt(
+    String session,
+    String agent,
+    String text, {
+    String? key,
+    bool after = false,
+  }) {
     keys.add(key);
-    return _do(['prompt', session, agent, text], null);
+    return _do(['prompt', session, agent, text, if (after) 'after'], null);
   }
+
+  @override
+  Future<String> takeBack(String session, String agent, String item) =>
+      _do(['take', session, agent, item], 'words of $item');
+  @override
+  Future<void> sayNow(String session, String agent, String item) =>
+      _do(['now', session, agent, item], null);
 
   /// Of each prompt.
   final keys = <String?>[];
@@ -1763,7 +1778,7 @@ void main() {
       await press(t, find.text('Lead asks to run a command'));
       expect(s.calls.where((c) => c.first == 'open'), isEmpty, reason: 'it is open already');
       expect(find.byType(AccountsPage), findsNothing);
-      expect(find.text('Message Lead. Sent before its next step'), findsWidgets);
+      expect(find.text('Message Lead. Heard as soon as it can be'), findsWidgets);
       expect(find.byType(RequestBar), findsOneWidget);
       // In another session: that is opened, and its agent is the one that is shown.
       s.calls.clear();
@@ -2845,7 +2860,7 @@ void main() {
     expect(find.textContaining('fresh', findRichText: true), findsOneWidget);
     // Both are there: what is said about a line is written where it can be seen.
     expect(find.byType(TranscriptView), findsOneWidget);
-    expect(find.text('Message Lead. Sent before its next step'), findsWidgets);
+    expect(find.text('Message Lead. Heard as soon as it can be'), findsWidgets);
     await press(t, find.bySemanticsLabel('Comment on lib/a.dart'));
     await t.enterText(field('About the file'), 'why?');
     await press(t, find.text('Add to message'));

@@ -20,6 +20,7 @@ import 'drafts.dart';
 import 'model_picker.dart';
 import 'offers.dart';
 import 'start.dart';
+import 'waiting.dart';
 
 /// What an agent asks, and where it is spoken to. Only for an agent that can act: a replayed one is
 /// only shown.
@@ -77,14 +78,36 @@ class _TalkState extends State<Talk> {
     }
   }
 
-  Future<bool> _say(String text) {
+  Future<bool> _say(String text, {bool after = false}) {
     final d = widget.draft, s = widget.store;
     final session = widget.session.id, agent = widget.agent.id;
     return _do(() async {
-      await s.prompt(session, agent, text, key: d.keyFor(text));
+      await s.prompt(session, agent, text, key: d.keyFor(text), after: after);
       d.heard();
     });
   }
+
+  /// Brings back what was said last and not heard, to be changed.
+  void _last(Waiting w) => unawaited(
+    _do(() async {
+      try {
+        writeAgain(
+          widget.draft,
+          await widget.store.takeBack(widget.session.id, widget.agent.id, w.item.id),
+        );
+      } on Failed catch (e) {
+        if (e.code != 'heard') rethrow;
+      }
+    }),
+  );
+
+  /// When something said now is heard, in words. [later]: after the turn that is on.
+  static String _when(AgentModel a, {required bool later}) => switch (a.hears) {
+    _ when later => 'Heard after this turn',
+    Hears.now => 'Heard while it works',
+    Hears.decides => 'It decides when it hears it',
+    _ => 'Heard as soon as it can be',
+  };
 
   /// The models of the account, if they have not been asked for.
   void _look() {
@@ -214,7 +237,11 @@ class _TalkState extends State<Talk> {
       for (final r in asked)
         if (!mine.contains(r)) r.agent,
     };
-    final works = a.phase == AgentPhase.running || a.phase == AgentPhase.asking;
+    final works = atWork(a);
+    // Where there is no choice, none is offered.
+    final chooses = works && a.hears != Hears.after;
+    final after = chooses && PrefsScope.of(context).afterTurn;
+    final last = a.waits.where((w) => !w.others).lastOrNull;
     final first = mine.firstOrNull;
     return LayoutBuilder(
       builder: (context, box) => Padding(
@@ -302,9 +329,9 @@ class _TalkState extends State<Talk> {
                   ? 'This agent ran in Axiom\'s own loop, which is no more. It can be read, and '
                         'not spoken to.'
                   : works
-                  ? 'Message ${a.name}. Sent before its next step'
+                  ? 'Message ${a.name}. ${_when(a, later: after || !chooses)}'
                   : 'Message ${a.name}',
-              action: works ? 'Queue' : 'Send',
+              action: after || works && !chooses ? 'Queue' : 'Send',
               enabled: widget.live && !a.loop,
               onStop: widget.onStop,
               leading: [
@@ -324,7 +351,10 @@ class _TalkState extends State<Talk> {
                   ),
               ],
               controller: widget.draft.text,
-              onSubmit: _say,
+              focus: widget.draft.focus,
+              onSubmit: (s) => _say(s, after: after),
+              onOther: chooses ? (s) => _say(s, after: !after) : null,
+              onLast: last == null || !widget.live ? null : () => _last(last),
               earlier: () => widget.agent.said,
             ),
           ],

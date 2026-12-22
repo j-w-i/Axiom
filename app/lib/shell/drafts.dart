@@ -7,6 +7,9 @@ import 'package:flutter/widgets.dart';
 class Draft {
   final text = TextEditingController();
   final problem = ValueNotifier<String?>(null);
+
+  /// Where it is written.
+  final focus = FocusNode();
   String? _said, _key;
 
   /// The name that saying [s] has: the same one if it is said again because nobody answered, so that
@@ -33,6 +36,7 @@ class Draft {
   void dispose() {
     text.dispose();
     problem.dispose();
+    focus.dispose();
   }
 }
 

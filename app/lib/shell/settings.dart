@@ -15,6 +15,12 @@ import '../ui/surface.dart';
 import '../ui/tokens.dart';
 import 'start.dart';
 
+/// What sends to an agent at work in the other of the two ways.
+String otherKeys(Prefs p) {
+  final shift = p.enterSends ? '' : (Command.isMac ? '⇧' : 'Shift+');
+  return Command.isMac ? '$shift⌘Enter' : 'Ctrl+${shift}Enter';
+}
+
 /// What a person chooses about the window.
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
@@ -136,6 +142,17 @@ class SettingsPage extends StatelessWidget {
             label: 'Send with Enter',
             value: p.enterSends,
             onChanged: (v) => set(p.copyWith(enterSends: v)),
+          ),
+        ),
+        row(
+          'While an agent works',
+          'When it hears what you send. ${otherKeys(p)} does the other. A harness that takes one '
+              'thing at a time hears it after its turn.',
+          choose(
+            'While an agent works',
+            const [AxMenuItem(false, 'Say it now'), AxMenuItem(true, 'After its turn')],
+            p.afterTurn,
+            (v) => set(p.copyWith(afterTurn: v)),
           ),
         ),
       ]),

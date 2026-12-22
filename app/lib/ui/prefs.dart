@@ -15,6 +15,7 @@ class Prefs {
     this.density = AxDensity.regular,
     this.code = '',
     this.enterSends = true,
+    this.afterTurn = false,
     this.harnesses = false,
     this.favourites = const [],
     this.hidden = const [],
@@ -44,6 +45,7 @@ class Prefs {
       density: of(AxDensity.values, j['density'], AxDensity.regular),
       code: j['code'] is String ? family(j['code'] as String) : '',
       enterSends: j['enterSends'] is bool ? j['enterSends'] as bool : true,
+      afterTurn: j['afterTurn'] is bool && j['afterTurn'] as bool,
       harnesses: j['harnesses'] is bool && j['harnesses'] as bool,
       favourites: names(j['favourites'], most),
       hidden: names(j['hidden'], most),
@@ -78,6 +80,9 @@ class Prefs {
   /// sends.
   final bool enterSends;
 
+  /// What is said to an agent at work is told it after its turn, and not as soon as it can hear it.
+  final bool afterTurn;
+
   /// The harness is a choice of its own, beside the model.
   final bool harnesses;
 
@@ -108,6 +113,7 @@ class Prefs {
     AxDensity? density,
     String? code,
     bool? enterSends,
+    bool? afterTurn,
     bool? harnesses,
     List<String>? favourites,
     List<String>? hidden,
@@ -122,6 +128,7 @@ class Prefs {
     density: density ?? this.density,
     code: code ?? this.code,
     enterSends: enterSends ?? this.enterSends,
+    afterTurn: afterTurn ?? this.afterTurn,
     harnesses: harnesses ?? this.harnesses,
     favourites: favourites ?? this.favourites,
     hidden: hidden ?? this.hidden,
@@ -144,6 +151,7 @@ class Prefs {
     'density': density.name,
     'code': code,
     'enterSends': enterSends,
+    'afterTurn': afterTurn,
     'harnesses': harnesses,
     'favourites': favourites,
     'hidden': hidden,
@@ -162,6 +170,7 @@ class Prefs {
       other.density == density &&
       other.code == code &&
       other.enterSends == enterSends &&
+      other.afterTurn == afterTurn &&
       other.harnesses == harnesses &&
       listEquals(other.favourites, favourites) &&
       listEquals(other.hidden, hidden) &&
@@ -177,6 +186,7 @@ class Prefs {
     density,
     code,
     enterSends,
+    afterTurn,
     harnesses,
     Object.hashAll(favourites),
     Object.hashAll(hidden),
