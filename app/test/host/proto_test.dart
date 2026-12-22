@@ -6,9 +6,11 @@ import 'dart:typed_data';
 import 'package:axiom/host/arranged.dart';
 import 'package:axiom/host/earlier.dart';
 import 'package:axiom/host/git.dart';
+import 'package:axiom/host/gone.dart';
 import 'package:axiom/host/link.dart';
 import 'package:axiom/host/proto.dart';
 import 'package:axiom/host/schedule.dart';
+import 'package:axiom/host/search.dart';
 import 'package:axiom/host/session_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -55,6 +57,52 @@ void main() {
   });
 
   Object? answer(int id) => messages.whereType<Answered>().firstWhere((a) => a.id == id).result;
+
+  test('what a search found arrives, with its marks where Dart counts them', () {
+    final f = Searched.decode(answer(60)! as Json);
+    final [called, said, own] = f.hits;
+    expect([f.building, f.more], [true, true]);
+    expect([called.session, called.workspace, called.said], ['s_5', '/home/me/lantern', null]);
+    final p = said.said!;
+    expect([p.agent, p.item, p.by, said.at], ['a_1', 'i_1', 'Main', 7]);
+    expect([for (final (a, b) in p.marks) p.snippet.substring(a, b)], ['retry', 'retry']);
+    expect(
+      [own.said!.by, own.said!.marks],
+      [
+        '',
+        [(0, 5)],
+      ],
+    );
+    final none = Searched.decode(answer(61)! as Json);
+    expect([none.hits, none.building, none.more], [isEmpty, false, false]);
+    // Marks that are nowhere in it, or lie over each other, are none.
+    final odd = FoundSaid.decode({
+      'agent': 'a',
+      'item': 'i',
+      'by': '',
+      'snippet': 'abc',
+      'marks': [
+        [-1, 2],
+        [2, 2],
+        [0, 2],
+        [1, 3],
+        [2, 9],
+        ['x', 1],
+      ],
+    });
+    expect(odd.marks, [(0, 2)]);
+  });
+
+  test('what came of deleting a session arrives', () {
+    final asks = Deleted.decode(answer(62)! as Json), gone = Deleted.decode(answer(63)! as Json);
+    expect([asks.gone, asks.works, gone.gone, gone.works], [false, true, true, false]);
+    expect(
+      [for (final o in asks.only) (o.agent, o.name, o.files)],
+      [('a_1', 'Lead', 3), ('a_2', 'Reviewer', null)],
+    );
+    expect(gone.only, isEmpty);
+    expect(messages.whereType<Fault>().last.words, deletedWords);
+  });
 
   test('how sessions are arranged arrives', () {
     expect(messages.whereType<SessionsChanged>().single.count, 7);

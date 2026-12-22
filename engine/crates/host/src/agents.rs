@@ -743,6 +743,32 @@ impl Agents {
         Ok(crate::editor::Where { path, home, written, tmp, apps })
     }
 
+    /// Nothing is kept of a session that is no more, but for what is on the drive.
+    pub fn forget(&self, s: &SessionId) {
+        self.parties().remove(s);
+    }
+
+    /// Removes what agents of a deleted session had: copies, what is known of them, browsers'
+    /// profiles and their own folders. It may have been begun before, and be gone in part.
+    pub async fn erase(self: &Arc<Self>, s: &SessionId, of: Vec<AgentId>) -> Result<(), WireError> {
+        self.copies.erase(s, of.clone()).await?;
+        let browsers = self.data.join("browsers").join(plain(&s.0));
+        // No name for a folder would be the folder of all of them.
+        let names = || of.iter().map(|a| plain(&a.0)).filter(|a| !a.is_empty());
+        let mut all: Vec<_> = names().map(|a| browsers.join(a)).collect();
+        all.extend(names().map(|a| self.scratch.join(a)));
+        tokio::task::spawn_blocking(move || {
+            for d in all {
+                removed(std::fs::remove_dir_all(d))?;
+            }
+            // Only if it is empty.
+            let _ = std::fs::remove_dir(browsers);
+            Ok(())
+        })
+        .await
+        .map_err(internal)?
+    }
+
     /// Programs of delegated agents end.
     pub async fn end(&self) {
         let slots: Vec<Arc<Slot>> = {
@@ -1010,6 +1036,14 @@ impl Agents {
                 Err(err)
             }
         }
+    }
+}
+
+/// What is not there need not be removed.
+pub fn removed(r: std::io::Result<()>) -> Result<(), WireError> {
+    match r {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(internal(e)),
+        _ => Ok(()),
     }
 }
 

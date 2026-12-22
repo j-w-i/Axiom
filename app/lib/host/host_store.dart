@@ -9,9 +9,11 @@ import 'deed.dart';
 import 'earlier.dart';
 import 'filled.dart';
 import 'git.dart';
+import 'gone.dart';
 import 'link.dart';
 import 'proto.dart';
 import 'schedule.dart';
+import 'search.dart';
 import 'session_model.dart';
 
 /// Where the host keeps its files. Mirrors `paths.rs`.
@@ -278,6 +280,52 @@ class HostStore extends ChangeNotifier {
     await refresh().catchError((Object _) {});
     return before;
   }
+
+  final _deleting = <String>{};
+
+  /// The open session was deleted by somebody else.
+  void Function(String session, String title)? onDeleted;
+
+  /// Deletes a session that is called [title], for good; or says what is to be allowed first.
+  Future<Deleted> delete(
+    String session,
+    String title, {
+    bool stop = false,
+    bool lose = false,
+  }) async {
+    _deleting.add(session);
+    try {
+      final r = await _live.call('session.delete', {
+        'session': session,
+        'title': title,
+        if (stop) 'stop': true,
+        if (lose) 'lose': true,
+      }, _long);
+      final d = Deleted.decode(r! as Json);
+      if (d.gone) _left(session);
+      return d;
+    } finally {
+      _deleting.remove(session);
+    }
+  }
+
+  /// Nothing of a session that is no more is shown.
+  void _left(String session) {
+    sessions = [
+      for (final x in sessions)
+        if (x.id != session) x,
+    ];
+    _kept.remove(session);
+    if (current?.id == session) {
+      _forget();
+      current = null;
+    }
+    notifyListeners();
+  }
+
+  /// Looks for words in all sessions, also in those that are not in [sessions].
+  Future<Searched> search(String words) async =>
+      Searched.decode((await _live.call('session.search', {'words': words}))! as Json);
 
   /// After how many days without a word sessions are set aside by themselves; null: they are not.
   Future<int?> asideAfter() async => ((await _live.call('session.rule'))! as Json)['days'] as int?;
@@ -1214,6 +1262,12 @@ class HostStore extends ChangeNotifier {
         unawaited(_changed());
       case FolderOpened(:final path, :final filled):
         filled == null ? onFolder?.call(path) : onFilled?.call(path, filled);
+      case Fault(:final session, words: deletedWords) when session == c?.id:
+        // As the list has it: what it holds itself may not have been read yet.
+        final listed = sessions.where((x) => x.id == session).firstOrNull;
+        final title = listed?.title ?? c!.title, mine = _deleting.contains(session);
+        _left(session);
+        if (!mine) onDeleted?.call(session, title);
       case Fault(:final session, :final words) when session == c?.id:
         c!.failed(words);
       case _:

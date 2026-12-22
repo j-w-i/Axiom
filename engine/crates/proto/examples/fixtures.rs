@@ -927,6 +927,65 @@ fn main() -> Result<(), serde_json::Error> {
                 snoozed: true,
             }])?,
         },
+        Message::Ok {
+            id: 60,
+            result: serde_json::to_value(Searched {
+                hits: vec![
+                    FoundSession {
+                        session: SessionId("s_5".into()),
+                        title: "Retry".into(),
+                        workspace: Some("/home/me/lantern".into()),
+                        at: 9,
+                        said: None,
+                    },
+                    FoundSession {
+                        session: SessionId("s_6".into()),
+                        title: "Net".into(),
+                        workspace: None,
+                        at: 7,
+                        said: Some(FoundSaid {
+                            agent: AgentId("a_1".into()),
+                            item: ItemId("i_1".into()),
+                            by: "Main".into(),
+                            snippet: "\u{1F511} the retry of the retry".into(),
+                            marks: vec![(6, 11), (19, 24)],
+                        }),
+                    },
+                    FoundSession {
+                        session: SessionId("s_7".into()),
+                        title: "Mine".into(),
+                        workspace: None,
+                        at: 6,
+                        said: Some(FoundSaid {
+                            agent: AgentId("a_2".into()),
+                            item: ItemId("i_2".into()),
+                            by: String::new(),
+                            snippet: "retry".into(),
+                            marks: vec![(0, 5)],
+                        }),
+                    },
+                ],
+                building: true,
+                more: true,
+            })?,
+        },
+        Message::Ok { id: 61, result: serde_json::to_value(Searched::default())? },
+        Message::Ok {
+            id: 62,
+            result: serde_json::to_value(Deleted {
+                works: true,
+                only: vec![
+                    OnlyIn { agent: AgentId("a_1".into()), name: "Lead".into(), files: Some(3) },
+                    OnlyIn { agent: AgentId("a_2".into()), name: "Reviewer".into(), files: None },
+                ],
+                ..Deleted::default()
+            })?,
+        },
+        Message::Ok {
+            id: 63,
+            result: serde_json::to_value(Deleted { gone: true, ..Deleted::default() })?,
+        },
+        Message::Fault { session: SessionId("s_8".into()), fault: DELETED.into() },
     ] {
         println!("{}", serde_json::to_string(&m)?);
     }

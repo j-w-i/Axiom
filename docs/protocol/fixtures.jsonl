@@ -48,3 +48,8 @@
 {"id":49,"result":[{"revision":2,"session":"s_4","was":{"aside":5,"aside_why":"after 14 days"}}]}
 {"id":51,"result":{"days":14}}
 {"id":50,"result":[{"agent":"a_1","at":4,"name":"Main","need":"asks","request":"q_1","session":"s_3","snoozed":true,"subject":"make","title":"Later","what":"Run"}]}
+{"id":60,"result":{"building":true,"hits":[{"at":9,"session":"s_5","title":"Retry","workspace":"/home/me/lantern"},{"at":7,"said":{"agent":"a_1","by":"Main","item":"i_1","marks":[[6,11],[19,24]],"snippet":"🔑 the retry of the retry"},"session":"s_6","title":"Net"},{"at":6,"said":{"agent":"a_2","by":"","item":"i_2","marks":[[0,5]],"snippet":"retry"},"session":"s_7","title":"Mine"}],"more":true}}
+{"id":61,"result":{"hits":[]}}
+{"id":62,"result":{"only":[{"agent":"a_1","files":3,"name":"Lead"},{"agent":"a_2","name":"Reviewer"}],"works":true}}
+{"id":63,"result":{"gone":true}}
+{"session":"s_8","fault":"this session was deleted"}

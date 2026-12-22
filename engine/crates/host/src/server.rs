@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io,
     path::PathBuf,
     pin::Pin,
@@ -28,7 +28,7 @@ use crate::{
     connections::{Connections, MemoryVault, Vault},
     copies,
     faults::{Access, Faults},
-    files,
+    files, find,
     import::{self, Of},
     links, log,
     net::{self, Boxed, Listener},
@@ -46,6 +46,7 @@ use crate::{
     waiting::{self, Waiting},
 };
 
+mod gone;
 mod told;
 mod work;
 
@@ -192,6 +193,8 @@ type Slot = tokio::sync::Mutex<Option<Opened>>;
 struct Runs {
     closing: bool,
     live: HashMap<RunId, (SessionId, watch::Sender<bool>)>,
+    /// Sessions that are being deleted: nothing begins in them.
+    going: HashSet<SessionId>,
     /// What else is not to be ended in the middle.
     at_work: usize,
 }
@@ -295,6 +298,9 @@ impl Live {
         let mut runs = st.runs();
         if runs.closing {
             return Err(stopping());
+        }
+        if runs.going.contains(session) {
+            return Err(gone::going());
         }
         if runs.live.len() >= RUNS {
             return Err(WireError::new(ErrorCode::Busy, "too much is running"));
@@ -449,6 +455,7 @@ impl Host {
         let mut connections = JoinSet::new();
         let mut look = tokio::time::interval(st.cfg.look_every);
         look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tokio::spawn(gone::again(st.clone()));
         let keeps = tokio::spawn(quota::Quota::keep(st.agents.quota.clone()));
         let (mut lost, mut failed, mut by_system) = (None, 0u32, false);
         tokio::pin!(stop);
@@ -1238,6 +1245,8 @@ fn slow(c: &Call) -> bool {
             | Call::ImportLook { .. }
             | Call::ImportBring { .. }
             | Call::ImportOriginal { .. }
+            | Call::SessionSearch { .. }
+            | Call::SessionDelete { .. }
     )
 }
 
@@ -2157,11 +2166,18 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             st.arranging.told();
             Ok(json!({ "session": id }))
         }
+        Call::SessionSearch { words, limit } => value(find::search(&st.store, words, limit).await?),
         Call::SessionTitle { session, title } => {
             let titled = arranged::titled(&st.store, &session, title).await?;
             said(st, &session, vec![Say::Event(titled)]).await?;
             st.arranging.told();
             Ok(json!({}))
+        }
+        Call::SessionDelete { session, title, stop, lose } => {
+            to_its_end(st, move |st| async move {
+                value(gone::delete(&st, session, title, stop, lose).await?)
+            })
+            .await
         }
         Call::SessionRule {} => value(st.arranging.rule()),
         Call::SessionRuleSet { days } => {

@@ -12,6 +12,8 @@ use axiom_proto::{
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
 mod arranged;
+mod gone;
+mod search;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -53,7 +55,7 @@ impl Error {
     }
 }
 
-const SCHEMA: i64 = 6;
+const SCHEMA: i64 = 7;
 /// How long opening waits for another process.
 const OPENING: Duration = Duration::from_secs(1);
 /// How long a read does. It needs to only while another process recovers the file.
@@ -122,6 +124,7 @@ const QUESTION: i64 = 4;
 /// The writer. There is one per file (the host holds a lock).
 pub struct Journal {
     db: Connection,
+    walk: search::Walk,
     #[cfg(test)]
     synced: Vec<i64>,
 }
@@ -211,6 +214,8 @@ impl Journal {
         // macOS: a FULL commit asks the drive to flush its cache, or it is not durable.
         db.pragma_update(None, "fullfsync", true)?;
         db.pragma_update(None, "foreign_keys", true)?;
+        // What is deleted is not to be read in the file: also what waited, and texts as they came.
+        db.pragma_update(None, "secure_delete", true)?;
         if v < SCHEMA {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             if v == 0 {
@@ -243,11 +248,16 @@ impl Journal {
             if v < 6 {
                 tx.execute_batch(arranged::TABLE)?;
             }
+            if v < 7 {
+                tx.execute_batch(search::TABLES)?;
+                tx.execute_batch(gone::TABLE)?;
+            }
             tx.pragma_update(None, "user_version", SCHEMA)?;
             tx.commit()?;
         }
         Ok(Self {
             db,
+            walk: search::Walk::default(),
             #[cfg(test)]
             synced: Vec::new(),
         })
@@ -298,6 +308,11 @@ impl Journal {
             return Err(Error::Damaged("a session begins with its creation".into()));
         };
         self.commit(Durability::Intent, |j| {
+            if j.going(id)? {
+                return Err(Error::Refused(
+                    "it was deleted, and something of it is still to be removed".into(),
+                ));
+            }
             let new = j.db.prepare_cached(
                 "insert or ignore into session(id, title, workspace, created, updated, last_seq)
                  values(?,?,?,?,?,1)",
@@ -383,6 +398,7 @@ impl Journal {
             .optional()?
             .ok_or_else(|| Error::NoSession(id.clone()))?;
         let mut want = have;
+        let mut notes = Vec::new();
         {
             let mut put = tx.prepare_cached(
                 "insert into event(session, seq, at, delta_of, body) values(?,?,?,?,?)",
@@ -405,6 +421,7 @@ impl Journal {
                     }
                     _ => {}
                 }
+                notes.extend(search::note(&tx, id, e.at, &e.body)?);
                 track(&tx, id, e.seq, &e.body)?;
                 put.execute(params![
                     id.0,
@@ -421,6 +438,7 @@ impl Journal {
             )?
             .execute(params![as_i64(last.seq), worked.map(|e| as_i64(e.at)), id.0])?;
         }
+        search::keep(&tx, id, &notes)?;
         tx.commit()?;
         Ok(())
     }

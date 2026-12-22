@@ -22,14 +22,14 @@ use common::*;
 const FAKE: &str = env!("CARGO_BIN_EXE_host-fake-agent");
 const HOUR: u64 = 3_600_000;
 
-struct T {
-    f: Fixture,
-    c: Client,
+pub struct T {
+    pub f: Fixture,
+    pub c: Client,
     /// How far the host's clock is ahead of this machine's.
     ahead: Arc<AtomicU64>,
 }
 impl T {
-    async fn new() -> Self {
+    pub async fn new() -> Self {
         let f = fixture();
         for d in ["w", "home", "bin"] {
             std::fs::create_dir(f.dir.path().join(d)).unwrap();
@@ -49,18 +49,21 @@ impl T {
         c.snooze_look = Duration::from_millis(20);
         c
     }
-    async fn restart(&mut self) {
+    pub async fn restart(&mut self) {
         self.c.call(Call::Shutdown { force: true }).await.unwrap();
         while self.f.paths.token().exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        self.serve().await;
+    }
+    pub async fn serve(&mut self) {
         self.f.serve_with(Self::config(&self.f, &self.ahead));
         self.c = self.f.client().await;
     }
     fn now(&self) -> u64 {
         now_ms() + self.ahead.load(Relaxed)
     }
-    async fn session(&mut self, title: &str) -> SessionId {
+    pub async fn session(&mut self, title: &str) -> SessionId {
         let w = self.f.dir.path().join("w").to_str().unwrap().to_owned();
         let call = Call::SessionCreate { title: title.into(), workspace: Some(w) };
         SessionId(self.c.call(call).await.unwrap()["session"].as_str().unwrap().into())
@@ -76,7 +79,7 @@ impl T {
         serde_json::from_value(v).unwrap()
     }
     /// An agent that plays this.
-    async fn agent(&mut self, s: &SessionId, script: &[Value]) -> AgentId {
+    pub async fn agent(&mut self, s: &SessionId, script: &[Value]) -> AgentId {
         let text: String = script.iter().map(|v| format!("{v}\n")).collect();
         std::fs::write(self.f.dir.path().join("bin/script.jsonl"), text).unwrap();
         let call = Call::AgentAdd {
@@ -89,7 +92,7 @@ impl T {
         };
         AgentId(self.c.call(call).await.unwrap()["agent"].as_str().unwrap().into())
     }
-    async fn prompt(&mut self, s: &SessionId, a: &AgentId, text: &str) {
+    pub async fn prompt(&mut self, s: &SessionId, a: &AgentId, text: &str) {
         let (session, agent) = (s.clone(), a.clone());
         self.c
             .call(Call::Prompt { session, agent, text: text.into(), key: None, when: None })
@@ -111,7 +114,7 @@ impl T {
         panic!("not {n} of them: {:?}", self.waiting().await)
     }
     /// The question that is asked now is answered, and is no more.
-    async fn answer(&mut self, answer: Answer) {
+    pub async fn answer(&mut self, answer: Answer) {
         let w = self.waits(1).await.remove(0);
         let request = w.request.unwrap();
         let digest = history(&self.f, &w.session)
@@ -154,11 +157,11 @@ impl T {
 fn arranges(s: &SessionId, act: Arrange) -> Call {
     Call::SessionArrange { sessions: vec![s.clone()], act }
 }
-fn titles(s: &SessionId, title: &str) -> Call {
+pub fn titles(s: &SessionId, title: &str) -> Call {
     Call::SessionTitle { session: s.clone(), title: title.into() }
 }
 
-fn acp(more: &[Value]) -> Vec<Value> {
+pub fn acp(more: &[Value]) -> Vec<Value> {
     let mut all = vec![
         json!({"hear": {"method": "initialize"}}),
         json!({"say": {"jsonrpc": "2.0", "id": 0, "result": {"protocolVersion": 1, "agentCapabilities": {}}}}),
@@ -168,7 +171,7 @@ fn acp(more: &[Value]) -> Vec<Value> {
     all.extend_from_slice(more);
     all
 }
-fn hear(text: &str) -> Value {
+pub fn hear(text: &str) -> Value {
     json!({"hear": {"method": "session/prompt", "params": {"prompt": [{"type": "text", "text": text}]}}})
 }
 fn ask(id: u64) -> Value {
@@ -180,7 +183,7 @@ fn ask(id: u64) -> Value {
 fn answered(id: u64) -> Value {
     json!({"hear": {"id": id}})
 }
-fn end(id: u64) -> Value {
+pub fn end(id: u64) -> Value {
     json!({"say": {"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}}})
 }
 fn fails(id: u64) -> Value {

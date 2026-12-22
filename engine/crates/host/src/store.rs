@@ -1,4 +1,4 @@
-//! The journal on two threads: one writes, one reads. Callers wait for the commit, or the page.
+//! The journal on three threads: one writes, one reads, one searches. Callers wait for the commit, or the page.
 
 use std::{
     path::Path,
@@ -7,9 +7,15 @@ use std::{
 
 use axiom_journal::{Error, Journal, LastRun, Reader, Result};
 use axiom_proto::{
-    AgentId, Arrange, Arranged, Before, Body, Event, ItemId, RunId, SessionId, SessionInfo, limits,
+    AgentId, Arrange, Arranged, Before, Body, Event, ItemId, RunId, Searched, SessionId,
+    SessionInfo, limits,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{
+    mpsc::{self, error::TryRecvError},
+    oneshot,
+};
+
+use crate::log;
 
 /// An append waits with others and shares their commit.
 struct Append {
@@ -23,6 +29,7 @@ enum Job {
     Other(Write),
 }
 type Read = Box<dyn FnOnce(&Reader) + Send>;
+type Search = Box<dyn FnOnce(&mut Reader) + Send>;
 
 /// Most appends in one commit: bounds how long the first one waits.
 const GROUP: usize = 64;
@@ -31,21 +38,39 @@ const GROUP: usize = 64;
 const PATIENCE: Duration = Duration::from_secs(10);
 /// How often a write the system failed is tried again: seldom of use, so soon over.
 const TRIES: u32 = 3;
+/// Searches that wait for one another.
+const SEARCHES: usize = 16;
 
 #[derive(Clone)]
 pub struct Store {
     write: mpsc::Sender<Job>,
     read: mpsc::Sender<Read>,
+    search: mpsc::Sender<Search>,
 }
 
 impl Store {
     pub fn start(mut j: Journal, path: &Path) -> Result<Self> {
         let reader = Reader::open(path)?;
+        let mut searcher = Reader::open(path)?;
         j.hurry()?;
         let (write, mut rx) = mpsc::channel::<Job>(256);
         std::thread::Builder::new().name("journal".into()).spawn(move || {
             let mut outage = Outage::new(PATIENCE);
-            while let Some(job) = rx.blocking_recv() {
+            // What was said before there was an index is read while there is nothing else to do.
+            let mut older = true;
+            loop {
+                let job = match rx.try_recv() {
+                    Ok(job) => job,
+                    Err(TryRecvError::Disconnected) => break,
+                    Err(TryRecvError::Empty) if older => {
+                        older = more(&mut j);
+                        continue;
+                    }
+                    Err(TryRecvError::Empty) => match rx.blocking_recv() {
+                        Some(job) => job,
+                        None => break,
+                    },
+                };
                 let (group, other) = gather(job, &mut rx);
                 commit(&mut j, &mut outage, group);
                 if let Some(f) = other {
@@ -59,7 +84,14 @@ impl Store {
                 f(&reader);
             }
         })?;
-        Ok(Self { write, read })
+        // A search takes a while, and opening a session does not wait for it.
+        let (search, mut rx) = mpsc::channel::<Search>(SEARCHES);
+        std::thread::Builder::new().name("journal search".into()).spawn(move || {
+            while let Some(f) = rx.blocking_recv() {
+                f(&mut searcher);
+            }
+        })?;
+        Ok(Self { write, read, search })
     }
 
     async fn write<T: Send + 'static>(
@@ -84,6 +116,18 @@ impl Store {
             let _ = tx.send(f(r));
         });
         self.read.send(job).await.map_err(|_| stopped())?;
+        rx.await.map_err(|_| stopped())?
+    }
+
+    /// What was called or said so. Nothing is looked for that nobody waits for any more.
+    pub async fn search(&self, words: String, limit: usize) -> Result<Searched> {
+        let (tx, rx) = oneshot::channel();
+        let job: Search = Box::new(move |r| {
+            if !tx.is_closed() {
+                let _ = tx.send(r.search(&words, limit));
+            }
+        });
+        self.search.send(job).await.map_err(|_| stopped())?;
         rx.await.map_err(|_| stopped())?
     }
 
@@ -154,6 +198,20 @@ impl Store {
             Ok((before, now))
         })
         .await
+    }
+    /// Deletes what the journal has of a session, if it is called so: whose things are left.
+    pub async fn erase(&self, id: SessionId, title: String, at: u64) -> Result<Vec<AgentId>> {
+        self.write(move |j| j.erase(&id, &title, at)).await
+    }
+    pub async fn settle(&self) -> Result<bool> {
+        self.write(Journal::settle).await
+    }
+    pub async fn cleaned(&self, id: SessionId) -> Result<()> {
+        self.write(move |j| j.cleaned(&id)).await
+    }
+    /// The deleted sessions of which something is left, and their agents.
+    pub async fn gone(&self) -> Result<Vec<(SessionId, Vec<AgentId>)>> {
+        self.read_with(Reader::gone).await
     }
     pub async fn put_agent(&self, id: SessionId, agent: AgentId, setup: String) -> Result<()> {
         self.write(move |j| j.put_agent(&id, &agent, &setup)).await
@@ -317,6 +375,23 @@ impl Store {
 
 fn stopped() -> Error {
     Error::Unavailable("journal: its thread has stopped".into())
+}
+
+/// Reads a little of what has no index yet. False: there is no more, or it cannot be read now; the
+/// next host goes on with it.
+fn more(j: &mut Journal) -> bool {
+    match j.index_more() {
+        Ok(more) => more,
+        // Another process holds the file for a moment.
+        Err(e) if e.busy() => {
+            std::thread::sleep(Duration::from_millis(20));
+            true
+        }
+        Err(e) => {
+            log::note(format!("what was said before cannot be read to be found: {e}"));
+            false
+        }
+    }
 }
 
 /// The appends that share the next commit, and what comes after them.

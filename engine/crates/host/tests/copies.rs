@@ -43,23 +43,23 @@ fn paths(c: &CopyChanges) -> Vec<(&str, &str)> {
 const FAKE: &str = env!("CARGO_BIN_EXE_host-fake-agent");
 
 /// A session on a folder, with agents whose programs play a script.
-struct T {
-    f: Fixture,
-    c: Client,
-    s: SessionId,
+pub struct T {
+    pub f: Fixture,
+    pub c: Client,
+    pub s: SessionId,
     /// Each agent's program's folder: what it plays, what it was started with and heard.
     programs: HashMap<AgentId, PathBuf>,
 }
 
 impl T {
-    fn config(f: &Fixture) -> Config {
+    pub fn config(f: &Fixture) -> Config {
         let mut c = Config::new(f.paths.clone());
         c.home = Some(f.dir.path().join("home"));
         c.vault = Arc::new(MemoryVault::default());
         c.programs = Some(vec![f.dir.path().join("bin")]);
         c
     }
-    async fn new() -> Self {
+    pub async fn new() -> Self {
         let f = fixture();
         for d in ["w", "home", "bin"] {
             std::fs::create_dir(f.dir.path().join(d)).unwrap();
@@ -93,14 +93,14 @@ impl T {
     fn file(&self, n: &str) -> Option<String> {
         std::fs::read_to_string(self.path(n)).ok()
     }
-    fn copy_of(&self, a: &AgentId) -> PathBuf {
+    pub fn copy_of(&self, a: &AgentId) -> PathBuf {
         self.f.dir.path().join("home/.axiom-work").join(&self.s.0).join(&a.0)
     }
     fn copied(&self, a: &AgentId, n: &str) -> Option<String> {
         std::fs::read_to_string(self.copy_of(a).join(n)).ok()
     }
     /// An agent whose program runs whatever it is told, each time it is started.
-    async fn agent(&mut self, name: &str, apart: bool) -> AgentId {
+    pub async fn agent(&mut self, name: &str, apart: bool) -> AgentId {
         self.playing(name, apart, &runs()).await
     }
     /// An agent whose program, one of the person's own (0016), plays `script` each time it is started.
@@ -152,7 +152,7 @@ impl T {
     }
     /// It is told to run this, and does. Its program is given only the folders of its own to look in
     /// for programs; the command also looks where this test does.
-    async fn does(&mut self, a: &AgentId, command: &str) -> (Outcome, Option<String>) {
+    pub async fn does(&mut self, a: &AgentId, command: &str) -> (Outcome, Option<String>) {
         let path = std::env::var("PATH").unwrap();
         self.say(a, &format!("PATH=\"$PATH:{path}\"; {command}")).await.unwrap();
         self.ended().await
@@ -160,7 +160,7 @@ impl T {
     async fn tell(&mut self, a: &AgentId) -> Result<Value, axiom_host::client::ClientError> {
         self.say(a, "true").await
     }
-    async fn say(
+    pub async fn say(
         &mut self,
         a: &AgentId,
         text: &str,
@@ -181,7 +181,7 @@ impl T {
         }
         None
     }
-    async fn ended(&mut self) -> (Outcome, Option<String>) {
+    pub async fn ended(&mut self) -> (Outcome, Option<String>) {
         loop {
             let m = self.c.next_within(LONG).await.unwrap().expect("the run ends");
             let Message::Events { events, .. } = m else { continue };
@@ -193,7 +193,7 @@ impl T {
         }
     }
     /// Its program has been told what to do, and is at it.
-    async fn at_work(&mut self, a: &AgentId) {
+    pub async fn at_work(&mut self, a: &AgentId) {
         let since = std::time::Instant::now();
         while !self.heard(a).contains("session/prompt") {
             assert!(since.elapsed() < LONG, "never told: {}", self.heard(a));

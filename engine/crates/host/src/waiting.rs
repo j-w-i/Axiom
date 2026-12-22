@@ -154,6 +154,14 @@ impl Waiting {
         }
     }
 
+    /// The session is no more: nothing of it waits, and nothing is to be seen.
+    pub fn gone(&self, session: &SessionId) {
+        self.over(session);
+        let all = self.lock();
+        self.ends().retain(|(s, _), _| s != session);
+        self.said(&all);
+    }
+
     /// When a session last asked something that is still open, and when something last went wrong in
     /// it that nobody has seen.
     pub fn raised(&self, session: &SessionId) -> Raised {

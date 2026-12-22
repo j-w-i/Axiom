@@ -7,6 +7,8 @@ mod common;
 mod copies;
 mod delegated;
 mod files;
+mod find;
+mod gone;
 mod host;
 mod import;
 mod links;

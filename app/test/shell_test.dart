@@ -1,5 +1,6 @@
 import 'package:axiom/host/host_store.dart';
 import 'package:axiom/host/proto.dart';
+import 'package:axiom/host/search.dart';
 import 'package:axiom/host/session_model.dart';
 import 'package:axiom/patterns/session_panel.dart';
 import 'package:axiom/shell/find.dart';
@@ -46,6 +47,8 @@ class Opens extends HostStore {
   final List<String> opened;
   @override
   Future<void> open(String id) async => opened.add(id);
+  @override
+  Future<Searched> search(String words) async => const Searched([]);
 }
 
 class Keeps extends HostStore {
@@ -582,6 +585,9 @@ void main() {
     expect(opened, ['q', 'n2']);
     await keys(t, LogicalKeyboardKey.keyK);
     await t.enterText(field, 'no such thing');
+    await t.pump();
+    expect(find.text('Searching'), findsOneWidget);
+    await t.pump(SearchBox.rest);
     await t.pump();
     expect(find.text('No results'), findsOneWidget);
     await t.sendKeyEvent(LogicalKeyboardKey.enter);
