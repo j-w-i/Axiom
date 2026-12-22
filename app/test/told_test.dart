@@ -390,6 +390,10 @@ void main() {
     // On the screen of a window that is looked at.
     s.says([w('Lead')]);
     expect(n.take().where((x) => !x.startsWith('badge')), ['0 Lead asks|'], reason: 'not agent a');
+    s.says([w('Lead'), w('A')]);
+    expect(n.take(), ['badge 2'], reason: 'it is before its person');
+    s.says([w('Lead')]);
+    n.take();
     // Nothing is drawn while it is hidden, and it is told all the same.
     for (final l in [AppLifecycleState.inactive, AppLifecycleState.hidden]) {
       t.binding.handleAppLifecycleStateChanged(l);
@@ -433,7 +437,7 @@ void main() {
     s.failure = const Failed(1, 'internal', 'the file cannot be written');
     await t.tap(find.bySemanticsLabel('Keep the computer awake: While plugged in'));
     await settled(t);
-    await t.tap(find.text('Off').last);
+    await t.tap(find.text('Off').first);
     await settled(t);
     expect(find.text('the file cannot be written'), findsOneWidget);
   });
@@ -466,7 +470,11 @@ void main() {
       expect(find.text('Name the session'), allowed == Allowed.flashes ? findsNothing : findsOne);
       if (allowed != Allowed.unasked) return;
       // Asked by the system only once its person has turned it on.
-      expect(n.take(), isEmpty);
+      await t.tap(find.bySemanticsLabel('When an agent needs you: Quiet'));
+      await settled(t);
+      await t.tap(find.text('Off').first);
+      await settled(t);
+      expect([n.take(), p.value.tellNeeds], [isEmpty, Tell.off]);
       await t.tap(find.bySemanticsLabel('When an agent has finished: Off'));
       await settled(t);
       await t.tap(find.text('With sound').last);
