@@ -362,6 +362,14 @@ void main() {
     );
     expect(find.textContaining('93% of this account\'s plan is used (5 hours)'), findsOneWidget);
     await snap(t, 'plans-start');
+    // It is of the account that is chosen, and not of the program.
+    s.plans = plans;
+    d
+      ..harness = 'claude'
+      ..account = 'c_w'
+      ..tell();
+    await settled(t);
+    expect(find.textContaining('97% of this account\'s plan is used (week)'), findsOneWidget);
   });
 
   Asked ended(LimitStop limit) {
