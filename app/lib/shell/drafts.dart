@@ -2,6 +2,8 @@ import 'dart:math';
 
 import 'package:flutter/widgets.dart';
 
+import '../patterns/ask_card.dart';
+
 /// What a person is writing to one agent, and what went wrong with it. It outlives the part of the
 /// window it is written in.
 class Draft {
@@ -66,7 +68,31 @@ class Drafts {
     return d;
   }
 
+  /// What has been chosen of what an agent wants to know, by the question's name.
+  final _asks = <String, AskDrafts>{};
+  AskDrafts ask(String question, int parts) {
+    final d = _asks.remove(question) ?? AskDrafts(parts);
+    _asks[question] = d;
+    if (_asks.length > most) _letGo(_asks.keys.first);
+    return d;
+  }
+
+  AskDrafts? asked(String question) => _asks[question];
+
+  /// It was answered, or put away.
+  void done(String question) => _letGo(question);
+
+  void _letGo(String question) {
+    final d = _asks.remove(question);
+    if (d == null) return;
+    // It may be on the screen for this frame still.
+    WidgetsBinding.instance.addPostFrameCallback((_) => d.dispose());
+  }
+
   void dispose() {
+    for (final d in _asks.values) {
+      d.dispose();
+    }
     for (final d in _all.values) {
       d.dispose();
     }

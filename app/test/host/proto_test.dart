@@ -108,7 +108,7 @@ void main() {
         {'id': '2', 'words': 'Axiom'},
       ],
     );
-    expect(saidOf(q.asks, c.said), 'Which one?\nPostgres, or both\n\nIts name?\nAxiom');
+    expect(saidOf(q.asks, c.said), 'Which one?\n- Postgres\n- or both\n\nIts name?\nAxiom');
     final waits = messages.whereType<Answered>().firstWhere((m) => m.id == 40).result!;
     final w = Waits.decode((waits as List<Object?>).single! as Json);
     expect([w.need, w.open, w.question, w.request], [Need.question, true, 'w_1', '']);

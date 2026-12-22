@@ -188,6 +188,9 @@ class SessionModel extends ChangeNotifier {
   /// What agents want to know, that is open. None of [requests] (SI-2).
   final Map<String, QuestionOpened> questions = {};
 
+  /// The last that nobody waited for any more before they were answered.
+  final List<QuestionOpened> lapsed = [];
+
   void apply(List<Event> events) {
     final items = <ItemModel>{}, touched = <AgentModel>{};
     var self = !loaded;
@@ -319,6 +322,10 @@ class SessionModel extends ChangeNotifier {
         return true;
       case QuestionClosed(:final question, :final how, :final said):
         final q = questions.remove(question);
+        if (q != null && how == Put.expired) {
+          lapsed.add(q);
+          if (lapsed.length > 16) lapsed.removeAt(0);
+        }
         if (agents[q?.agent] case final a?) {
           a._heard(q!, how, said);
           touched.add(a);

@@ -83,7 +83,7 @@ String saidOf(List<Ask> asks, List<Pick> said) {
         if (p.options.contains(o.id)) o.label,
       ?p.words,
     ];
-    out.add('${a.text}\n${all.join(', ')}');
+    out.add([a.text, if (all.length == 1) all.single else for (final x in all) '- $x'].join('\n'));
   }
   return out.join('\n\n');
 }
