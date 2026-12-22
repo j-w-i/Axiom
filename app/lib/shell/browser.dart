@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart';
 import '../host/host_store.dart';
 import '../host/proto.dart';
 import '../transcript/safe_text.dart';
+import '../ui/commands.dart';
 import '../ui/controls.dart';
 import '../ui/icons.dart';
 import '../ui/surface.dart';
@@ -380,47 +381,49 @@ class _AgentPageState extends State<AgentPage> {
         );
         return SingleChildScrollView(
           physics: _holding ? const NeverScrollableScrollPhysics() : null,
-          child: Focus(
-            focusNode: _focus,
-            onKeyEvent: _key,
-            child: MouseRegion(
-              cursor: _pointing ? SystemMouseCursors.precise : SystemMouseCursors.basic,
-              child: Listener(
-                onPointerDown: (e) {
-                  if (_pointing) {
-                    _pointed = true;
-                    unawaited(_point(e.localPosition, shown));
-                  } else if (_holding) {
-                    _focus.requestFocus();
-                    _mouse('pressed', e, shown);
-                  }
-                },
-                onPointerUp: (e) {
-                  if (_pointed) {
-                    _pointed = false;
-                  } else if (_holding && !_pointing) {
-                    _mouse('released', e, shown);
-                  }
-                },
-                // Only while a button is down: a drag, a selection. Hovering is not sent.
-                onPointerMove: (e) {
-                  if (_holding && !_pointing) _mouse('moved', e, shown);
-                },
-                onPointerSignal: (e) {
-                  if (!_holding || e is! PointerScrollEvent) return;
-                  final at = _onPage(e.localPosition, shown);
-                  if (at == null) return;
-                  _do(
-                    () => widget.store.browserInput(widget.session, widget.agent, {
-                      'kind': 'wheel',
-                      'x': at.dx,
-                      'y': at.dy,
-                      'dx': e.scrollDelta.dx,
-                      'dy': e.scrollDelta.dy,
-                    }),
-                  );
-                },
-                child: image,
+          child: OwnKeys(
+            child: Focus(
+              focusNode: _focus,
+              onKeyEvent: _key,
+              child: MouseRegion(
+                cursor: _pointing ? SystemMouseCursors.precise : SystemMouseCursors.basic,
+                child: Listener(
+                  onPointerDown: (e) {
+                    if (_pointing) {
+                      _pointed = true;
+                      unawaited(_point(e.localPosition, shown));
+                    } else if (_holding) {
+                      _focus.requestFocus();
+                      _mouse('pressed', e, shown);
+                    }
+                  },
+                  onPointerUp: (e) {
+                    if (_pointed) {
+                      _pointed = false;
+                    } else if (_holding && !_pointing) {
+                      _mouse('released', e, shown);
+                    }
+                  },
+                  // Only while a button is down: a drag, a selection. Hovering is not sent.
+                  onPointerMove: (e) {
+                    if (_holding && !_pointing) _mouse('moved', e, shown);
+                  },
+                  onPointerSignal: (e) {
+                    if (!_holding || e is! PointerScrollEvent) return;
+                    final at = _onPage(e.localPosition, shown);
+                    if (at == null) return;
+                    _do(
+                      () => widget.store.browserInput(widget.session, widget.agent, {
+                        'kind': 'wheel',
+                        'x': at.dx,
+                        'y': at.dy,
+                        'dx': e.scrollDelta.dx,
+                        'dy': e.scrollDelta.dy,
+                      }),
+                    );
+                  },
+                  child: image,
+                ),
               ),
             ),
           ),

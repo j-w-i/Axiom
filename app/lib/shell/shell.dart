@@ -1,6 +1,6 @@
 import 'dart:async';
+import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -36,6 +36,7 @@ import 'folder.dart';
 import 'terminal.dart';
 import 'texts.dart';
 import 'new_session.dart';
+import 'sessions.dart';
 import 'settings.dart';
 import 'start.dart';
 import 'talk.dart';
@@ -133,7 +134,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       _opened = true;
       return;
     }
-    final last = s.sessions.firstOrNull;
+    final last = s.sessions.where((x) => !x.arranged.away).firstOrNull;
     if (last == null) return;
     _opened = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -212,6 +213,15 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   final _commands = Commands();
 
+  /// What its person does with the sessions themselves.
+  late final _desk = Desk(widget.store, say: _say);
+
+  /// Of the row that has the keyboard, or of the open one: where its name stands.
+  void _name() {
+    final id = Desk.at ?? widget.store.current?.id;
+    if (id != null) _desk.name(id);
+  }
+
   /// Another session: the one so far from the open one in the list, around its end.
   void _by(int d) {
     final all = sessionOrder(widget.store);
@@ -222,7 +232,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   /// What has waited longest after the one that is shown.
   void _nextRequest() {
-    final all = widget.store.needs.where((w) => w.need == Need.asks).toList();
+    final all = needsOf(widget.store).where((w) => w.need == Need.asks).toList();
     if (all.isEmpty) return;
     final m = widget.store.current;
     final agent = _agent ?? m?.agents.keys.firstOrNull;
@@ -275,6 +285,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         _commands.area();
       case Command.areaBack:
         _commands.area(back: true);
+      case Command.rename:
+        if (OwnKeys.taken) return false;
+        _name();
+      case Command.undo:
+        // What is written has an undo of its own.
+        if (_desk.undone == null || OwnKeys.written) return false;
+        unawaited(_desk.undo());
       case Command.stop ||
           Command.findHere ||
           Command.model ||
@@ -349,11 +366,36 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         Command.smaller ||
         Command.usual => true,
         Command.next || Command.previous => s.sessions.length > 1,
-        Command.request => s.needs.any((w) => w.need == Need.asks),
+        Command.request => needsOf(s).any((w) => w.need == Need.asks),
+        Command.rename => s.current != null,
+        Command.undo => _desk.undone != null,
         Command.stop || Command.findHere || Command.model || Command.access => _commands.can(c),
         _ => false,
       })
-        Found(c.label, () => _run(c), icon: AxIcon.more, keys: c.keys),
+        Found(
+          c == Command.undo ? 'Undo: ${_desk.undone!.words}' : c.label,
+          // The search has the keyboard still, and nothing is being written.
+          c == Command.undo ? () => unawaited(_desk.undo()) : () => _run(c),
+          icon: AxIcon.more,
+          keys: c.keys,
+        ),
+    if (s.sessions.where((x) => x.id == s.current?.id).firstOrNull case final x?)
+      for (final (label, act) in _acts(x))
+        Found(label, act, detail: oneLine(x.title, 60), icon: AxIcon.more),
+  ];
+
+  /// What can be done with the open session, from the search.
+  List<(String, VoidCallback)> _acts(SessionInfo x) => [
+    if (x.arranged.aside != null)
+      ('Bring this session back', () => unawaited(_desk.back(x.id)))
+    else if (x.arranged.snoozed)
+      ('Wake this session', () => unawaited(_desk.wake(x.id)))
+    else ...[
+      x.arranged.pinned
+          ? ('Unpin this session', () => unawaited(_desk.pin(x.id, on: false)))
+          : ('Pin this session', () => unawaited(_desk.pin(x.id, on: true))),
+      ('Set this session aside', () => unawaited(_desk.aside(x.id))),
+    ],
   ];
 
   void _open(String id) {
@@ -416,7 +458,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   /// What came meanwhile is before its person now.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted) setState(() {});
+    if (state != AppLifecycleState.resumed || !mounted) return;
+    widget.store.looked();
+    setState(() {});
   }
 
   @override
@@ -428,6 +472,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     _changes?.dispose();
     _look?.dispose();
     _forget?.cancel();
+    _desk.dispose();
     _drafts.dispose();
     _start.dispose();
     _more?.dispose();
@@ -442,7 +487,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       child: ColoredBox(
         color: c.chassis.fill,
         child: ListenableBuilder(
-          listenable: widget.store,
+          listenable: Listenable.merge([widget.store, _desk]),
           builder: (context, _) {
             final s = widget.store;
             _begin(s);
@@ -483,6 +528,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
             );
             Widget side([VoidCallback? close]) => _Side(
               store: s,
+              desk: _desk,
               inset: inset,
               agent: _agent,
               view: view,
@@ -522,8 +568,20 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
               _ => (_failed == null ? null : oneLine(_failed!, 200), _well),
             };
             final onList = beside || narrow ? null : () => setState(() => _list = true);
+            // Where there is no list to say it in.
+            final undone = beside ? null : _desk.undone;
             final banner = problem == null
-                ? null
+                ? undone == null || narrow
+                      ? null
+                      : Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            inset + AxSpace.edge - AxSpace.row,
+                            10,
+                            AxSpace.edge,
+                            0,
+                          ),
+                          child: UndoLine(_desk, undone),
+                        )
                 : _Banner(
                     problem,
                     well: well,
@@ -570,6 +628,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
               HostStore(current: final m?) => _Display(
                 s,
                 m,
+                desk: _desk,
                 agent: _agent,
                 stale: stale,
                 drafts: _drafts,
@@ -626,8 +685,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                                         well: well,
                                         page: page,
                                         session: s.current,
+                                        desk: _desk,
                                         inset: beside ? 0 : inset,
-                                        needs: s.needs,
+                                        needs: needsOf(s),
                                         list: narrow ? side : null,
                                         onList: onList,
                                         onAnswer: _answer,
@@ -643,6 +703,17 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                                       ),
                                     ),
                                   ),
+                                  if (narrow)
+                                    if (undone case final u?)
+                                      Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                          AxSpace.gutter - AxSpace.row,
+                                          0,
+                                          AxSpace.edge,
+                                          8,
+                                        ),
+                                        child: UndoLine(_desk, u),
+                                      ),
                                   Expanded(
                                     child: page == null ? content : CommandArea(1, child: content),
                                   ),
@@ -732,12 +803,6 @@ class _DropPlace extends StatelessWidget {
     );
   }
 }
-
-/// What a folder is called: the last part of its path.
-String folderName(String path) => oneLine(
-  literal(path.split(RegExp(r'[/\\]')).lastWhere((x) => x.isNotEmpty, orElse: () => path)),
-  80,
-);
 
 AgentState phaseOf(AgentPhase p) => switch (p) {
   AgentPhase.running => AgentState.running,
@@ -841,8 +906,11 @@ AgentView viewOf(AgentModel a, HostStore s) {
 
 /// Where one is: the folder, the session, and what stands in front of it.
 class Where extends StatelessWidget {
-  const Where(this.session, {super.key, this.then, this.quiet = false});
+  const Where(this.session, {super.key, this.then, this.quiet = false, this.desk});
   final SessionModel session;
+
+  /// Its name can be pressed, and written.
+  final Desk? desk;
   final String? then;
 
   /// Beside something that is more to the point.
@@ -854,6 +922,7 @@ class Where extends StatelessWidget {
       listenable: m,
       builder: (_, _) {
         final at = m.workspace;
+        final name = m.title.isEmpty ? 'Session' : oneLine(m.title, 120);
         final last = quiet ? t.type.ui.ink(c.ink3) : t.type.uiStrong.copyWith(fontSize: 14);
         Widget between() => Padding(
           padding: const EdgeInsets.symmetric(horizontal: 7),
@@ -880,7 +949,30 @@ class Where extends StatelessWidget {
               ),
               between(),
             ],
-            part(m.title.isEmpty ? 'Session' : oneLine(m.title, 120), last),
+            if (desk case final d? when d.naming == m.id)
+              Flexible(
+                flex: 3,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 360),
+                  child: NameField(d, m.id, m.title),
+                ),
+              )
+            else if (desk case final d?)
+              Flexible(
+                child: Pressable(
+                  label: name,
+                  hint: 'Rename',
+                  onPressed: () => d.name(m.id),
+                  builder: (_, s) => Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: s.hovered ? last.ink(c.ink1) : last,
+                  ),
+                ),
+              )
+            else
+              part(name, last),
             if (then case final p?) ...[between(), part(p, last)],
           ],
         );
@@ -931,6 +1023,7 @@ class _Strip extends StatelessWidget {
     required this.well,
     required this.page,
     required this.session,
+    required this.desk,
     required this.inset,
     required this.needs,
     required this.list,
@@ -950,6 +1043,7 @@ class _Strip extends StatelessWidget {
   /// The page that is shown, if it is not a session's.
   final String? page;
   final SessionModel? session;
+  final Desk desk;
   final double inset;
   final List<Waits> needs;
   final Widget Function(VoidCallback close)? list;
@@ -969,7 +1063,7 @@ class _Strip extends StatelessWidget {
       return Semantics(header: true, child: Text(p, style: strong));
     }
     if (m == null) return const SizedBox.shrink();
-    return Where(m, then: page);
+    return Where(m, then: page, desk: desk);
   }
 
   @override
@@ -1071,7 +1165,13 @@ class _Strip extends StatelessWidget {
               ),
             ),
           const SizedBox(width: 12),
-          Expanded(flex: 3, child: said == null && first == null ? _where(t) : failed),
+          Expanded(
+            flex: 3,
+            child:
+                said == null && (first == null || desk.naming == session?.id && desk.naming != null)
+                ? _where(t)
+                : failed,
+          ),
           const SizedBox(width: 8),
           AxButton.icon(AxIcon.search, label: 'Search', tone: AxTone.quiet, onPressed: onFind),
           AxButton.icon(
@@ -1098,6 +1198,7 @@ class _Strip extends StatelessWidget {
 class _Side extends StatelessWidget {
   const _Side({
     required this.store,
+    required this.desk,
     required this.inset,
     required this.agent,
     required this.onAgent,
@@ -1119,6 +1220,7 @@ class _Side extends StatelessWidget {
   final VoidCallback? close;
   final ValueChanged<Waits> onAnswer;
   final HostStore store;
+  final Desk desk;
   final double inset;
   final String? agent;
   final ValueChanged<String> onAgent, onOpen;
@@ -1130,6 +1232,47 @@ class _Side extends StatelessWidget {
   void _then(VoidCallback f) {
     close?.call();
     f();
+  }
+
+  /// Of what is put away, only as much as is asked for; what is open is always in sight.
+  Iterable<Placed> _shown(SessionGroup g) => switch (g.part) {
+    Part.pinned || Part.folder => g.sessions,
+    _ when !desk.isOpen(g.part) => g.sessions.where((x) => x.id == store.current?.id),
+    Part.snoozed => g.sessions,
+    Part.aside => [
+      for (final (i, x) in g.sessions.indexed)
+        if (i < desk.shown || x.id == store.current?.id) x,
+    ],
+  };
+
+  SessionView _view(SessionInfo x, Part part) {
+    final (state, said) = standOf(store, x);
+    final until = x.arranged.until, folder = x.workspace;
+    final age = part != Part.snoozed
+        ? ageOf(x.updated)
+        : until == null
+        ? ''
+        : whenOf(DateTime.fromMillisecondsSinceEpoch(until), DateTime.now());
+    return SessionView(
+      id: x.id,
+      title: oneLine(x.title),
+      age: age,
+      working: x.running,
+      state: state,
+      // Under its heading the time says enough; heard alone it does not.
+      said: part != Part.snoozed
+          ? said
+          : [
+              if (said.isNotEmpty) said,
+              if (age.isEmpty) 'until it is woken' else 'back $age',
+            ].join(', '),
+      detail: part == Part.folder || folder == null || folder.isEmpty
+          ? ''
+          : switch (store.folderAt(folder)?.name) {
+              final n? => oneLine(literal(n), 40),
+              null => folderName(folder),
+            },
+    );
   }
 
   /// At most four characters; nothing where no time was said.
@@ -1146,6 +1289,7 @@ class _Side extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Ax.of(context), c = t.colors;
     final m = store.current;
+    final info = m == null ? null : store.sessions.where((x) => x.id == m.id).firstOrNull;
     final open = m == null
         ? null
         : ListenableBuilder(
@@ -1167,23 +1311,25 @@ class _Side extends StatelessWidget {
                 onSelect: (id) => _then(() => onAgent(id)),
                 // A replay's session has nobody to work beside.
                 onAddAgent: m.workspace == null ? null : () => _then(onAddAgent),
+                menu: info == null ? null : SessionMore(desk, info),
+                field: desk.naming == m.id ? NameField(desk, m.id, m.title) : null,
               ),
             ),
           );
-    final groups = _groups();
+    final groups = groupsOf(store), needs = needsOf(store);
     final list = <Widget>[
       for (final (label, all) in [
         (
           'Needs you',
           [
-            for (final w in store.needs)
+            for (final w in needs)
               if (w.need != Need.finished) w,
           ],
         ),
         (
           'Finished',
           [
-            for (final w in store.needs)
+            for (final w in needs)
               if (w.need == Need.finished) w,
           ],
         ),
@@ -1221,39 +1367,62 @@ class _Side extends StatelessWidget {
             ),
         ],
       for (final (i, g) in groups.indexed) ...[
-        SideHeading(
-          g.name,
-          first: close != null && i == 0 && store.needs.isEmpty,
-          spoken: g.folder == null ? null : 'Folder ${g.folder}',
-          act: g.folder == null
-              ? null
-              : Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    FolderMenu(store, g.folder!, name: g.name),
-                    AxButton.icon(
-                      AxIcon.plus,
-                      label: 'New session in ${g.name}',
-                      tone: AxTone.quiet,
-                      size: 28,
-                      onPressed: () => _then(() => onStart(g.folder)),
-                    ),
-                  ],
-                ),
-        ),
-        for (final x in g.sessions)
-          if (x == null)
-            open!
-          else
-            SessionRow(
-              SessionView(
-                id: x.id,
-                title: oneLine(x.title),
-                age: ageOf(x.updated),
-                working: x.running,
-              ),
-              onOpen: () => _then(() => onOpen(x.id)),
+        switch (g.part) {
+          Part.pinned || Part.folder => SideHeading(
+            g.name,
+            first: close != null && i == 0 && needs.isEmpty,
+            spoken: g.folder == null ? null : 'Folder ${g.folder}',
+            act: g.folder == null
+                ? null
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      FolderMenu(store, g.folder!, name: g.name),
+                      AxButton.icon(
+                        AxIcon.plus,
+                        label: 'New session in ${g.name}',
+                        tone: AxTone.quiet,
+                        size: 28,
+                        onPressed: () => _then(() => onStart(g.folder)),
+                      ),
+                    ],
+                  ),
+          ),
+          Part.snoozed || Part.aside => SideFold(
+            g.name,
+            count: g.sessions.length,
+            open: desk.isOpen(g.part),
+            onPressed: () => desk.fold(g.part),
+            // What was put off is not lost.
+            state:
+                store.needs.any(
+                  (w) => w.need == Need.asks && g.sessions.any((x) => x.id == w.session),
+                )
+                ? AgentState.asking
+                : null,
+          ),
+        },
+        for (final x in _shown(g))
+          if (x.id == m?.id)
+            g.part == Part.pinned ? PinnedPlace(desk, x.id, child: open!) : open!
+          else if (x.info case final info?)
+            SessionLine(
+              desk,
+              info,
+              _view(info, g.part),
+              key: ValueKey(info.id),
+              moves: g.part == Part.pinned,
+              onOpen: () => _then(() => onOpen(info.id)),
             ),
+        if (g.part == Part.aside && desk.isOpen(g.part) && g.sessions.length > desk.shown)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: AxButton(
+              label: 'Show ${math.min(Desk.some, g.sessions.length - desk.shown)} more',
+              tone: AxTone.quiet,
+              onPressed: desk.more,
+            ),
+          ),
       ],
       if (store.older)
         Padding(
@@ -1341,6 +1510,7 @@ class _Side extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (desk.undone case final u?) ...[UndoLine(desk, u), const SizedBox(height: 6)],
               NavRow(
                 AxIcon.list,
                 'Settings',
@@ -1362,68 +1532,13 @@ class _Side extends StatelessWidget {
       ],
     );
   }
-
-  List<({String name, String? folder, List<SessionInfo?> sessions})> _groups() => _groupsOf(store);
 }
-
-/// The sessions, by folder. A session stays where it is when it is opened, and when it works: they
-/// stand in the order they were made in. The open one is null.
-List<({String name, String? folder, List<SessionInfo?> sessions})> _groupsOf(HostStore store) {
-  final m = store.current;
-  const unlisted = 1 << 62;
-  final all = <(String?, int, SessionInfo?)>[
-    for (final x in store.sessions) (x.workspace, x.created, x.id == m?.id ? null : x),
-  ];
-  if (m != null && !store.sessions.any((x) => x.id == m.id)) {
-    all.add((m.workspace, unlisted, null));
-  }
-  mergeSort(all, compare: (a, b) => b.$2.compareTo(a.$2));
-  final by = <String?, List<SessionInfo?>>{};
-  for (final (folder, _, x) in all) {
-    (by[folder == null || folder.isEmpty ? null : folder] ??= []).add(x);
-  }
-  final names = <String, int>{};
-  for (final f in by.keys.nonNulls) {
-    names.update(folderName(f), (n) => n + 1, ifAbsent: () => 1);
-  }
-  // Two folders of one name are told apart by where they are.
-  String called(String f) {
-    final name = folderName(f);
-    if (names[name] == 1) return name;
-    final parts = f.split(RegExp(r'[/\\]')).where((x) => x.isNotEmpty).toList();
-    return parts.length < 2
-        ? name
-        : oneLine(literal(parts.sublist(parts.length - 2).join('/')), 80);
-  }
-
-  final groups = [
-    for (final MapEntry(key: f, value: v) in by.entries)
-      (
-        name: f == null
-            ? (by.length == 1 ? 'Sessions' : 'No folder')
-            : switch (store.folderAt(f)?.name) {
-                final n? => oneLine(literal(n), 80),
-                null => called(f),
-              },
-        folder: f,
-        sessions: v,
-      ),
-  ];
-  // Pinned folders first, in the order they would have stood in.
-  bool pinned(String? f) => f != null && (store.folderAt(f)?.pinned ?? false);
-  return [...groups.where((g) => pinned(g.folder)), ...groups.where((g) => !pinned(g.folder))];
-}
-
-/// The sessions as the list has them, from the top.
-List<String> sessionOrder(HostStore store) => [
-  for (final g in _groupsOf(store))
-    for (final x in g.sessions) ?(x?.id ?? store.current?.id),
-];
 
 class _Display extends StatelessWidget {
   const _Display(
     this.store,
     this.session, {
+    required this.desk,
     required this.agent,
     required this.stale,
     required this.drafts,
@@ -1472,6 +1587,7 @@ class _Display extends StatelessWidget {
   final void Function(String path, int? line, String? agent) onPath;
   final ValueChanged<String> onAgent;
   final HostStore store;
+  final Desk desk;
   final Drafts drafts;
   final ValueChanged<String> onStop;
   final SessionModel session;
@@ -1520,7 +1636,7 @@ class _Display extends StatelessWidget {
                       ),
                       const SizedBox(width: 12),
                     ],
-                    Expanded(child: Where(session)),
+                    Expanded(child: Where(session, desk: desk)),
                   ],
                 ),
               ),
@@ -1778,7 +1894,7 @@ class _Display extends StatelessWidget {
                 onPressed: onList,
               ),
             ),
-      where: alone ? Where(session, quiet: true) : null,
+      where: alone ? Where(session, quiet: true, desk: desk) : null,
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [

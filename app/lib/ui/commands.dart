@@ -36,7 +36,9 @@ enum Command {
   deny('Deny', LogicalKeyboardKey.keyX, shift: true),
   suggest('Suggest a commit message', LogicalKeyboardKey.keyG, shift: true),
   area('Next area', LogicalKeyboardKey.f6, bare: true),
-  areaBack('Previous area', LogicalKeyboardKey.f6, bare: true, shift: true);
+  areaBack('Previous area', LogicalKeyboardKey.f6, bare: true, shift: true),
+  rename('Rename session', LogicalKeyboardKey.f2, bare: true),
+  undo('Undo', LogicalKeyboardKey.keyZ);
 
   const Command(
     this.label,
@@ -105,6 +107,19 @@ enum Command {
     final at = e.logicalKey.keyId - LogicalKeyboardKey.digit0.keyId;
     return at >= 1 && at <= 9 ? at : null;
   }
+}
+
+/// What is in it takes the keys of the keyboard for itself while it has them: a terminal, a page.
+class OwnKeys extends InheritedWidget {
+  const OwnKeys({required super.child, super.key});
+  @override
+  bool updateShouldNotify(OwnKeys old) => false;
+
+  static BuildContext? get _at => FocusManager.instance.primaryFocus?.context;
+  static bool get taken => _at?.getInheritedWidgetOfExactType<OwnKeys>() != null;
+
+  /// Or something is being written, which has an undo of its own.
+  static bool get written => taken || _at?.findAncestorStateOfType<EditableTextState>() != null;
 }
 
 /// Where what is on the screen says which commands it takes.

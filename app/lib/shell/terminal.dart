@@ -429,34 +429,36 @@ class _TerminalViewState extends State<TerminalView> {
     );
     return Listener(
       onPointerSignal: _scroll,
-      child: Focus(
-        focusNode: _focus,
-        autofocus: widget.autofocus,
-        onKeyEvent: _key,
-        onFocusChange: (_) => setState(() {}),
-        child: Semantics(
-          label: 'Terminal',
-          value: s?.text ?? '',
-          // Under whatever selecting text takes: a press that did not move.
-          child: Listener(
-            onPointerDown: (d) => _down = d.localPosition,
-            onPointerUp: (d) {
-              final from = _down;
-              _down = null;
-              if (from == null || (d.localPosition - from).distance > 4) return;
-              _focus.requestFocus();
-              final r = (d.localPosition.dy / h).floor(), col = (d.localPosition.dx / w).floor();
-              if (r < 0 || r >= lines.length) return;
-              final line = lines[r].map((x) => x.text).join();
-              if (pathAt(line, col) case (final path, final at)) widget.onPath?.call(path, at);
-            },
-            child: SelectableRegion(
-              focusNode: _select,
-              selectionControls: axSelectionControls,
-              onSelectionChanged: (v) => setState(() => _selected = v?.plainText),
-              contextMenuBuilder: (context, st) =>
-                  AxContextMenu(anchors: st.contextMenuAnchors, items: st.contextMenuButtonItems),
-              child: SizedBox(width: cols * w, height: rows * h, child: grid),
+      child: OwnKeys(
+        child: Focus(
+          focusNode: _focus,
+          autofocus: widget.autofocus,
+          onKeyEvent: _key,
+          onFocusChange: (_) => setState(() {}),
+          child: Semantics(
+            label: 'Terminal',
+            value: s?.text ?? '',
+            // Under whatever selecting text takes: a press that did not move.
+            child: Listener(
+              onPointerDown: (d) => _down = d.localPosition,
+              onPointerUp: (d) {
+                final from = _down;
+                _down = null;
+                if (from == null || (d.localPosition - from).distance > 4) return;
+                _focus.requestFocus();
+                final r = (d.localPosition.dy / h).floor(), col = (d.localPosition.dx / w).floor();
+                if (r < 0 || r >= lines.length) return;
+                final line = lines[r].map((x) => x.text).join();
+                if (pathAt(line, col) case (final path, final at)) widget.onPath?.call(path, at);
+              },
+              child: SelectableRegion(
+                focusNode: _select,
+                selectionControls: axSelectionControls,
+                onSelectionChanged: (v) => setState(() => _selected = v?.plainText),
+                contextMenuBuilder: (context, st) =>
+                    AxContextMenu(anchors: st.contextMenuAnchors, items: st.contextMenuButtonItems),
+                child: SizedBox(width: cols * w, height: rows * h, child: grid),
+              ),
             ),
           ),
         ),

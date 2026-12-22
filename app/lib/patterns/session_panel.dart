@@ -167,8 +167,13 @@ class SessionPanel extends StatelessWidget {
     this.onAddAgent,
     this.onPause,
     this.onStop,
+    this.menu,
+    this.field,
   });
   final SessionView session;
+
+  /// The key of what can be done with it; where its name is being written, in place of the name.
+  final Widget? menu, field;
 
   /// The agent that is shown, if one is.
   final String? selected;
@@ -187,32 +192,29 @@ class SessionPanel extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          ConstrainedBox(
-            constraints: BoxConstraints(minHeight: t.density.row),
-            child: Padding(
-              padding: const EdgeInsets.only(left: 10, right: 2),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      s.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: t.type.uiStrong,
-                    ),
-                  ),
-                  if (onAddAgent case final f?)
-                    AxButton.icon(
-                      AxIcon.plus,
-                      label: 'Add an agent to ${s.title}',
-                      tone: AxTone.quiet,
-                      size: 28,
-                      onPressed: f,
-                    ),
-                ],
+          if (field case final f?)
+            f
+          else
+            _Head(
+              minHeight: t.density.row,
+              title: Text(
+                s.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: t.type.uiStrong,
               ),
+              menu: menu,
+              keys: [
+                if (onAddAgent case final f?)
+                  AxButton.icon(
+                    AxIcon.plus,
+                    label: 'Add an agent to ${s.title}',
+                    tone: AxTone.quiet,
+                    size: 28,
+                    onPressed: f,
+                  ),
+              ],
             ),
-          ),
           for (final a in s.agents)
             AgentRow(
               a,
@@ -226,6 +228,54 @@ class SessionPanel extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The open session's name and its keys, of which [menu] is there under the hand.
+class _Head extends StatefulWidget {
+  const _Head({
+    required this.minHeight,
+    required this.title,
+    required this.menu,
+    required this.keys,
+  });
+  final double minHeight;
+  final Widget title;
+  final Widget? menu;
+  final List<Widget> keys;
+  @override
+  State<_Head> createState() => _HeadState();
+}
+
+class _HeadState extends State<_Head> {
+  bool _over = false, _within = false;
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    onEnter: (_) => setState(() => _over = true),
+    onExit: (_) => setState(() => _over = false),
+    child: ConstrainedBox(
+      constraints: BoxConstraints(minHeight: widget.minHeight),
+      child: Padding(
+        padding: const EdgeInsets.only(left: 10, right: 2),
+        child: Row(
+          children: [
+            Expanded(child: widget.title),
+            if (widget.menu case final m?)
+              Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onFocusChange: (v) => setState(() => _within = v),
+                child: Opacity(
+                  opacity: _over || _within ? 1 : 0,
+                  alwaysIncludeSemantics: true,
+                  child: m,
+                ),
+              ),
+            ...widget.keys,
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 /// One agent: whose it is, who, how it stands, and what it does. Its keys appear when the hand is
@@ -547,51 +597,177 @@ class TaskRow extends StatelessWidget {
   }
 }
 
-/// A session that is not open: its name, its age, and what its agents are doing, as lamps.
-class SessionRow extends StatelessWidget {
-  const SessionRow(this.session, {required this.onOpen, super.key});
+/// A session that is not open: its name, its age, and what its agents are doing, as lamps. The key
+/// of what can be done with it appears when the hand is here, in place of its age.
+class SessionRow extends StatefulWidget {
+  const SessionRow(
+    this.session, {
+    required this.onOpen,
+    super.key,
+    this.menu,
+    this.onMenu,
+    this.held = false,
+    this.actions,
+  });
   final SessionView session;
   final VoidCallback onOpen;
+
+  /// A key, and what a secondary press does; [held]: what it opens is open.
+  final Widget? menu;
+  final VoidCallback? onMenu;
+  final bool held;
+  final Map<CustomSemanticsAction, VoidCallback>? actions;
+  @override
+  State<SessionRow> createState() => _SessionRowState();
+}
+
+class _SessionRowState extends State<SessionRow> {
+  bool _hover = false, _within = false;
   @override
   Widget build(BuildContext context) {
-    final t = Ax.of(context), c = t.colors;
+    final t = Ax.of(context), c = t.colors, session = widget.session;
     final busy = session.agents
         .where((a) => a.state == AgentState.running || a.state == AgentState.asking)
         .toList();
-    return Pressable(
-      label: session.title,
-      hint: busy.isNotEmpty
+    final menu = widget.menu;
+    final key = menu != null && (_hover || _within || widget.held);
+    // Something in it is for its person.
+    final calls = session.state != null && session.state != AgentState.running;
+    final row = Pressable(
+      label: session.detail.isEmpty ? session.title : '${session.title}, ${session.detail}',
+      hint: session.said.isNotEmpty
+          ? session.said
+          : busy.isNotEmpty
           ? '${busy.length} at work'
           : session.working
           ? 'at work'
           : session.age,
-      onPressed: onOpen,
-      builder: (context, s) => _ground(
-        c,
-        selected: false,
-        hovered: s.hovered,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: t.density.row),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    session.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: t.type.ui.ink(s.hovered ? c.ink1 : c.ink2),
+      onPressed: widget.onOpen,
+      onSecondary: widget.onMenu == null ? null : (_) => widget.onMenu!(),
+      actions: widget.actions,
+      builder: (context, s) {
+        final hovered = s.hovered || menu != null && _hover || widget.held;
+        return _ground(
+          c,
+          selected: false,
+          hovered: hovered,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: t.density.row),
+            child: Padding(
+              padding: EdgeInsets.only(left: 10, right: key ? 34 : 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text.rich(
+                      TextSpan(
+                        text: session.title,
+                        children: [
+                          if (session.detail.isNotEmpty)
+                            TextSpan(text: '   ${session.detail}', style: t.type.small.ink(c.ink4)),
+                        ],
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: t.type.ui.ink(hovered || calls ? c.ink1 : c.ink2),
+                    ),
                   ),
-                ),
-                for (final a in busy.take(4)) ...[const SizedBox(width: 4), AxLamp(a.state)],
-                if (busy.isEmpty && session.working) ...[
-                  const SizedBox(width: 4),
-                  const AxLamp(AgentState.running),
+                  if (session.state case final a?) ...[
+                    const SizedBox(width: 4),
+                    AxLamp(a),
+                  ] else ...[
+                    for (final a in busy.take(4)) ...[const SizedBox(width: 4), AxLamp(a.state)],
+                    if (busy.isEmpty && session.working) ...[
+                      const SizedBox(width: 4),
+                      const AxLamp(AgentState.running),
+                    ],
+                  ],
+                  if (!key) ...[
+                    const SizedBox(width: 8),
+                    Text(session.age, style: t.type.small.ink(c.ink4)),
+                  ],
                 ],
-                const SizedBox(width: 8),
-                Text(session.age, style: t.type.small.ink(c.ink4)),
-              ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (menu == null) return row;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onFocusChange: (v) => setState(() => _within = v),
+        child: Stack(
+          alignment: Alignment.centerRight,
+          children: [
+            row,
+            if (key) Positioned(right: 4, child: menu),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The name of rows that are put away, how many there are, and what of them is to be known.
+class SideFold extends StatelessWidget {
+  const SideFold(
+    this.label, {
+    required this.count,
+    required this.open,
+    required this.onPressed,
+    super.key,
+    this.state,
+  });
+  final String label;
+  final int count;
+  final bool open;
+  final VoidCallback onPressed;
+  final AgentState? state;
+  @override
+  Widget build(BuildContext context) {
+    final t = Ax.of(context), c = t.colors;
+    return Padding(
+      padding: const EdgeInsets.only(top: 14, bottom: 2),
+      child: Semantics(
+        header: true,
+        child: Pressable(
+          label: '$label, $count',
+          hint: state?.word,
+          expanded: open,
+          onPressed: onPressed,
+          builder: (context, s) => ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 26),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: AxSpace.row),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: t.type.smallStrong.ink(s.hovered ? c.ink1 : c.ink4),
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        AxGlyph(
+                          open ? AxIcon.down : AxIcon.right,
+                          color: s.hovered ? c.ink1 : c.ink4,
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (state case final a?) ...[AxLamp(a), const SizedBox(width: 8)],
+                  Text('$count', style: t.type.small.ink(c.ink3)),
+                ],
+              ),
             ),
           ),
         ),

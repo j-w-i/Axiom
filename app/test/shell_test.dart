@@ -4,6 +4,7 @@ import 'package:axiom/host/session_model.dart';
 import 'package:axiom/patterns/session_panel.dart';
 import 'package:axiom/shell/find.dart';
 import 'package:axiom/shell/new_session.dart';
+import 'package:axiom/shell/sessions.dart';
 import 'package:axiom/shell/shell.dart';
 import 'package:axiom/shell/start.dart';
 import 'package:axiom/shell/window.dart';
