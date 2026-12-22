@@ -171,7 +171,10 @@ async fn nothing_moves_under_an_agent_at_work_and_it_hears_of_it_after() {
     let mut t = T::new().await;
     // One of another session, in a folder of the repository.
     std::fs::create_dir(t.w.join("sub")).unwrap();
-    let other = T::session(&mut t.c, &t.w.join("sub")).await;
+    // Which its person opened by another name.
+    let link = t.f.dir.path().join("link");
+    std::os::unix::fs::symlink(&t.w, &link).unwrap();
+    let other = T::session(&mut t.c, &link.join("sub")).await;
     let a = t.agent(&other).await;
     t.begins(&other, &a, "first words").await;
     std::fs::write(t.w.join("a.txt"), "two\n").unwrap();
