@@ -359,3 +359,62 @@ pub async fn titled(store: &Store, id: &SessionId, title: String) -> Result<Body
         _ => Err(WireError::new(ErrorCode::NotFound, "no such session")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use axiom_journal::{Journal, Unseen};
+    use axiom_proto::{AgentId, Answerable, Event, RequestId, now_ms};
+
+    use super::*;
+
+    /// Nothing runs in what is set aside, but another agent's end may begin a run there.
+    #[tokio::test]
+    async fn a_question_brings_back_what_was_set_aside_and_an_end_does_not() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("j");
+        let store = Store::start(Journal::open(&p).unwrap(), &p).unwrap();
+        let (s, at) = (SessionId::new(), now_ms());
+        store.create(s.clone(), "t".into(), None, at).await.unwrap();
+        let waiting = Arc::new(Waiting::default());
+        let rule = Rule::open(&d.path().join("rule")).unwrap();
+        let clock: Clock = Arc::new(now_ms);
+        let hour = Duration::from_secs(3600);
+        let a = Arranging::new(store.clone(), waiting.clone(), clock, hour, vec![], rule);
+        let a = Arc::new(a);
+        let keeper = tokio::spawn(a.clone().keep());
+        a.arrange(vec![s.clone()], Arrange::Aside {}, |_| false).await.unwrap();
+        let away = || a.away().contains_key(&s);
+        waiting.unseen(Unseen {
+            session: s.clone(),
+            agent: AgentId("a".into()),
+            kind: crate::waiting::FAILED.into(),
+            words: "w".into(),
+            at: at + 1_000_000,
+        });
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(away());
+        let body = Body::RequestOpened {
+            request: RequestId("q".into()),
+            agent: AgentId("a".into()),
+            what: "asks".into(),
+            subject: "x".into(),
+            scope: String::new(),
+            answerable: Answerable::Live,
+            digest: String::new(),
+            item: None,
+            session: false,
+        };
+        waiting.note(&s, &[Event { seq: 2, at: at + 1_000_000, body }]);
+        let gone = async {
+            while away() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), gone).await.unwrap();
+        assert_eq!(store.session(s.clone()).await.unwrap().unwrap().arranged.aside, None);
+        // While it asks it is not set aside again.
+        let e = a.arrange(vec![s], Arrange::Aside {}, |_| false).await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::Busy);
+        keeper.abort();
+    }
+}
