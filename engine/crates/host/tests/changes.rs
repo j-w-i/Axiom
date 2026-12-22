@@ -232,6 +232,7 @@ async fn a_folder_of_repositories_and_how_far_one_is_ahead() {
     let all: Changes = serde_json::from_value(c.call(call(None)).await.unwrap()).unwrap();
     assert_eq!(all.repositories, ["api", "api2", "apps/web"]);
     assert!(all.repository, "the first is shown");
+    assert_eq!(all.shown.as_deref(), Some("api"), "and it is said which that is");
     let two: Changes = serde_json::from_value(c.call(call(Some("api2"))).await.unwrap()).unwrap();
     assert_eq!(
         (two.upstream.as_deref(), two.ahead, two.behind),
@@ -519,4 +520,33 @@ async fn a_name_is_never_a_pattern() {
     assert_eq!(out(&w, &["diff", "--cached", "--name-only"]), "");
     let one = out(&w, &["show", "--name-only", "--format="]);
     assert_eq!(one, "*.txt\n:odd");
+}
+
+/// Whoever names no repository means the same one everywhere.
+#[tokio::test]
+async fn in_a_folder_that_holds_one_repository_everything_is_of_that_one() {
+    let f = fixture();
+    let (mut c, s) = start_near(&f).await;
+    let w = f.dir.path().join("w");
+    let app = w.join("app");
+    let bare = f.dir.path().join("remote.git");
+    git(f.dir.path(), &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    std::fs::create_dir(&app).unwrap();
+    git(&app, &["init", "-q", "-b", "main"]);
+    std::fs::write(app.join("a.txt"), "one\n").unwrap();
+    git(&app, &["add", "-A"]);
+    git(&app, &["commit", "-q", "-m", "first"]);
+    git(&app, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    std::fs::write(app.join("a.txt"), "two\n").unwrap();
+    let all = changes(&mut c, &s).await;
+    assert_eq!((all.shown.as_deref(), all.branch.as_deref()), (Some("app"), Some("main")));
+    c.call(commit(&s, all_of(&all), None)).await.unwrap();
+    assert_eq!(out(&app, &["log", "-n1", "--format=%s"]), "Next");
+    let log = Call::GitLog { session: s.clone(), repository: None, from: None, most: 10 };
+    assert_eq!(c.call(log).await.unwrap().as_array().unwrap().len(), 2);
+    let of = c.call(Call::GitBranches { session: s.clone(), repository: None }).await.unwrap();
+    assert_eq!(of.as_array().unwrap().len(), 1, "{of}");
+    c.call(Call::GitPush { session: s.clone(), repository: None }).await.unwrap();
+    assert_eq!(out(&bare, &["log", "-n1", "--format=%s", "main"]), "Next");
+    c.call(Call::GitPull { session: s.clone(), repository: None }).await.unwrap();
 }

@@ -278,6 +278,19 @@ pub fn revision(r: &str) -> Result<&str, WireError> {
     if ok { Ok(r) } else { Err(bad("that is no name of a branch or a commit")) }
 }
 
+/// Which repository of a folder is meant, as [`repositories`] names it: the one that is named, or the
+/// folder's own, or else the first it holds. `None`: it holds none.
+fn which(top: &Place, named: Option<&str>) -> Result<Option<String>, WireError> {
+    let own = || std::fs::symlink_metadata(top.as_path().join(".git")).is_ok();
+    match named {
+        Some("") => Ok(own().then(String::new)),
+        Some(r) if repositories(top).iter().any(|k| k == r) => Ok(Some(r.to_owned())),
+        Some(_) => Err(bad("no such repository in the folder")),
+        None if own() => Ok(Some(String::new())),
+        None => Ok(repositories(top).into_iter().next()),
+    }
+}
+
 /// Git, as a person looks at a repository of a session's folder.
 async fn looking_at(
     agents: &std::sync::Arc<Agents>,
@@ -290,17 +303,17 @@ async fn looking_at(
     let id = AgentId(format!("git_{}", session.0));
     let site = tokio::task::spawn_blocking(move || {
         let top = a.looking(&workspace, &id)?;
-        let Some(r) = repository.filter(|r| !r.is_empty()) else { return Ok(top) };
-        if !repositories(&top.workspace).contains(&r) {
-            return Err(bad("no such repository in the folder"));
+        match which(&top.workspace, repository.as_deref())? {
+            None => Ok(None),
+            Some(r) if r.is_empty() => Ok(Some(top)),
+            Some(r) => a.looking(&format!("{workspace}/{r}"), &id).map(Some),
         }
-        a.looking(&format!("{workspace}/{r}"), &id)
     })
     .await
     .map_err(|e| bad(e.to_string()))??;
-    if !site.workspace.as_path().join(".git").exists() {
+    let Some(site) = site.filter(|s| s.workspace.as_path().join(".git").exists()) else {
         return Ok(None);
-    }
+    };
     let Some(program) = git(&site) else { return Err(bad("git was not found")) };
     Ok(Some(Git { program, site }))
 }
@@ -314,13 +327,13 @@ pub async fn changes(
     against: Option<(String, bool)>,
 ) -> Result<Changes, WireError> {
     let top = Place::new(&workspace).map_err(|e| bad(e.to_string()))?;
-    let found = tokio::task::spawn_blocking(move || repositories(&top))
-        .await
-        .map_err(|e| bad(e.to_string()))?;
-    let none = Changes { repositories: found.clone(), ..Changes::default() };
-    // Of a folder that is no repository but holds some, the first is shown.
-    let repository =
-        repository.or_else(|| found.first().cloned().filter(|_| !found.contains(&String::new())));
+    let (found, shown) = tokio::task::spawn_blocking(move || {
+        Ok::<_, WireError>((repositories(&top), which(&top, repository.as_deref())?))
+    })
+    .await
+    .map_err(|e| bad(e.to_string()))??;
+    let none = Changes { repositories: found, ..Changes::default() };
+    let repository = shown.clone();
     let Some(git) = looking_at(agents, session, workspace, repository).await? else {
         return Ok(none);
     };
@@ -411,6 +424,7 @@ pub async fn changes(
         diff,
         whole,
         repositories: none.repositories,
+        shown,
         upstream,
         ahead,
         behind,
@@ -838,14 +852,11 @@ pub async fn for_message(
         return Err(bad(format!("choose between 1 and {FILES} files")));
     }
     // A repository inside the folder is held to the folder's rules as well as to its own.
-    let top = match repository.as_deref() {
-        Some(r) if !r.is_empty() => {
-            let (a, w) = (agents.clone(), workspace.clone());
-            let id = AgentId(format!("git_{}", session.0));
-            let site = tokio::task::spawn_blocking(move || a.looking(&w, &id));
-            Some(site.await.map_err(|e| bad(e.to_string()))??)
-        }
-        _ => None,
+    let top = {
+        let (a, w) = (agents.clone(), workspace.clone());
+        let id = AgentId(format!("git_{}", session.0));
+        let site = tokio::task::spawn_blocking(move || a.looking(&w, &id));
+        site.await.map_err(|e| bad(e.to_string()))??
     };
     let Some(git) = looking_at(agents, session, workspace, repository).await? else {
         return Err(bad("the folder is not a git repository"));
@@ -864,8 +875,7 @@ pub async fn for_message(
         }
         let at = crate::files::below(&root, &f.path)?;
         let kept = || {
-            let folder = top.as_ref().is_some_and(|t| !t.reads(&at));
-            folder.then(|| "Axiom or the folder's rules keep it from agents".to_owned())
+            (!top.reads(&at)).then(|| "Axiom or the folder's rules keep it from agents".to_owned())
         };
         match not_sent(&git.site, &f.path, &at).or_else(kept) {
             Some(why) => left.push(NotSent { path: f.path.clone(), why }),

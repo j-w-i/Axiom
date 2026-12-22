@@ -527,6 +527,9 @@ pub struct Changes {
     /// The repositories in the folder: `""` is the folder's own, others are paths below it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<String>,
+    /// Which of them this is of: the one that was asked for, or that was taken where none was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
     /// The branch it follows, and how far it is ahead and behind as git knew at the last fetch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream: Option<String>,
