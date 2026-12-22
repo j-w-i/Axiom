@@ -35,6 +35,13 @@ enum Command {
   allow('Allow once', LogicalKeyboardKey.keyY, shift: true),
   deny('Deny', LogicalKeyboardKey.keyX, shift: true),
   suggest('Suggest a commit message', LogicalKeyboardKey.keyG, shift: true),
+  terminalUp('Terminal: back a page', LogicalKeyboardKey.pageUp, bare: true, shift: true),
+  terminalDown('Terminal: forward a page', LogicalKeyboardKey.pageDown, bare: true, shift: true),
+  terminalTop('Terminal: to the beginning', LogicalKeyboardKey.home, bare: true, shift: true),
+  terminalEnd('Terminal: to the end', LogicalKeyboardKey.end, bare: true, shift: true),
+  terminalNext('Next terminal', LogicalKeyboardKey.pageDown, control: true),
+  terminalPrevious('Previous terminal', LogicalKeyboardKey.pageUp, control: true),
+  terminalCopy('Copy from the terminal', LogicalKeyboardKey.keyC, shift: true),
   area('Next area', LogicalKeyboardKey.f6, bare: true),
   areaBack('Previous area', LogicalKeyboardKey.f6, bare: true, shift: true);
 
@@ -61,6 +68,9 @@ enum Command {
 
   static bool get isMac => defaultTargetPlatform == TargetPlatform.macOS;
   static bool get _mac => isMac;
+
+  /// Its keys are a terminal's, where somebody types into one, and nothing elsewhere.
+  bool get ofTerminal => index >= terminalUp.index && index <= terminalCopy.index;
 
   /// As it is written beside what it does; null if it has none.
   String? get keys {

@@ -281,7 +281,14 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
           Command.access ||
           Command.allow ||
           Command.deny ||
-          Command.suggest:
+          Command.suggest ||
+          Command.terminalUp ||
+          Command.terminalDown ||
+          Command.terminalTop ||
+          Command.terminalEnd ||
+          Command.terminalNext ||
+          Command.terminalPrevious ||
+          Command.terminalCopy:
         // Of what is on the screen. Nothing there: it is nobody's.
         return _commands.run(c);
     }
@@ -290,6 +297,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   /// The window's own keys, wherever the keyboard is.
   bool _key(KeyEvent e) {
+    // Where the window's keys go with Control, a letter with it alone is a program's in a terminal:
+    // Control-D ends a shell, and does not put the panel away.
+    if (!Command.isMac && TerminalView.hasKeyboard) {
+      final k = HardwareKeyboard.instance, label = e.logicalKey.keyLabel;
+      final letter = label.length == 1 && label.toUpperCase() != label.toLowerCase();
+      if (letter && k.isControlPressed && !k.isShiftPressed && !k.isAltPressed) return false;
+    }
     if (Command.place(e) case final n? when !_finding) {
       final all = sessionOrder(widget.store);
       if (n > all.length) return false;
@@ -301,6 +315,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     if (c == null) return false;
     // Nothing is decided on from under the search.
     if (_finding && c != Command.find) return false;
+    if (c.ofTerminal && !TerminalView.hasKeyboard) return false;
     return _run(c);
   }
 
@@ -351,6 +366,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         Command.next || Command.previous => s.sessions.length > 1,
         Command.request => s.needs.any((w) => w.need == Need.asks),
         Command.stop || Command.findHere || Command.model || Command.access => _commands.can(c),
+        _ when c.ofTerminal => _commands.can(c),
         _ => false,
       })
         Found(c.label, () => _run(c), icon: AxIcon.more, keys: c.keys),
@@ -1718,6 +1734,7 @@ class _Display extends StatelessWidget {
                             look.terminal!,
                             draft: drafts.of(session.id, a.id),
                             onClose: () => look.showTerminal(null),
+                            onShow: look.showTerminal,
                             onPath: (p, l) => onPath(p, l, null),
                             key: ValueKey((session.id, look.terminal)),
                           )
