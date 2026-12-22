@@ -325,6 +325,22 @@ async fn its_key_opens_one_tool_and_dies_with_it() {
         // No agent makes itself a next time (decision 0027).
         Call::Schedules {},
         Call::ScheduleRun { id: "k_1".into() },
+        Call::ScheduleTurn { id: "k_1".into(), on: true },
+        Call::ScheduleRemove { id: "k_1".into() },
+        Call::ScheduleSet {
+            id: None,
+            what: Schedule {
+                name: "Again".into(),
+                workspace: "/".into(),
+                execution: Execution::default(),
+                access: Access::Work,
+                trust: true,
+                apart: false,
+                text: "Go on.".into(),
+                when: When::Every { minutes: 15 },
+            },
+            on: true,
+        },
         Call::Cancel { session: t.s.clone(), run: run.clone() },
         Call::Follow { session: t.s.clone(), after: 0 },
         Call::Audit { after: 0, limit: 1, session: None, before: None },
