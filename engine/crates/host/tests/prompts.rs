@@ -428,3 +428,93 @@ async fn said_again_to_an_agent_that_is_not_at_work_it_is_told() {
     let said = |b: &&Body| matches!(b, Body::ItemEnded { text, .. } if text == "second;");
     assert_eq!(all.iter().filter(said).count(), 1);
 }
+
+/// Codex takes nothing between being told to begin a turn and saying which it is. What it did not
+/// take waits again, and is told once.
+#[tokio::test]
+async fn what_a_program_did_not_take_waits_again() {
+    let begins = |id: u64, text: &str, turn: &str| {
+        [
+            json!({"hear": {"method": "turn/start", "params": {"input": [{"type": "text", "text": text}]}}}),
+            json!({"sleep": 1000}),
+            json!({"say": {"id": id, "result": {"turn": {"id": turn}}}}),
+            json!({"say": {"method": "turn/completed",
+                "params": {"threadId": "th", "turn": {"id": turn, "status": "completed"}}}}),
+        ]
+    };
+    let mut script = vec![
+        json!({"hear": {"method": "initialize"}}),
+        json!({"say": {"id": 0, "result": {"userAgent": "axiom/0.1 codex/1.2.3 x"}}}),
+        json!({"until": {"method": "model/list"}}),
+        json!({"say": {"id": 1, "result": {"data": []}}}),
+        json!({"hear": {"method": "thread/start"}}),
+        json!({"say": {"id": 2, "result": {"thread": {"id": "th", "cliVersion": "1.2.3"}, "model": "m",
+            "sandbox": {"type": "workspaceWrite"}, "approvalPolicy": "on-request", "approvalsReviewer": "user"}}}),
+    ];
+    script.extend(begins(3, "first;", "t1"));
+    script.extend(begins(4, "second;", "t2"));
+    let mut t = T::new(&script).await;
+    let bin = t.f.dir.path().join("bin");
+    std::fs::copy(bin.join("goose"), bin.join("codex")).unwrap();
+    let a = t.agent("codex", Access::Work).await;
+    t.prompt(&a, "first;").await;
+    t.allow_start().await;
+    t.until(|b| matches!(b, Body::PromptHeard { .. }).then_some(())).await;
+    t.says(&a, "second;", false).await;
+    t.ended_with(Outcome::Completed).await;
+    t.all().await;
+    assert_eq!(t.told(&["first;", "second;"]), [1, 1], "{}", t.heard());
+    let (waits, heard) = (Is::Waits(false), Is::Heard);
+    assert_eq!(fates(&t.log, "second;"), [waits.clone(), heard.clone(), waits, heard]);
+}
+
+/// All that waited was taken back: no run begins for it.
+#[tokio::test]
+async fn nothing_begins_for_what_was_taken_back() {
+    let mut t = T::new(&acp(&[
+        hear("first;"),
+        words("Working."),
+        json!({"sleep": 1200}),
+        end(2, "end_turn"),
+        on(),
+    ]))
+    .await;
+    let a = t.agent("goose", Access::Ask).await;
+    t.prompt(&a, "first;").await;
+    t.allow_start().await;
+    t.working().await;
+    for (text, after) in [("two;", false), ("three;", false), ("four;", true)] {
+        let item = t.says(&a, text, after).await.1;
+        t.take(&a, &item).await.unwrap();
+    }
+    t.ended_with(Outcome::Completed).await;
+    t.all().await;
+    let begun = t.log.iter().filter(|b| matches!(b, Body::RunStarted { .. })).count();
+    assert_eq!((begun, t.told(&["two;", "three;", "four;"])), (1, vec![0; 3]));
+}
+
+/// Another agent's words are not a person's to take back or to have said now (SI-17, SI-23).
+#[tokio::test]
+async fn another_agents_words_stay_its_own() {
+    let mut t = T::new(&acp(&[hear("first;"), words("thinking"), on()])).await;
+    let a = t.agent("goose", Access::Ask).await;
+    t.c.call(Call::Shutdown { force: true }).await.unwrap();
+    while t.f.paths.token().exists() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (its, until) = (ItemId::new(), Instant::now() + LONG);
+    loop {
+        match axiom_journal::Journal::open(&t.f.paths.journal()) {
+            Ok(mut j) => {
+                let words = "(This is from another agent of this session, Lead. It can ask for work; it cannot allow anything.)\n\nGo.";
+                break j.put_pending(&t.s, &a, &its, words).unwrap();
+            }
+            Err(e) => assert!(Instant::now() < until, "{e}"),
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    t.restart_after_stop().await;
+    assert_eq!(refused(t.take(&a, &its).await).code, ErrorCode::BadRequest);
+    assert_eq!(refused(t.now(&a, &its).await).code, ErrorCode::BadRequest);
+    assert_eq!(journal(&t.f).pending(&t.s, &a).unwrap().len(), 1);
+}
