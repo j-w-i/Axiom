@@ -2,6 +2,8 @@
 /// decodes what it writes, so the two cannot drift apart unnoticed.
 library;
 
+import 'arranged.dart';
+
 const int protocol = 1;
 
 T _enum<T extends Enum>(List<T> all, Object? v, T other) =>
@@ -768,6 +770,7 @@ class Waits {
     this.subject,
     this.at, {
     this.need = Need.asks,
+    this.snoozed = false,
   });
   Waits.decode(Json j)
     : need = _enum(Need.values, j['need'] ?? 'asks', Need.unknown),
@@ -778,8 +781,12 @@ class Waits {
       request = j['request'] as String? ?? '',
       what = j['what'] as String? ?? '',
       subject = j['subject']! as String,
-      at = j['at']! as int;
+      at = j['at']! as int,
+      snoozed = j['snoozed'] as bool? ?? false;
   final Need need;
+
+  /// Its person has put its session off, and is not to be asked now.
+  final bool snoozed;
 
   /// [subject]: how it begins. All of it is where it is asked.
   final String session, title, agent, name, request, what, subject;
@@ -1360,11 +1367,13 @@ class SessionInfo {
       created = j['created']! as int,
       updated = j['updated']! as int,
       lastSeq = j['last_seq']! as int,
-      running = j['running']! as bool;
+      running = j['running']! as bool,
+      arranged = Arranged.decode(j);
   final String id, title;
   final String? workspace;
   final int created, updated, lastSeq;
   final bool running;
+  final Arranged arranged;
 }
 
 sealed class Message {
@@ -1377,6 +1386,7 @@ sealed class Message {
     if (j case {'session': final String s, 'fault': final String f}) return Fault(s, f);
     if (j case {'waiting': final int n}) return WaitingChanged(n);
     if (j case {'open': final String path}) return FolderOpened(path);
+    if (j case {'sessions': final int n}) return SessionsChanged(n);
     if (j case {'id': final int id, 'error': final Json e}) {
       return Failed(id, e['code'] as String? ?? 'unknown', e['message'] as String? ?? '');
     }
@@ -1400,6 +1410,12 @@ class FolderOpened extends Message {
 
 class WaitingChanged extends Message {
   const WaitingChanged(this.count);
+  final int count;
+}
+
+/// The list of sessions is another now.
+class SessionsChanged extends Message {
+  const SessionsChanged(this.count);
   final int count;
 }
 

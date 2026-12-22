@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
+import 'arranged.dart';
 import 'link.dart';
 import 'proto.dart';
 import 'session_model.dart';
@@ -46,14 +47,14 @@ class HostStore extends ChangeNotifier {
     required this.paths,
     required this.binary,
     this.spawn = true,
-    this.listEvery = const Duration(seconds: 20),
+    this.listEvery = const Duration(seconds: 60),
     this.patience = const Duration(seconds: 30),
   });
 
   /// How long a host that is there may take to list its sessions.
   final Duration patience;
 
-  /// Other windows and the command line make sessions too, and ages go on.
+  /// The host says when the list is another. Ages go on without it, and what it said may be lost.
   final Duration listEvery;
   final HostPaths paths;
 
@@ -71,6 +72,9 @@ class HostStore extends ChangeNotifier {
 
   /// What the host found wrong with its journal, if it did.
   String? damaged;
+
+  /// The sessions it cannot read or write, and why.
+  Map<String, String> faults = const {};
   SessionModel? current;
 
   HostLink? _link;
@@ -204,12 +208,71 @@ class HostStore extends ChangeNotifier {
 
   Future<void> refresh() async {
     final link = _live;
+    await _loadSessions(link);
+    // Nothing depends on it, and it may be slow.
+    unawaited(_status(link));
+  }
+
+  int _asked = 0, _shown = 0;
+  Future<void> _loadSessions(HostLink link) async {
+    final n = ++_asked;
     final r = await link.call('session.list', {'limit': listed}, patience);
+    // One that was asked for later has come before it.
+    if (_disposed || n < _shown) return;
+    _shown = n;
     sessions = [for (final j in r! as List<Object?>) SessionInfo.decode(j! as Json)];
     older = sessions.length >= listed;
     notifyListeners();
-    // Nothing depends on it, and it may be slow.
-    unawaited(_status(link));
+  }
+
+  bool _asksList = false, _listAgain = false, _unseenList = false;
+
+  /// The list is another. Asked for once at a time, and not while nobody can see it.
+  Future<void> _changed() async {
+    if (!SchedulerBinding.instance.framesEnabled) {
+      _unseenList = true;
+      return;
+    }
+    if (_asksList) {
+      _listAgain = true;
+      return;
+    }
+    _asksList = true;
+    try {
+      do {
+        _listAgain = false;
+        await _loadSessions(_live);
+      } while (_listAgain && !_disposed);
+    } on Object {
+      // It is asked for again with the next change, or the next connection.
+    } finally {
+      _asksList = false;
+    }
+  }
+
+  /// The window is before its person again.
+  void looked() {
+    if (!_unseenList) return;
+    _unseenList = false;
+    unawaited(_changed());
+  }
+
+  /// Arranges sessions, all of them or none. Answers how they were before.
+  Future<List<Before>> arrange(List<String> sessions, Json act) async {
+    final r = await _live.call('session.arrange', {
+      if (sessions.isNotEmpty) 'sessions': sessions,
+      'act': act,
+    });
+    final before = [for (final j in r! as List<Object?>) Before.decode(j! as Json)];
+    // It is done: a list that fails to come is no failure of it.
+    await refresh().catchError((Object _) {});
+    return before;
+  }
+
+  /// Names a session; with no words, it has the name again that it was made with.
+  Future<void> rename(String session, String title) async {
+    await _live.call('session.title', {'session': session, 'title': title});
+    await refresh().catchError((Object _) {});
   }
 
   /// The journal is checked in the background after the host starts, so this is asked again.
@@ -223,6 +286,11 @@ class HostStore extends ChangeNotifier {
     if (_disposed || !identical(link, _link)) return;
     final d = s is Json ? s['damaged'] : null;
     damaged = d is String ? d : null;
+    faults = {
+      if (s case {'faults': final List<Object?> all})
+        for (final f in all)
+          if (f case {'session': final String id, 'words': final String words}) id: words,
+    };
     notifyListeners();
   }
 
@@ -884,6 +952,8 @@ class HostStore extends ChangeNotifier {
         unawaited(_follow(current!));
       case WaitingChanged():
         unawaited(loadNeeds());
+      case SessionsChanged():
+        unawaited(_changed());
       case FolderOpened(:final path):
         onFolder?.call(path);
       case Fault(:final session, :final words) when session == c?.id:

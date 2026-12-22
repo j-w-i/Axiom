@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:axiom/host/arranged.dart';
 import 'package:axiom/host/link.dart';
 import 'package:axiom/host/proto.dart';
 import 'package:axiom/host/session_model.dart';
@@ -19,6 +20,24 @@ void main() {
     final events = (messages[0] as Events).events;
     expect(events.map((e) => e.seq), [for (var i = 1; i <= Body.types.length; i++) i]);
     expect(events.where((e) => e.body is UnknownBody), isEmpty);
+  });
+
+  Object? answer(int id) => messages.whereType<Answered>().firstWhere((a) => a.id == id).result;
+
+  test('how sessions are arranged arrives', () {
+    expect(messages.whereType<SessionsChanged>().single.count, 7);
+    final all = [
+      for (final j in answer(26)! as List<Object?>) SessionInfo.decode(j! as Json).arranged,
+    ];
+    expect([all[0].pinned, all[0].place, all[0].named, all[0].away], [true, 'i', true, false]);
+    expect([all[1].snoozedAt, all[1].until, all[1].snoozed, all[1].named], [5, 9, true, false]);
+    // What was there goes back as it came.
+    final before = Before.decode((answer(27)! as List<Object?>).single! as Json);
+    expect(Arranged.decode(before.was).aside, 5);
+    expect(Arranged.decode(before.was).why, 'after 14 days');
+    expect(before.encode(), (answer(27)! as List<Object?>).single);
+    final waits = Waits.decode((answer(28)! as List<Object?>).single! as Json);
+    expect([waits.snoozed, waits.need, waits.session], [true, Need.asks, 's_3']);
   });
 
   test('every field arrives', () {
@@ -75,7 +94,7 @@ void main() {
     expect([s.id, s.lastSeq, s.running], ['s_1', 3, true]);
     expect((messages[3] as Failed).code, 'not_found');
     expect((messages[4] as Fault).words, 'cannot be read');
-    expect((messages.last as FolderOpened).path, '/w');
+    expect(messages.whereType<FolderOpened>().single.path, '/w');
     final status = (messages[5] as Answered).result! as Json;
     expect([status['damaged'], (status['faults']! as List<Object?>).length], ['why', 1]);
     final cut = (messages[6] as Events).events;
