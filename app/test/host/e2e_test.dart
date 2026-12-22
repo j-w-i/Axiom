@@ -309,6 +309,39 @@ void main() {
     });
   });
 
+  testWidgets('a session is found by its name, and deleted for every window', (t) async {
+    await t.runAsync(() async {
+      final one = HostStore(paths: paths, binary: null, spawn: false);
+      final two = HostStore(paths: paths, binary: null, spawn: false);
+      await one.start();
+      await two.start();
+      final gone = <(String, String)>[];
+      for (final s in [one, two]) {
+        s.onDeleted = (id, title) => gone.add((id, title));
+      }
+      final a = await one.create('The lamp'), b = await one.create('B');
+      final found = await two.search('lamp');
+      expect([for (final h in found.hits) (h.session, h.title, h.said)], [(a, 'The lamp', null)]);
+      await one.open(a);
+      await two.open(a);
+      // Whoever has an older name of it means another.
+      await two.rename(a, 'Lamp');
+      await expectLater(one.delete(a, 'The lamp'), throwsA(isA<Failed>()));
+      expect((await one.delete(a, 'Lamp')).gone, isTrue);
+      for (var i = 0; i < 250 && (two.current != null || two.sessions.length != 1); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect([one.current, two.current], [null, null]);
+      for (final s in [one, two]) {
+        expect([for (final x in s.sessions) x.id], [b]);
+      }
+      expect(gone, [(a, 'Lamp')], reason: 'who did it knows');
+      expect((await two.search('lamp')).hits, isEmpty);
+      one.dispose();
+      two.dispose();
+    });
+  });
+
   testWidgets('switching away and back loses nothing', (t) async {
     await t.runAsync(() async {
       final l = await link();

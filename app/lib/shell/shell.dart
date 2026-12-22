@@ -41,6 +41,7 @@ import 'drafts.dart';
 import 'drafts_file.dart';
 import 'drop.dart';
 import 'find.dart';
+import 'gone.dart';
 import 'goes_on.dart';
 import 'goes_to.dart';
 import 'folder.dart';
@@ -487,6 +488,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   bool _pressed(KeyEvent e) {
     if (e is! KeyDownEvent || OwnKeys.keep(e)) return false;
+    // Nothing else is done while it is asked whether a session is to go.
+    if (_desk.deleting != null) return false;
     // Where the window's keys go with Control, a letter with it alone is a program's in a terminal:
     // Control-D ends a shell, and does not put the panel away.
     if (!Command.isMac && TerminalView.hasKeyboard) {
@@ -613,6 +616,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
           : ('Pin this session', () => unawaited(_desk.pin(x.id, on: true))),
       ('Set this session aside', () => unawaited(_desk.aside(x.id))),
     ],
+    ('Delete this session…', () => _desk.delete(x)),
   ];
 
   void _open(String id) {
@@ -642,6 +646,14 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(_found);
     _startIn(path);
+  }
+
+  /// The open session was deleted in another window.
+  void _deleted(String session, String title) {
+    if (!mounted) return;
+    _drafts.forget(session);
+    final name = oneLine(title, 60);
+    _say('${name.isEmpty ? 'The session' : '“$name”'} was deleted in another window');
   }
 
   /// The same with words for its box: they are shown there, and its person sends them or does not.
@@ -675,7 +687,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     FocusManager.instance.addEarlyKeyEventHandler(_after);
     widget.store
       ..onFolder = _folder
-      ..onFilled = _filled;
+      ..onFilled = _filled
+      ..onDeleted = _deleted;
     widget.drags?.listen(
       over: _held,
       out: () => _held(null),
@@ -732,7 +745,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     FocusManager.instance.removeEarlyKeyEventHandler(_after);
     widget.store
       ..onFolder = null
-      ..onFilled = null;
+      ..onFilled = null
+      ..onDeleted = null;
     widget.drags?.stop();
     _teller?.dispose();
     _changes?.dispose();
@@ -1039,7 +1053,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
               children: [
                 Positioned.fill(
                   child: ExcludeFocus(
-                    excluding: _finding,
+                    excluding: _finding || _desk.deleting != null,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -1069,6 +1083,18 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                         known: {for (final x in s.sessions) x.id},
                         onSession: _toFound,
                         onClose: () => setState(_found),
+                      ),
+                    ),
+                  ),
+                if (_desk.deleting case final x?)
+                  Positioned.fill(
+                    child: GivesFocusBack(
+                      child: DeleteSession(
+                        s,
+                        x,
+                        key: ValueKey(('delete', x.id)),
+                        onGone: () => _drafts.forget(x.id),
+                        onClose: () => _desk.delete(null),
                       ),
                     ),
                   ),

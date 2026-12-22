@@ -420,7 +420,9 @@ void main() {
     await t.sendKeyEvent(LogicalKeyboardKey.f10);
     await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
     await t.pumpAndSettle();
+    // The last is another kind of thing: it deletes, and asks first.
     await t.sendKeyEvent(LogicalKeyboardKey.end);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowUp);
     await t.sendKeyEvent(LogicalKeyboardKey.enter);
     await t.pumpAndSettle();
     expect(s.acts.last['do'], 'aside');

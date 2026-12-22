@@ -166,6 +166,7 @@ void main() {
       '>Retry of the net 0',
       'Pin this session',
       'Set this session aside',
+      'Delete this session…',
       'A retry of long ago',
       'Lamp 1',
       'The socket and what listens on it',
@@ -178,11 +179,11 @@ void main() {
               .any((p) => p.hint?.startsWith('You, 5 min: why does the retry') ?? false),
       isTrue,
     );
-    for (var i = 0; i < 4; i++) {
+    for (var i = 0; i < 5; i++) {
       await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     }
     await t.pump();
-    expect(rows(t)[4], '>Lamp 1');
+    expect(rows(t)[5], '>Lamp 1');
     await snap(t, 'find-said');
     // One that the list does not have is opened like any other.
     await t.sendKeyEvent(LogicalKeyboardKey.arrowUp);
@@ -257,7 +258,7 @@ void main() {
     final s = await shell(t, sessions: 40)
       ..found = some;
     await type(t, 'retry');
-    expect(find.text('Show 17 more'), findsOneWidget);
+    expect(find.text('Show 18 more'), findsOneWidget);
     for (var i = 0; i < 8; i++) {
       await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     }

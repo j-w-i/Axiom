@@ -279,6 +279,18 @@ class Drafts {
     if (before.isNotEmpty || _dirty.isNotEmpty) file!.put([...before, ..._take()]);
   }
 
+  /// Its session was deleted: nothing of what was being written there is kept.
+  void forget(String session) {
+    for (final MapEntry(:key, :value) in _all.entries.toList()) {
+      if (key.$1 == session) value.text.clear();
+    }
+    for (final id in _kept.keys.where((id) => id.$1 == session).toList()) {
+      _kept.remove(id);
+      if (_keeps) _dirty.add(id);
+    }
+    _later();
+  }
+
   /// What has been chosen of what an agent wants to know, by the question's name.
   final _asks = <String, AskDrafts>{};
   AskDrafts ask(String question, int parts) {

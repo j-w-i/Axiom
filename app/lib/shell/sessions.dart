@@ -227,6 +227,14 @@ class Desk extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The session of which it is asked whether it is to be deleted.
+  SessionInfo? deleting;
+  void delete(SessionInfo? x) {
+    if (deleting?.id == x?.id) return;
+    deleting = x;
+    notifyListeners();
+  }
+
   /// How many lists are open in which its name is written, before it is where one is.
   int lists = 0;
 
@@ -520,6 +528,7 @@ enum _Do {
   tomorrow,
   monday,
   woken,
+  delete,
 }
 
 /// What can be done with one session.
@@ -585,6 +594,7 @@ class _SessionMenuState extends State<SessionMenu> {
                   why: asks ? 'It asks something' : 'It is at work',
                 ),
               ],
+              const AxMenuItem(_Do.delete, 'Delete…', ruled: true),
             ],
       onChosen: (v) {
         if (v == _Do.snooze) return setState(() => _snoozing = true);
@@ -613,6 +623,8 @@ class _SessionMenuState extends State<SessionMenu> {
             unawaited(d.snooze(id, monday));
           case _Do.woken:
             unawaited(d.snooze(id, null));
+          case _Do.delete:
+            d.delete(x);
           case _Do.snooze:
         }
       },

@@ -234,7 +234,11 @@ class AxMenuItem<T> {
     this.mark,
     this.enabled = true,
     this.why,
+    this.ruled = false,
   });
+
+  /// It is of another kind than what stands over it.
+  final bool ruled;
   final T value;
   final String label;
   final String? detail;
@@ -502,7 +506,12 @@ class _ItemsState<T> extends State<_Items<T>> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              for (final it in widget.items)
+              for (final (i, it) in widget.items.indexed) ...[
+                if (it.ruled && i > 0)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: AxSpace.row, vertical: 4),
+                    child: SizedBox(height: 1, child: ColoredBox(color: c.hairline)),
+                  ),
                 Pressable(
                   key: ValueKey(it.value),
                   label: it.label,
@@ -552,6 +561,7 @@ class _ItemsState<T> extends State<_Items<T>> {
                     ),
                   ),
                 ),
+              ],
             ],
           ),
         ),
