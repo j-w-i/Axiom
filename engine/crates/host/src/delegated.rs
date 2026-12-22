@@ -1109,6 +1109,10 @@ impl Attempt {
             }
             Event::Limit(l) => {
                 let (c, now) = (self.connection.as_deref(), now_ms());
+                // Its account was removed meanwhile, and with it what is known of its plan.
+                if c.is_some_and(|c| !self.floor.agents.connections.has(c)) {
+                    return Ok(());
+                }
                 let known = self.floor.agents.quota.put(&self.id, c, &l, now);
                 // Outside a run nothing is shown, and so nothing was told.
                 if self.run.is_some()

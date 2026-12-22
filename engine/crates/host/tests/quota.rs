@@ -260,6 +260,38 @@ async fn how_much_of_a_plan_is_used_is_kept_by_account() {
     assert_eq!(t.limits().await, all[..1]);
 }
 
+/// Its program may still be at work, and say more of what nobody has any more.
+#[tokio::test]
+async fn an_account_that_is_gone_stays_gone() {
+    let mut t = T::new().await;
+    let call = Call::ConnectionAdd {
+        name: "Work".into(),
+        provider: "claude-code".into(),
+        url: None,
+        secret: None,
+    };
+    let work = t.c.call(call).await.unwrap()["connection"].as_str().unwrap().to_owned();
+    let limit = |used| limit("allowed", "five_hour", Some(used), Some(soon(2)));
+    let more = vec![limit(0.1), json!({"sleep": 1500}), limit(0.2), end()];
+    t.script("claude", &claude(&[more]));
+    let a = t.agent("claude", Some(&work)).await;
+    let mut other = t.f.client().await;
+    let leaves = async {
+        for _ in 0..1000 {
+            if other.call(Call::AccountLimits {}).await.unwrap() != json!([]) {
+                other.call(Call::ConnectionRemove { connection: work }).await.unwrap();
+                return other.call(Call::AccountLimits {}).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("nothing was said")
+    };
+    let (all, left) = tokio::join!(t.run(&a, "go"), leaves);
+    assert!(matches!(all.last(), Some(Body::RunEnded { outcome: Outcome::Completed, .. })));
+    assert_eq!(left, json!([]));
+    assert_eq!(t.limits().await, []);
+}
+
 /// A plan that is spent is known as that by a value, and never by words.
 #[tokio::test]
 async fn a_run_that_ends_at_a_limit_waits_as_that() {

@@ -296,6 +296,11 @@ impl Connections {
         k.ok_or_else(|| WireError::new(ErrorCode::NotFound, "no such connection"))
     }
 
+    /// Whether it is still there: what runs on one may outlive it.
+    pub fn has(&self, id: &str) -> bool {
+        self.lock().iter().any(|k| k.id == id)
+    }
+
     /// How it is paid for, as far as that is known here.
     pub fn lane(&self, id: &str) -> Lane {
         match self.one(id) {
