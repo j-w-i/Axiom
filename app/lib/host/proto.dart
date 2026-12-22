@@ -113,6 +113,7 @@ class Changes {
     this.diff = '',
     this.whole = true,
     this.repositories = const [],
+    this.shown,
     this.upstream,
     this.ahead,
     this.behind,
@@ -138,6 +139,7 @@ class Changes {
       repositories = [
         for (final r in j['repositories'] as List<Object?>? ?? const []) r! as String,
       ],
+      shown = j['shown'] as String?,
       upstream = j['upstream'] as String?,
       ahead = j['ahead'] as int?,
       behind = j['behind'] as int?,
@@ -153,6 +155,9 @@ class Changes {
 
   /// The repositories in the folder: `''` is its own.
   final List<String> repositories;
+
+  /// Which of them this is of.
+  final String? shown;
 
   /// What the branch follows, and how far apart they were at the last fetch.
   final String? upstream;

@@ -203,3 +203,124 @@ async fn nothing_moves_under_an_agent_at_work_and_it_hears_of_it_after() {
     assert_eq!(t.heard().matches("topic is out").count(), 1);
     t.ends().await;
 }
+
+impl T {
+    async fn switch(&mut self, branch: &str) -> Result<Value, axiom_host::client::ClientError> {
+        self.to(branch, false, None).await
+    }
+    async fn to(
+        &mut self,
+        branch: &str,
+        create: bool,
+        from: Option<&str>,
+    ) -> Result<Value, axiom_host::client::ClientError> {
+        let call = Call::GitSwitch {
+            session: self.s.clone(),
+            repository: None,
+            branch: branch.into(),
+            create,
+            from: from.map(String::from),
+        };
+        self.c.call(call).await
+    }
+    async fn branches(&mut self) -> Vec<axiom_proto::git::Branch> {
+        let call = Call::GitBranches { session: self.s.clone(), repository: None };
+        serde_json::from_value(self.c.call(call).await.unwrap()).unwrap()
+    }
+    fn a(&self) -> String {
+        std::fs::read_to_string(self.w.join("a.txt")).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn another_branch_is_out_and_nothing_is_lost_by_it() {
+    let mut t = T::new().await;
+    let w = t.w.clone();
+    git(&w, &["switch", "-q", "-c", "side#1"]);
+    std::fs::write(w.join("a.txt"), "side\n").unwrap();
+    git(&w, &["commit", "-q", "-am", "side"]);
+    git(&w, &["switch", "-q", "main"]);
+    let v = t.switch("side#1").await.unwrap();
+    assert_eq!((v["branch"].as_str(), t.branch().as_str()), (Some("side#1"), "side#1"));
+    assert_eq!(t.a(), "side\n");
+    // What is not committed is kept where the two are the same, and refuses it where not.
+    std::fs::write(w.join("b.txt"), "mine\n").unwrap();
+    t.switch("main").await.unwrap();
+    assert_eq!((t.a().as_str(), w.join("b.txt").exists()), ("one\n", true));
+    std::fs::write(w.join("a.txt"), "mine\n").unwrap();
+    let no = refused(t.switch("side#1").await);
+    assert!(no.message.contains("in a.txt would be lost: commit it first"), "{no:?}");
+    assert_eq!((t.branch().as_str(), t.a().as_str()), ("main", "mine\n"));
+    // A new one, from what is out: the change goes along.
+    let v = t.to("mine/new", true, None).await.unwrap();
+    assert_eq!(v["said"], "mine/new is new, from what was out");
+    assert_eq!((t.branch().as_str(), t.a().as_str()), ("mine/new", "mine\n"));
+    git(&w, &["commit", "-q", "-am", "mine"]);
+    t.to("from-side", true, Some("main")).await.unwrap();
+    assert_eq!(t.a(), "one\n");
+    // Names are names.
+    for bad in ["-f", "--orphan=x", "", "nothere", "@{-1}", "-", "a\nb", "main~0", "HEAD"] {
+        assert!(t.switch(bad).await.is_err(), "{bad:?}");
+    }
+    for bad in ["-f", "a b", "x@{1}", "main", "a..b", "HEAD"] {
+        assert!(t.to(bad, true, None).await.is_err(), "{bad:?}");
+    }
+    assert!(t.to("ok", true, Some("--force")).await.is_err());
+    assert_eq!(t.branch(), "from-side");
+    // What would change a protected name is refused before anything does.
+    std::fs::create_dir(w.join(".vscode")).unwrap();
+    std::fs::write(w.join(".vscode/tasks.json"), "{}").unwrap();
+    git(&w, &["switch", "-q", "-c", "tasks"]);
+    git(&w, &["add", ".vscode"]);
+    git(&w, &["commit", "-q", "-m", "tasks"]);
+    let no = refused(t.switch("main").await);
+    assert!(no.message.contains(".vscode/tasks.json"), "{no:?}");
+    assert!(w.join(".vscode/tasks.json").exists());
+    let log = t.c.call(Call::Audit { after: 0, limit: 100 }).await.unwrap().to_string();
+    assert!(log.contains("switch to a new branch mine/new in "), "{log}");
+}
+
+#[tokio::test]
+async fn a_remotes_branch_is_fetched_and_taken_and_an_agent_at_work_keeps_its_own() {
+    let mut t = T::new().await;
+    let other = t.f.dir.path().join("other");
+    let bare = t.f.dir.path().join("remote.git");
+    git(t.f.dir.path(), &["clone", "-q", bare.to_str().unwrap(), other.to_str().unwrap()]);
+    git(&other, &["switch", "-q", "-c", "team/theirs"]);
+    std::fs::write(other.join("a.txt"), "theirs\n").unwrap();
+    git(&other, &["commit", "-q", "-am", "theirs"]);
+    git(&other, &["push", "-q", "origin", "team/theirs"]);
+    assert!(refused(t.switch("origin/team/theirs").await).message.contains("no branch"));
+    let head = out(&t.w, &["rev-parse", "HEAD"]);
+    let fetch = Call::GitFetch { session: t.s.clone(), repository: None };
+    t.c.call(fetch).await.unwrap();
+    assert_eq!((out(&t.w, &["rev-parse", "HEAD"]), t.a()), (head, "one\n".into()), "only asked");
+    let theirs = |b: &&axiom_proto::git::Branch| b.name == "origin/team/theirs" && b.remote;
+    assert!(t.branches().await.iter().any(|b| theirs(&b)));
+    // Not under an agent at work.
+    let s = t.s.clone();
+    let a = t.agent(&s).await;
+    t.begins(&s, &a, "work").await;
+    let no = refused(t.switch("origin/team/theirs").await);
+    assert_eq!(
+        no.message,
+        "Builder at work in this folder: wait until the work is done, or stop it first"
+    );
+    t.ends().await;
+    let config = std::fs::read(t.w.join(".git/config")).unwrap();
+    let v = t.switch("origin/team/theirs").await.unwrap();
+    assert_eq!(v["branch"], "team/theirs");
+    assert_eq!((t.branch().as_str(), t.a().as_str()), ("team/theirs", "theirs\n"));
+    assert_eq!(std::fs::read(t.w.join(".git/config")).unwrap(), config);
+    // It follows where it came from, though the configuration does not say so.
+    let call = Call::Changes { session: s.clone(), repository: None, against: None, base: false };
+    let c: Changes = serde_json::from_value(t.c.call(call).await.unwrap()).unwrap();
+    assert_eq!((c.upstream.as_deref(), c.ahead), (Some("origin/team/theirs"), Some(0)));
+    // Again by the remote's name: the one that is here.
+    t.switch("main").await.unwrap();
+    let v = t.switch("origin/team/theirs").await.unwrap();
+    assert_eq!(v["said"], "team/theirs was here already, and is out");
+    t.begins(&s, &a, "more").await;
+    assert!(t.heard().contains("the branch team/theirs is out now"));
+    t.ends().await;
+}

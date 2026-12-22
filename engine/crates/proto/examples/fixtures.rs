@@ -386,6 +386,7 @@ fn main() -> Result<(), serde_json::Error> {
                 diff: "--- a.rs\n+++ a.rs\n".into(),
                 whole: false,
                 repositories: vec![String::new(), "api".into()],
+                shown: Some("api".into()),
                 upstream: Some("origin/topic".into()),
                 ahead: Some(2),
                 behind: Some(1),
@@ -506,6 +507,26 @@ fn main() -> Result<(), serde_json::Error> {
                     path: ".envrc".into(),
                     why: "it is protected: a shell runs what is written there".into(),
                 }],
+            })?,
+        },
+        Message::Ok {
+            id: 130,
+            result: serde_json::to_value([
+                git::Branch {
+                    name: "main".into(),
+                    remote: false,
+                    current: true,
+                    upstream: Some("origin/main".into()),
+                    at: 1_764_547_200,
+                },
+                git::Branch { name: "origin/topic".into(), remote: true, ..Default::default() },
+            ])?,
+        },
+        Message::Ok {
+            id: 131,
+            result: serde_json::to_value(git::Switched {
+                branch: "topic".into(),
+                said: "topic is new, from origin/topic".into(),
             })?,
         },
         Message::Open { open: "/w".into() },

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' show PointerDeviceKind, Tristate;
 
+import 'package:axiom/host/git.dart';
 import 'package:axiom/host/host_store.dart';
 import 'package:axiom/host/link.dart';
 import 'package:axiom/host/proto.dart';
@@ -260,8 +261,21 @@ class Asked extends HostStore {
     ),
   );
   @override
-  Future<List<String>> gitBranches(String session, {String? repository}) =>
-      _do(['branches'], const ['main', 'topic']);
+  Future<List<Branch>> gitBranches(String session, {String? repository}) =>
+      _do(['branches', ?repository], branches);
+  List<Branch> branches = const [Branch('main', current: true), Branch('topic')];
+  Switched switched = const Switched('topic', 'topic is out');
+  @override
+  Future<Switched> switchBranch(
+    String session,
+    String branch, {
+    String? repository,
+    bool create = false,
+    String? from,
+  }) => _do(['switch', branch, if (create) 'new', ?from, ?repository], switched);
+  @override
+  Future<String> fetch(String session, {String? repository}) =>
+      _do(['fetch', ?repository], 'origin was asked, and what it has is known');
   @override
   Future<Committed> commit(
     String session,

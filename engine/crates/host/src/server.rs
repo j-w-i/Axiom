@@ -1097,6 +1097,8 @@ fn slow(c: &Call) -> bool {
             | Call::TextsOff {}
             | Call::GitPush { .. }
             | Call::GitPull { .. }
+            | Call::GitFetch { .. }
+            | Call::GitSwitch { .. }
             | Call::CopyChanges { .. }
             | Call::CopyBring { .. }
             | Call::CopyBack { .. }
@@ -2072,6 +2074,14 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
         }
         Call::GitPull { session, repository } => {
             to_its_end(st, |st| async move { repos::pull(&st, session, repository).await }).await
+        }
+        Call::GitFetch { session, repository } => {
+            to_its_end(st, |st| async move { repos::fetch(&st, session, repository).await }).await
+        }
+        Call::GitSwitch { session, repository, branch, create, from } => {
+            let to = changes::Switch { branch, create, from };
+            to_its_end(st, |st| async move { repos::switch(&st, session, repository, to).await })
+                .await
         }
         Call::GitBranches { session, repository } => {
             let folder = workspace(st, &session).await?;

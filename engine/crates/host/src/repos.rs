@@ -218,6 +218,38 @@ pub async fn pull(
     Ok(json!({ "said": said }))
 }
 
+pub async fn fetch(
+    st: &Arc<State>,
+    session: SessionId,
+    repository: Option<String>,
+) -> Result<Value, WireError> {
+    let here = Here::hold(st, session, repository).await?;
+    let out = remote_env(st).await?;
+    let (f, r) = (here.folder.clone(), here.repository.clone());
+    let what = changes::fetch_words(&st.agents, &here.session, f.clone(), r.clone(), &out).await?;
+    here.record(st, format!("fetch {what}")).await?;
+    let said = changes::fetch(&st.agents, &here.session, f, r, out).await?;
+    Ok(json!({ "said": said }))
+}
+
+pub async fn switch(
+    st: &Arc<State>,
+    session: SessionId,
+    repository: Option<String>,
+    to: changes::Switch,
+) -> Result<Value, WireError> {
+    let here = Here::hold(st, session, repository).await?;
+    to.check()?;
+    here.nobody_at_work(st).await?;
+    let made = if to.create { "a new branch " } else { "" };
+    let from = to.from.as_deref().map_or_else(String::new, |f| format!(" from {f}"));
+    here.record(st, format!("switch to {made}{}{from}", to.branch)).await?;
+    let (f, r) = (here.folder.clone(), here.repository.clone());
+    let done = changes::switch(&st.agents, &here.session, f, r, to).await?;
+    here.tell_agents(st).await?;
+    value(done)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

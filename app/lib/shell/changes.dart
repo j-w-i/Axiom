@@ -366,7 +366,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
                   if (_branches.isEmpty) {
                     unawaited(
                       now.store.gitBranches(now.session.id, repository: now.repository).then((b) {
-                        if (mounted) setState(() => _branches = b);
+                        if (mounted) setState(() => _branches = [for (final x in b) x.name]);
                       }, onError: (Object _) {}),
                     );
                   }

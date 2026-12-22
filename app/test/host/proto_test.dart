@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:axiom/host/git.dart';
 import 'package:axiom/host/link.dart';
 import 'package:axiom/host/proto.dart';
 import 'package:axiom/host/session_model.dart';
@@ -170,6 +171,14 @@ void main() {
       [ch.ahead, ch.behind, ch.against, ch.defaultBranch, ch.hooks],
       [2, 1, 'main', 'main', true],
     );
+    expect(ch.shown, 'api');
+    final branches = [for (final b in result(130)! as List<Object?>) Branch.decode(b! as Json)];
+    expect(
+      [for (final b in branches) (b.name, b.remote, b.current, b.upstream, b.at)],
+      [('main', false, true, 'origin/main', 1764547200), ('origin/topic', true, false, null, 0)],
+    );
+    final out = Switched.decode(result(131)! as Json);
+    expect([out.branch, out.said], ['topic', 'topic is new, from origin/topic']);
     expect([ch.remote, ch.remoteUrl, ch.whole], ['origin', 'git@example.com:a/b.git', false]);
     final shown = CommitShown.decode(result(18)! as Json);
     expect(

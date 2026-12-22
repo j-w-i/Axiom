@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod git;
 pub mod limits;
 pub mod script;
 
@@ -1274,7 +1275,30 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repository: Option<String>,
     },
-    /// The branches there are, its own and the remotes': an array of names.
+    /// Has another branch out, by its name or a remote's (`origin/x`: then one of its own name is
+    /// made from it), or a new one with `create`, from what is out or from `from`. Never with force:
+    /// refused if changes would be lost, a protected name would change, or an agent is at work in
+    /// the folder. Answers with a [`git::Switched`].
+    #[serde(rename = "git.switch")]
+    GitSwitch {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<String>,
+        branch: String,
+        #[serde(default, skip_serializing_if = "not")]
+        create: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
+    /// Asks the remote what it has now, and changes nothing of the folder or of any branch here.
+    #[serde(rename = "git.fetch")]
+    GitFetch {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<String>,
+    },
+    /// The branches there are, its own first and then the remotes', the latest first: an array of
+    /// [`git::Branch`].
     #[serde(rename = "git.branches")]
     GitBranches {
         session: SessionId,

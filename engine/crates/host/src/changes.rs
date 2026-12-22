@@ -8,6 +8,7 @@ use axiom_policy::{Caps, Place, Profile};
 use axiom_proto::{
     AgentId, Author, Changed, Changes, CommitInfo, CommitShown, Committed, CopySeen, NotSent,
     SessionId, WireError,
+    git::{Branch, Switched},
 };
 use axiom_spawn::{Contain, Env, Job, spawn};
 use axiom_tools::{Site, fs, text};
@@ -598,27 +599,55 @@ pub async fn show(
     })
 }
 
-/// Branches, its own first and then the remotes'.
+/// Branches, its own first and then the remotes', each the latest first.
 pub async fn branches(
     agents: &std::sync::Arc<Agents>,
     session: &SessionId,
     workspace: String,
     repository: Option<String>,
-) -> Result<Vec<String>, WireError> {
+) -> Result<Vec<Branch>, WireError> {
     let Some(git) = looking_at(agents, session, workspace, repository).await? else {
         return Ok(Vec::new());
     };
-    let said = git
-        .run(&[
-            "for-each-ref",
-            "--format=%(refname:short)",
-            "--count=500",
-            "refs/heads",
-            "refs/remotes",
-        ])
-        .await?;
-    let said = said.map(|(s, _)| String::from_utf8_lossy(&s).into_owned()).unwrap_or_default();
-    Ok(said.lines().filter(|l| !l.is_empty() && !l.ends_with("/HEAD")).map(str::to_owned).collect())
+    let mut all = Vec::new();
+    for (place, remote) in [("refs/heads", false), ("refs/remotes", true)] {
+        let said = git
+            .run(&[
+                "for-each-ref",
+                "--sort=-committerdate",
+                "--format=%(refname)%1f%(HEAD)%1f%(upstream)%1f%(committerdate:unix)%1f%(symref)",
+                BRANCHES,
+                place,
+            ])
+            .await?;
+        let said = said.map(|(s, _)| String::from_utf8_lossy(&s).into_owned()).unwrap_or_default();
+        all.extend(said.lines().filter_map(|l| branch(l, place, remote)));
+    }
+    Ok(all)
+}
+
+/// Of each kind, at most.
+const BRANCHES: &str = "--count=500";
+
+fn branch(line: &str, place: &str, remote: bool) -> Option<Branch> {
+    let short = |r: &str| {
+        let r = r.strip_prefix("refs/heads/").or_else(|| r.strip_prefix("refs/remotes/"))?;
+        (!r.is_empty()).then(|| r.to_owned())
+    };
+    let mut f = line.split(FIELD);
+    let name = f.next()?.strip_prefix(place)?.strip_prefix('/')?.to_owned();
+    let (head, upstream, at, points) = (f.next()?, f.next()?, f.next()?, f.next()?);
+    // A remote's `HEAD` is another name of one of them.
+    if remote && !points.is_empty() {
+        return None;
+    }
+    Some(Branch {
+        name,
+        remote,
+        current: head == "*",
+        upstream: short(upstream),
+        at: at.parse().unwrap_or(0),
+    })
 }
 
 /// What git tracks in a folder, whatever it would ignore now. Nothing, where git has no say.
@@ -1321,16 +1350,27 @@ impl Git {
 /// Where a push or a pull goes: the remote, its address, the branch that is out and the one it
 /// is sent to or taken from. Refused if the repository's configuration holds what may run.
 async fn talking(git: &Git, file: bool) -> Result<(String, String, String, String), WireError> {
+    let on = out(git).await?.branch;
+    let on = on.filter(|b| revision(b).is_ok()).ok_or_else(|| bad("no branch is out"))?;
+    let (remote, url) = remote_for(git, Some(&on), file).await?;
+    let to = sent_to(git, &on).await?;
+    Ok((remote, url, on, to))
+}
+
+/// The remote that is talked to, with its address. Refused if the repository's configuration holds
+/// what may run, or an address that is not far away.
+async fn remote_for(
+    git: &Git,
+    on: Option<&str>,
+    file: bool,
+) -> Result<(String, String), WireError> {
     if let Some(k) = config_refused(git).await? {
         return Err(bad(format!(
             "the repository's own configuration says {k}, which Axiom does not run with your credentials: push or pull in a terminal"
         )));
     }
-    let on = git.run(&["symbolic-ref", "--quiet", "--short", "HEAD"]).await?;
-    let on = on.map(|(b, _)| String::from_utf8_lossy(&b).trim().to_owned());
-    let on = on.filter(|b| revision(b).is_ok()).ok_or_else(|| bad("no branch is out"))?;
     let (remote, url) =
-        remote_of(git, Some(&on)).await?.ok_or_else(|| bad("the repository has no remote"))?;
+        remote_of(git, on).await?.ok_or_else(|| bad("the repository has no remote"))?;
     let url = url.unwrap_or_default();
     if !file {
         for k in ["url", "pushurl"] {
@@ -1348,8 +1388,7 @@ async fn talking(git: &Git, file: bool) -> Result<(String, String, String, Strin
             }
         }
     }
-    let to = sent_to(git, &on).await?;
-    Ok((remote, url, on, to))
+    Ok((remote, url))
 }
 
 /// What a person's push or pull is told to do, for the record before it is done.
@@ -1389,6 +1428,179 @@ pub async fn push(
     Ok(format!("{on} is on {remote} as {to}"))
 }
 
+/// Refused if what is out and `to` differ in a protected name: the sandbox would stop git half done.
+/// What cannot be compared is refused too.
+async fn leaves_protected(git: &Git, to: &str, act: &str) -> Result<(), WireError> {
+    let from = out(git).await?.commit.unwrap_or_else(|| NOTHING.into());
+    let args = ["diff", "--name-only", "-z", "--no-renames", "--end-of-options", &from, to, "--"];
+    let names = match git.run_to(&args, TRACKED).await? {
+        Some((names, true)) => names,
+        _ => return Err(bad(format!("git did not say what would change: {act} in a terminal"))),
+    };
+    for n in names.split(|b| *b == 0).filter(|n| !n.is_empty()) {
+        let n = String::from_utf8_lossy(n);
+        if n.split('/').any(|c| axiom_policy::paths::protected_name(c).is_some()) {
+            return Err(bad(format!(
+                "it would change {n}, which Axiom does not write: {act} in a terminal"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Which remote a person's fetch asks, for the record before it is done.
+pub async fn fetch_words(
+    agents: &std::sync::Arc<Agents>,
+    session: &SessionId,
+    workspace: String,
+    repository: Option<String>,
+    out: &Outside,
+) -> Result<String, WireError> {
+    let Some(git) = looking_at(agents, session, workspace, repository).await? else {
+        return Err(bad("the folder is not a git repository"));
+    };
+    let on = self::out(&git).await?.branch;
+    let (remote, url) = remote_for(&git, on.as_deref(), out.file).await?;
+    Ok(format!("{remote} ({url})"))
+}
+
+/// Asks the remote of the branch that is out what it has. Only what is known of its branches changes.
+pub async fn fetch(
+    agents: &std::sync::Arc<Agents>,
+    session: &SessionId,
+    workspace: String,
+    repository: Option<String>,
+    out: Outside,
+) -> Result<String, WireError> {
+    let Some(git) = looking_at(agents, session, workspace, repository).await? else {
+        return Err(bad("the folder is not a git repository"));
+    };
+    let on = self::out(&git).await?.branch;
+    let (remote, _) = remote_for(&git, on.as_deref(), out.file).await?;
+    let spec = format!("+refs/heads/*:refs/remotes/{remote}/*");
+    let said = git
+        .outside(&["fetch", "--no-recurse-submodules", "--no-tags", "--", &remote, &spec], out)
+        .await?;
+    if !said.ok {
+        return Err(bad(format!("nothing was fetched: {}", said.err)));
+    }
+    Ok(format!("{remote} was asked, and what it has is known"))
+}
+
+/// Which branch a person wants out.
+pub struct Switch {
+    pub branch: String,
+    /// It is a new one.
+    pub create: bool,
+    /// Of a new one: from what. From what is out otherwise.
+    pub from: Option<String>,
+}
+
+impl Switch {
+    /// Its names are names: never what git would take for an option.
+    pub fn check(&self) -> Result<(), WireError> {
+        if self.create {
+            branch_name(&self.branch)?;
+            return self.from.as_deref().map(revision).transpose().map(drop);
+        }
+        let b = &self.branch;
+        // It must be there already, by exactly this name, which can hold more than one made here.
+        if b.is_empty() || b.len() > 200 || b.starts_with('-') || b.chars().any(char::is_control) {
+            return Err(bad("that is no name of a branch"));
+        }
+        if self.from.is_some() {
+            return Err(bad("only a new branch is made from something"));
+        }
+        Ok(())
+    }
+}
+
+/// Has another branch out (decision 0018): never with force, and never over what is not committed.
+pub async fn switch(
+    agents: &std::sync::Arc<Agents>,
+    session: &SessionId,
+    workspace: String,
+    repository: Option<String>,
+    to: Switch,
+) -> Result<Switched, WireError> {
+    to.check()?;
+    let Some(git) = looking_at(agents, session, workspace, repository).await? else {
+        return Err(bad("the folder is not a git repository"));
+    };
+    let there = async |r: &str| {
+        Ok::<_, WireError>(git.run(&["show-ref", "--verify", "--quiet", r]).await?.is_some())
+    };
+    let b = to.branch.as_str();
+    let Switch { create, from, .. } = &to;
+    // What is made, from what; and what is said of it.
+    let (name, new, said) = if *create {
+        if there(&format!("refs/heads/{b}")).await? {
+            return Err(bad(format!("there is a branch {b} already")));
+        }
+        let from = from.as_deref();
+        let said = from.map_or_else(|| "what was out".to_owned(), str::to_owned);
+        (b.to_owned(), Some(from.unwrap_or("HEAD").to_owned()), format!("{b} is new, from {said}"))
+    } else if there(&format!("refs/heads/{b}")).await? {
+        (b.to_owned(), None, format!("{b} is out"))
+    } else if there(&format!("refs/remotes/{b}")).await? {
+        let remotes = git.run(&["remote"]).await?.map(|(r, _)| r).unwrap_or_default();
+        let remotes = String::from_utf8_lossy(&remotes).into_owned();
+        let own = remotes
+            .lines()
+            .filter_map(|r| b.strip_prefix(r)?.strip_prefix('/'))
+            .min_by_key(|n| n.len())
+            .filter(|n| !n.is_empty() && !n.starts_with('-') && *n != "HEAD")
+            .ok_or_else(|| bad(format!("{b} is of no remote that is here")))?
+            .to_owned();
+        if there(&format!("refs/heads/{own}")).await? {
+            let said = format!("{own} was here already, and is out");
+            (own, None, said)
+        } else {
+            let said = format!("{own} is new, from {b}");
+            (own, Some(format!("refs/remotes/{b}")), said)
+        }
+    } else {
+        return Err(bad(format!("there is no branch {b}")));
+    };
+    let target = new.clone().unwrap_or_else(|| format!("refs/heads/{name}"));
+    let commit = format!("{target}^{{commit}}");
+    // A repository without a commit has nothing to differ from.
+    let known = ["rev-parse", "--quiet", "--verify", "--end-of-options", &commit];
+    match git.run(&known).await? {
+        Some(_) => leaves_protected(&git, &target, "switch").await?,
+        None if new.as_deref() == Some("HEAD") => {}
+        None => return Err(bad(format!("{target} is not known to this repository"))),
+    }
+    // Nothing of `.git/config` can be written here, so what it follows is not: see `upstream`.
+    let mut args = vec!["switch", "--no-guess", "-q"];
+    match &new {
+        Some(from) if from == "HEAD" => args.extend(["--no-track", "-c", &name]),
+        Some(from) => args.extend(["--no-track", "-c", &name, from]),
+        None => args.extend(["--", &name]),
+    }
+    let done = git.act(&args, Writes::Folder, None).await?;
+    if !done.ok {
+        return Err(bad(match lost(&done.err) {
+            Some(files) => format!(
+                "what is not committed in {files} would be lost: commit it first, on a new branch if it does not belong here"
+            ),
+            None => format!("{name} is not out: {}", done.err),
+        }));
+    }
+    Ok(Switched { branch: name, said })
+}
+
+/// The files git names when it will not write over what is not committed.
+fn lost(err: &str) -> Option<String> {
+    if !err.contains("would be overwritten") && !err.contains("would be removed") {
+        return None;
+    }
+    let all: Vec<&str> = err.lines().filter_map(|l| l.strip_prefix('\t')).collect();
+    let more = if all.len() > 5 { format!(" and {} more", all.len() - 5) } else { String::new() };
+    let named: Vec<&str> = all.iter().take(5).copied().collect();
+    (!named.is_empty()).then(|| named.join(", ") + &more)
+}
+
 /// Takes what the remote has of the branch that is followed, as a fast-forward only. What would
 /// change a protected name is refused before anything changes.
 pub async fn pull(
@@ -1410,18 +1622,7 @@ pub async fn pull(
         return Err(bad(format!("nothing was fetched: {}", said.err)));
     }
     let theirs = format!("refs/remotes/{remote}/{to}");
-    let names = git
-        .run_to(&["diff", "--name-only", "-z", "--no-renames", "HEAD", &theirs, "--"], TRACKED)
-        .await?;
-    let names = names.map(|(n, _)| n).unwrap_or_default();
-    for n in names.split(|b| *b == 0).filter(|n| !n.is_empty()) {
-        let n = String::from_utf8_lossy(n);
-        if n.split('/').any(|c| axiom_policy::paths::protected_name(c).is_some()) {
-            return Err(bad(format!(
-                "it would change {n}, which Axiom does not write: pull in a terminal"
-            )));
-        }
-    }
+    leaves_protected(&git, &theirs, "pull").await?;
     let merged =
         git.act(&["merge", "--ff-only", "--no-edit", "-q", &theirs], Writes::Folder, None).await?;
     if !merged.ok {
@@ -1487,6 +1688,23 @@ mod tests {
         // A byte that is no UTF-8 is not the character that stands for it when it is read.
         let odd = b"diff --git a\xff a\xff\n+secret\n".to_vec();
         assert_eq!(only(&odd, &chosen(&["a\u{fffd}"])), (Vec::new(), false));
+    }
+
+    #[test]
+    fn what_git_will_not_write_over() {
+        let e = "error: Your local changes to the following files would be overwritten by checkout:\n\ta.txt\n\tb c\nPlease commit your changes or stash them before you switch branches.\nAborting";
+        assert_eq!(lost(e).as_deref(), Some("a.txt, b c"));
+        assert_eq!(lost("fatal: a.txt"), None);
+    }
+
+    #[test]
+    fn a_line_of_a_branch() {
+        let l = "refs/heads/a/b\u{1f}*\u{1f}refs/remotes/origin/a/b\u{1f}17\u{1f}";
+        let b = branch(l, "refs/heads", false).expect("one");
+        assert_eq!((b.name.as_str(), b.upstream.as_deref()), ("a/b", Some("origin/a/b")));
+        assert!(b.current && !b.remote && b.at == 17);
+        let head = "refs/remotes/origin/HEAD\u{1f} \u{1f}\u{1f}17\u{1f}refs/remotes/origin/main";
+        assert_eq!(branch(head, "refs/remotes", true), None);
     }
 
     #[test]

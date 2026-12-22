@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
+import 'git.dart';
 import 'link.dart';
 import 'proto.dart';
 import 'session_model.dart';
@@ -465,15 +466,41 @@ class HostStore extends ChangeNotifier {
             as Json,
       );
 
-  Future<List<String>> gitBranches(String session, {String? repository}) async => [
+  /// Its own first, then the remotes', each the latest first.
+  Future<List<Branch>> gitBranches(String session, {String? repository}) async => [
     for (final b
         in (await _live.call('git.branches', {
               'session': session,
               'repository': ?repository,
             }, _long))!
             as List<Object?>)
-      b! as String,
+      Branch.decode(b! as Json),
   ];
+
+  /// Has [branch] out, a remote's by its whole name, or a new one with [create], from what is out
+  /// or from [from]. Nothing that is not committed is lost by it.
+  Future<Switched> switchBranch(
+    String session,
+    String branch, {
+    String? repository,
+    bool create = false,
+    String? from,
+  }) async => Switched.decode(
+    (await _live.call('git.switch', {
+          'session': session,
+          'repository': ?repository,
+          'branch': branch,
+          if (create) 'create': true,
+          'from': ?from,
+        }, _long))!
+        as Json,
+  );
+
+  /// Asks the remote what it has. Nothing of the folder changes.
+  Future<String> fetch(String session, {String? repository}) async =>
+      ((await _live.call('git.fetch', {'session': session, 'repository': ?repository}, _long))!
+              as Json)['said']!
+          as String;
 
   /// Commits the files as they were shown: each with the digest of what was seen, none if removed.
   Future<Committed> commit(

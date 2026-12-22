@@ -184,11 +184,14 @@ async fn the_log_one_commit_and_a_comparison_are_read() {
     assert_eq!(all.against.as_deref(), Some("trunk"));
     let all: Changes = serde_json::from_value(c.call(against(true)).await.unwrap()).unwrap();
     assert!(all.diff.contains("-one\n+three"), "{}", all.diff);
-    let branches: Vec<String> = serde_json::from_value(
+    let branches: Vec<axiom_proto::git::Branch> = serde_json::from_value(
         c.call(Call::GitBranches { session: s.clone(), repository: None }).await.unwrap(),
     )
     .unwrap();
-    assert_eq!(branches, ["side", "trunk"]);
+    let mut names: Vec<_> = branches.iter().map(|b| (b.name.as_str(), b.current)).collect();
+    names.sort();
+    assert_eq!(names, [("side", true), ("trunk", false)]);
+    assert!(branches.iter().all(|b| !b.remote && b.at > 0));
     // Nothing a person types is taken for an option.
     for bad in ["--output=/tmp/x", "-p", "a..b", "x;y", ""] {
         let call = Call::GitShow { session: s.clone(), repository: None, commit: bad.into() };
