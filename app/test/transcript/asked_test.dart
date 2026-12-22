@@ -1,7 +1,9 @@
+import 'package:axiom/host/filled.dart';
 import 'package:axiom/host/proto.dart';
 import 'package:axiom/host/session_model.dart';
 import 'package:axiom/patterns/beside.dart';
 import 'package:axiom/patterns/composer.dart';
+import 'package:axiom/patterns/session_panel.dart';
 import 'package:axiom/shell/find.dart';
 import 'package:axiom/shell/shell.dart';
 import 'package:axiom/transcript/asked.dart';
@@ -250,7 +252,7 @@ void main() {
     });
 
     testWidgets('they are listed in the search, newest first, and gone to', (t) async {
-      await shell(t);
+      final s = await shell(t);
       await chord(t, [ctrl, LogicalKeyboardKey.keyK]);
       final field = find.descendant(
         of: find.byType(SearchBox),
@@ -279,6 +281,17 @@ void main() {
       expect(seen(t, 1), isTrue);
       // The next time it is the search again.
       await chord(t, [ctrl, LogicalKeyboardKey.keyK]);
+      expect(find.textContaining('Prompts in this conversation'), findsOneWidget);
+      // Also after something from outside has taken the list away.
+      await t.enterText(field, 'prompts in');
+      await settled(t);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await settled(t);
+      s.onFilled!('/w', const Filled('Words'));
+      await settled(t);
+      expect(find.byType(SearchBox), findsNothing);
+      await t.tap(find.widgetWithText(NavRow, 'Search'));
+      await settled(t);
       expect(find.textContaining('Prompts in this conversation'), findsOneWidget);
       // From another page the conversation comes back with it.
       await t.sendKeyEvent(LogicalKeyboardKey.escape);
