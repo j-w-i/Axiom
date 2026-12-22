@@ -33,7 +33,7 @@ use crate::{
     paths::{Lock, Paths, Same, private_dir, private_file},
     peers,
     programs::{Programs, Said},
-    replay,
+    quota, replay,
     said::{self, Deed, Word},
     session::{Joined, Opened, Refused, Say, Session, encode, lines},
     store::Store,
@@ -392,6 +392,7 @@ impl Host {
         let mut connections = JoinSet::new();
         let mut look = tokio::time::interval(st.cfg.look_every);
         look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let keeps = tokio::spawn(quota::Quota::keep(st.agents.quota.clone()));
         let (mut lost, mut failed) = (None, 0u32);
         tokio::pin!(stop);
         {
@@ -449,6 +450,9 @@ impl Host {
         .await;
         // What runs between runs: it ends, and lets its session go.
         st.agents.end().await;
+        keeps.abort();
+        let quota = st.agents.quota.clone();
+        let _ = tokio::task::spawn_blocking(move || quota.write()).await;
         #[cfg(unix)]
         st.terminals.end();
         // The last answers and events reach whoever still reads.
@@ -815,6 +819,7 @@ async fn requests(st: &Arc<State>, mut r: Reading, out: &Arc<Outbox>, stranger: 
                         let version = env!("CARGO_PKG_VERSION");
                         out.answer(req.id, Ok(json!({ "protocol": PROTOCOL, "version": version })));
                         tokio::spawn(tells(st.waiting.watch(), out.clone()));
+                        tokio::spawn(quota::tells(st.agents.quota.watch(), out.clone()));
                         if window {
                             tokio::spawn(opens(st.open.subscribe(), out.clone()));
                         }
@@ -1379,9 +1384,14 @@ async fn unseen(st: Arc<State>, session: SessionId, agent: AgentId) {
     }
     let error = end.error.as_deref().unwrap_or_default();
     let (kind, words) = match end.outcome {
-        Outcome::Completed => (waiting::FINISHED, waiting::begins(&end.text)),
-        Outcome::Failed if error.starts_with("billing") => (waiting::LIMIT, waiting::begins(error)),
-        Outcome::Failed => (waiting::FAILED, waiting::begins(error)),
+        Outcome::Completed => (waiting::FINISHED.into(), waiting::begins(&end.text)),
+        Outcome::Failed => {
+            let kind = match &end.limit {
+                Some(l) => waiting::limit(l.resets_at),
+                None => waiting::FAILED.into(),
+            };
+            (kind, waiting::begins(error))
+        }
         // A person did it, or the host is ending.
         _ => return,
     };
@@ -1389,7 +1399,7 @@ async fn unseen(st: Arc<State>, session: SessionId, agent: AgentId) {
     let one = axiom_journal::Unseen {
         session: session.clone(),
         agent: agent.clone(),
-        kind: kind.into(),
+        kind: kind.clone(),
         words: words.clone(),
         at,
     };
@@ -1517,11 +1527,11 @@ async fn start(
         let _ = told.send(Ok(()));
         let (mut run, mut cancel, mut live) = (run, cancel, live);
         let mut runs = Vec::new();
-        let (mut outcome, mut error, mut text);
+        let (mut outcome, mut error, mut limit, mut text);
         loop {
             runs.push(run.clone());
             let (mut inbox, e, last) = a.run(run, cancel.clone()).await;
-            (outcome, error, text) = (e.outcome, e.error, last);
+            (outcome, error, limit, text) = (e.outcome, e.error, e.limit, last);
             let stopped = *cancel.borrow();
             if stopped {
                 // Who stops an agent stops what it began (SI-24), and is owed nothing of it.
@@ -1555,7 +1565,7 @@ async fn start(
                 break;
             }
         }
-        let end = Finished { runs, outcome, error, text };
+        let end = Finished { runs, outcome, error, limit, text };
         // On the drive before anybody is told: who is owed it is told once, also by another host.
         let body = serde_json::to_string(&end).unwrap_or_default();
         let parents =
@@ -1763,6 +1773,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             }
             Ok(json!({}))
         }
+        Call::AccountLimits {} => value(st.agents.quota.list(now_ms())),
         Call::Waiting {} => {
             let mut all = st.waiting.list();
             let mut known: HashMap<SessionId, (String, Vec<(AgentId, String)>)> = HashMap::new();
@@ -1942,6 +1953,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             let (a, t) = (st.agents.clone(), st.texts.clone());
             let forget = move || {
                 a.catalogue.forget(|l| l.connection.as_deref() == Some(&connection));
+                a.quota.forget(&connection);
                 // Nothing is left that points at what is gone.
                 t.forget(&connection)?;
                 a.programs.forget(&connection)

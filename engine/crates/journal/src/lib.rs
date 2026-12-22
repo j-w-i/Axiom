@@ -781,7 +781,12 @@ fn ending(db: &Connection, id: &SessionId, at: u64) -> Result<Option<(u64, Vec<E
                 result_cut: 0,
             },
             REQUEST => Body::RequestClosed { request: RequestId(it), answer: "expired".into() },
-            RUN => Body::RunEnded { run: RunId(it), outcome: Outcome::Interrupted, error: None },
+            RUN => Body::RunEnded {
+                run: RunId(it),
+                outcome: Outcome::Interrupted,
+                error: None,
+                limit: None,
+            },
             AGENT => Body::AgentState { agent: AgentId(it), state: AgentState::Paused },
             k => return Err(Error::Damaged(format!("an open thing of kind {k}"))),
         };
@@ -997,7 +1002,10 @@ mod tests {
                 },
                 Stream,
             ),
-            (Body::RunEnded { run: r, outcome: Outcome::Completed, error: None }, Stream),
+            (
+                Body::RunEnded { run: r, outcome: Outcome::Completed, error: None, limit: None },
+                Stream,
+            ),
         ]
     }
 

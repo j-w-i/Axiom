@@ -162,11 +162,11 @@ impl Store {
         &self,
         id: SessionId,
         agent: AgentId,
-        kind: &'static str,
+        kind: String,
         words: String,
         at: u64,
     ) -> Result<()> {
-        self.write(move |j| j.put_unseen(&id, &agent, kind, &words, at)).await
+        self.write(move |j| j.put_unseen(&id, &agent, &kind, &words, at)).await
     }
     pub async fn drop_unseen(&self, id: SessionId, agent: AgentId) -> Result<()> {
         self.write(move |j| j.drop_unseen(&id, &agent)).await

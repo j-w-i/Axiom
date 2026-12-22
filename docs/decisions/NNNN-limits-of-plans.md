@@ -1,0 +1,10 @@
+# NNNN Limits of plans: the account's, as its program says them
+**Decision.** How much of a plan is used is a state of the account, by the harness and the connection, and no event of a conversation. The host keeps the last word
+of each window with its age (`quota.json`, beside the journal), tells every window of the client when it changes, and shows it over Accounts (`docs/design/system.md`, 9c). It comes only from what a program
+says while it runs for its person: Claude Code's `rate_limit_event`; Codex's `account/rateLimits/updated`, and `account/rateLimits/read`, asked once of a program that has just begun a thread. No program is started
+for it, no sign-in is read, no address of a vendor is called. A run that ends at a limit is known by a value of the protocol (`codexErrorInfo`, Claude Code's kind of error together with a rejected window), never by its words.
+**Why.** Everything a person asks here (how much is left, when it goes on, which account to choose) is asked of the account; in a transcript it was one sentence at 90 % and gone. A sentence that is searched for words breaks with the next version and can be forged by whatever the agent read.
+**Follows.** Before a program has run, nothing is known, and that is what is shown: "Its program does not say", never 0 %. A figure whose reset has passed is not known. How long it lasts at this pace is Axiom's arithmetic and is marked as an estimate. A warning warns: nothing is moved to another account, and no account is chosen (0007, PR-7).
+**Considered and refused.** Claude Code's `get_usage` and the report of `/usage` (marked experimental; they need an undocumented request); asking each program at the start of the host (it starts what nobody asked to be started, SI-23); a table in the journal (it is a cache of what others say, and its loss costs nothing).
+**Open.** Going on by itself at the reset, by a person's press for one stop: it needs a table and its own decision.
+**Revisit.** When Claude Code documents its usage report.

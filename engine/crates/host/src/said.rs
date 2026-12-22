@@ -2,7 +2,7 @@
 //! decision 0023 this was `axiom-engine`'s, beside Axiom's own loop.
 
 use axiom_policy::rules::Decision;
-use axiom_proto::{AgentId, Body, ItemId, ItemKind, Outcome, RequestId, RunId};
+use axiom_proto::{AgentId, Body, ItemId, ItemKind, LimitStop, Outcome, RequestId, RunId};
 use serde_json::Value;
 
 /// What is said to the session.
@@ -57,6 +57,8 @@ pub struct Word {
 pub struct Ended {
     pub outcome: Outcome,
     pub error: Option<String>,
+    /// It failed because what it runs on is spent.
+    pub limit: Option<LimitStop>,
 }
 
 /// The events of something a person said.

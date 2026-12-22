@@ -243,7 +243,7 @@ impl Player {
                 Say::Event(Body::RequestClosed { request, answer: "expired".into() })
             }),
         );
-        end.push(Say::Event(Body::RunEnded { run, outcome, error }));
+        end.push(Say::Event(Body::RunEnded { run, outcome, error, limit: None }));
         end.push(Say::Event(Body::AgentState {
             agent,
             state: match outcome {

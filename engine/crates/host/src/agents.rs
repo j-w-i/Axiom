@@ -14,8 +14,8 @@ use axiom_policy::{
     rules::Source,
 };
 use axiom_proto::{
-    AgentId, AgentState, Body, ErrorCode, Execution, HarnessInfo, ItemId, Outcome, RunId,
-    SessionId, WireError, limits, now_ms,
+    AgentId, AgentState, Body, ErrorCode, Execution, HarnessInfo, ItemId, LimitStop, Outcome,
+    RunId, SessionId, WireError, limits, now_ms,
 };
 use axiom_tools::{Output, Site, browse};
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,7 @@ use crate::{
     mcp,
     paths::{Paths, private_dir, private_file},
     programs::{How, Programs, Said},
+    quota::Quota,
     said::{Deed, Ended, Refused, Say, Word},
     session::{self, Session},
     store::Store,
@@ -176,6 +177,9 @@ pub struct Finished {
     pub runs: Vec<RunId>,
     pub outcome: Outcome,
     pub error: Option<String>,
+    /// It failed because what it runs on is spent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<LimitStop>,
     /// What it said last.
     pub text: String,
 }
@@ -313,6 +317,8 @@ pub struct Agents {
     scratch: PathBuf,
     pub programs: Programs,
     pub catalogue: Catalogue,
+    /// How much of each account's plan is used.
+    pub quota: Arc<Quota>,
     rules: PathBuf,
     pub copies: Copies,
 }
@@ -351,6 +357,7 @@ impl Agents {
             scratch,
             programs,
             catalogue: Catalogue::open(&paths.data.join("models.json")),
+            quota: Arc::new(Quota::open(&paths.data.join("quota.json"))),
             rules: paths.data.join("policy.toml"),
         }
     }
@@ -1228,6 +1235,7 @@ impl Slot {
                             runs: vec![run.clone()],
                             outcome: Outcome::Interrupted,
                             error: Some("the host ended meanwhile".into()),
+                            limit: None,
                             text: String::new(),
                         }),
                     };

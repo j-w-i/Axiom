@@ -137,7 +137,8 @@ impl Pi {
             (false, None) => (Outcome::Completed, "settled"),
         };
         let error = self.error.take().filter(|_| outcome == Outcome::Failed);
-        o.say.push(Word::Done(Done { outcome, stop: stop.into(), error }, Keep::Nothing));
+        o.say
+            .push(Word::Done(Done { outcome, stop: stop.into(), error, why: None }, Keep::Nothing));
     }
 
     fn response(&mut self, v: &Value, o: &mut Out) {

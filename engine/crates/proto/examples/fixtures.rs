@@ -50,7 +50,16 @@ fn main() -> Result<(), serde_json::Error> {
         },
         Body::AgentState { agent: a.clone(), state: AgentState::Asking },
         Body::RunStarted { run: r.clone(), agent: a.clone() },
-        Body::RunEnded { run: r.clone(), outcome: Outcome::Failed, error: Some("why".into()) },
+        Body::RunEnded {
+            run: r.clone(),
+            outcome: Outcome::Failed,
+            error: Some("why".into()),
+            limit: Some(Box::new(LimitStop {
+                window: Some("5 hours".into()),
+                resets_at: Some(1_795_600_000_000),
+                billing: true,
+            })),
+        },
         Body::ItemStarted {
             item: i.clone(),
             run: r,
@@ -127,6 +136,18 @@ fn main() -> Result<(), serde_json::Error> {
                 Todo { text: "Say".into(), state: TodoState::Todo },
             ],
             text: Some("# P".into()),
+        },
+        Body::AgentContext {
+            agent: AgentId("a_1".into()),
+            used: Some(84_000),
+            window: Some(200_000),
+            provenance: Provenance::Estimated,
+        },
+        Body::AgentContext {
+            agent: AgentId("a_1".into()),
+            used: None,
+            window: None,
+            provenance: Provenance::Reported,
         },
     ];
     let cut = vec![
@@ -509,6 +530,56 @@ fn main() -> Result<(), serde_json::Error> {
             })?,
         },
         Message::Open { open: "/w".into() },
+        Message::Ok {
+            id: 26,
+            result: serde_json::to_value([
+                AccountLimits {
+                    harness: "claude".into(),
+                    connection: Some("c_2".into()),
+                    windows: vec![
+                        PlanWindow {
+                            id: "five_hour".into(),
+                            name: "5 hours".into(),
+                            kind: WindowKind::Session,
+                            used: Some(0.83),
+                            resets_at: Some(1_795_600_000_000),
+                            minutes: Some(300),
+                            reached: true,
+                            provenance: Provenance::Reported,
+                            at: 1_795_590_000_000,
+                        },
+                        PlanWindow {
+                            id: "seven_day".into(),
+                            name: "week".into(),
+                            kind: WindowKind::Week,
+                            used: None,
+                            resets_at: None,
+                            minutes: None,
+                            reached: false,
+                            provenance: Provenance::Reported,
+                            at: 1,
+                        },
+                    ],
+                },
+                AccountLimits { harness: "codex".into(), connection: None, windows: vec![] },
+            ])?,
+        },
+        Message::Ok {
+            id: 27,
+            result: serde_json::to_value([Waits {
+                need: Need::Limit,
+                session: SessionId("s_1".into()),
+                title: "T".into(),
+                agent: AgentId("a_1".into()),
+                name: "Lead".into(),
+                request: None,
+                what: String::new(),
+                subject: "words".into(),
+                at: 3,
+                resets_at: Some(1_795_600_000_000),
+            }])?,
+        },
+        Message::Limits { limits: 4 },
     ] {
         println!("{}", serde_json::to_string(&m)?);
     }

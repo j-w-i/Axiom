@@ -32,6 +32,7 @@ fn ready() -> D {
     until_thread(&mut d);
     d.hear(reply(2, thread("workspaceWrite")));
     assert_eq!(d.told(), ["ready th codex app-server"]);
+    d.sent();
     d
 }
 fn at_work() -> D {
@@ -211,6 +212,7 @@ fn a_turn() {
     until_thread(&mut d);
     d.hear(reply(2, thread("workspaceWrite")));
     d.told();
+    d.sent();
     assert_eq!(d.prompt("go"), Ok(Took::Began));
     let v = d.one();
     assert_eq!(v["method"], "turn/start");
@@ -480,6 +482,7 @@ fn other_items() {
         d.told(),
         [
             "plan p [] Some(\"# Plan\")",
+            "Context(Filled { used: None, window: None, provenance: Estimated })",
             "notice Info: The agent shortened its context",
             "unknown item hologram",
             "unknown an item without an id",
@@ -536,13 +539,143 @@ fn plans_usage_and_limits() {
     assert_eq!(e.len(), 1);
     let Event::Limit(l) = &e[0] else { panic!("{e:?}") };
     let want = Limit {
-        name: "codex primary".into(),
+        id: "codex/primary".into(),
+        name: "5 hours".into(),
+        kind: WindowKind::Session,
         used: Some(0.25),
         resets_at: Some(1_795_510_000),
         minutes: Some(300),
-        status: None,
+        reached: Some(false),
     };
     assert_eq!(*l, want);
+}
+
+fn limits(d: &mut D) -> Vec<String> {
+    let of = |e: &Event| match e {
+        Event::Limit(l) => {
+            format!("{} '{}' {:?} {:?} {:?}", l.id, l.name, l.used, l.resets_at, l.reached)
+        }
+        e => crate::test::show(e),
+    };
+    d.events().iter().map(of).collect()
+}
+
+#[test]
+fn it_is_asked_for_the_limits_of_its_plan_once() {
+    let mut d = desk(Access::Work);
+    until_thread(&mut d);
+    d.hear(reply(2, thread("workspaceWrite")));
+    let ask = d.one();
+    assert_eq!(ask, json!({"id": "limits", "method": "account/rateLimits/read"}));
+    d.told();
+    d.hear(json!({"id": "limits", "result": {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 9}},
+        "rateLimitsByLimitId": {
+            "codex": {"limitId": "codex", "primary": {"usedPercent": 25, "windowDurationMins": 300, "resetsAt": 10},
+                "secondary": {"usedPercent": 60, "windowDurationMins": 10080, "resetsAt": 20}},
+            "m9": {"limitId": "m9", "limitName": "Model 9", "primary": {"usedPercent": 1, "windowDurationMins": 43200}}}}}));
+    assert_eq!(
+        limits(&mut d),
+        [
+            "codex/primary '5 hours' Some(0.25) Some(10) Some(false)",
+            "codex/secondary 'week' Some(0.6) Some(20) Some(false)",
+            "m9/primary 'month, Model 9' Some(0.01) None Some(false)",
+        ]
+    );
+    // What it tells later is only what is new; what is called what is known by then.
+    d.hear(note(
+        "account/rateLimits/updated",
+        json!({"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 30}, "secondary": {"resetsAt": 21}}}),
+    ));
+    assert_eq!(
+        limits(&mut d),
+        [
+            "codex/primary '5 hours' Some(0.3) None Some(false)",
+            "codex/secondary 'week' None Some(21) None",
+        ]
+    );
+    // An account without a plan, and an older program that has no such call.
+    let mut d = ready();
+    d.hear(json!({"id": "limits", "error": {"code": -32600, "message": "no plan"}}));
+    d.hear(json!({"id": "limits", "result": {"rateLimits": {"primary": {"usedPercent": 100}}}}));
+    assert_eq!(limits(&mut d), ["codex/primary 'primary' Some(1.0) None Some(true)"]);
+}
+
+#[test]
+fn a_limit_that_is_reached_is_why_it_failed() {
+    let failed = |info: Value| {
+        note(
+            "turn/completed",
+            json!({"turn": {"id": "t1", "status": "failed", "error": {"message": "m", "codexErrorInfo": info}}}),
+        )
+    };
+    let update = |v: Value| note("account/rateLimits/updated", json!({"rateLimits": v}));
+    let why = |d: &mut D| {
+        let e = d.events();
+        let Some(Event::Done(x)) = e.last() else { panic!("{e:?}") };
+        x.why.clone()
+    };
+    let mut d = at_work();
+    d.hear(failed(json!("usageLimitExceeded")));
+    assert_eq!(why(&mut d), Some(Stopped::Limit { window: None, resets_at: None }));
+    // Of its two windows, the full one, whatever is said of the other.
+    let mut d = at_work();
+    d.hear(update(json!({"rateLimitReachedType": "rate_limit_reached",
+        "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 10},
+        "secondary": {"usedPercent": 40, "windowDurationMins": 10080, "resetsAt": 20}})));
+    d.hear(failed(json!("usageLimitExceeded")));
+    let hours = Stopped::Limit { window: Some("5 hours".into()), resets_at: Some(10) };
+    assert_eq!(why(&mut d), Some(hours));
+    // Reached, and no share said.
+    let mut d = at_work();
+    d.hear(update(
+        json!({"rateLimitReachedType": "x", "secondary": {"windowDurationMins": 10080, "resetsAt": 20}}),
+    ));
+    assert_eq!(limits(&mut d), ["codex/secondary 'week' None Some(20) Some(true)"]);
+    for (info, want) in [
+        (json!("unauthorized"), Stopped::SignedOut),
+        (json!("rateLimitExceeded"), Stopped::Other),
+        (json!({"httpConnectionFailed": {}}), Stopped::Other),
+    ] {
+        let mut d = at_work();
+        d.hear(failed(info));
+        assert_eq!(why(&mut d), Some(want));
+    }
+    // Told before the end, as its own message.
+    let mut d = at_work();
+    d.hear(note("error", json!({"turnId": "t1", "willRetry": false, "error": {"message": "m", "codexErrorInfo": "usageLimitExceeded"}})));
+    d.hear(note("turn/completed", json!({"turn": {"id": "t1", "status": "failed"}})));
+    assert!(matches!(why(&mut d), Some(Stopped::Limit { .. })));
+}
+
+#[test]
+fn how_full_its_context_is_is_an_estimate() {
+    let mut d = at_work();
+    let used = |v: Value| note("thread/tokenUsage/updated", json!({"tokenUsage": v}));
+    d.hear(used(json!({"modelContextWindow": 400_000, "last": {"totalTokens": 120}})));
+    d.hear(used(json!({"last": {"totalTokens": 130}})));
+    d.hear(completed(json!({"type": "contextCompaction", "id": "y"})));
+    let all: Vec<Filled> = d
+        .events()
+        .into_iter()
+        .filter_map(|e| if let Event::Context(f) = e { Some(f) } else { None })
+        .collect();
+    let f = |used, window| Filled { used, window, provenance: Provenance::Estimated };
+    assert_eq!(all, [f(Some(120), Some(400_000)), f(Some(130), None), f(None, None)]);
+}
+
+#[test]
+fn windows_are_called_by_their_length() {
+    for (m, want) in [
+        (Some(300), (WindowKind::Session, "5 hours")),
+        (Some(60), (WindowKind::Session, "hour")),
+        (Some(90), (WindowKind::Session, "90 minutes")),
+        (Some(10_080), (WindowKind::Week, "week")),
+        (Some(43_200), (WindowKind::Month, "month")),
+        (Some(14_400), (WindowKind::Other, "10 days")),
+        (None, (WindowKind::Other, "primary")),
+    ] {
+        assert_eq!(window(m, "primary"), (want.0, want.1.to_owned()), "{m:?}");
+    }
 }
 
 #[test]

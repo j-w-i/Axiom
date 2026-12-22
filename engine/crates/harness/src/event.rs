@@ -2,7 +2,7 @@
 //! wrote is its own word: untrusted, bounded, and a report, not proof (T36).
 
 use axiom_policy::{Access, Place, audit::Containment};
-use axiom_proto::{Cost, Covers, ModelTotal, Outcome, Provenance, Usage};
+use axiom_proto::{Cost, Covers, ModelTotal, Outcome, Provenance, Usage, WindowKind};
 use axiom_spawn::Ended;
 use serde_json::Value;
 
@@ -120,6 +120,8 @@ pub enum Event {
         how: Settled,
     },
     Usage(Spent),
+    /// How full the context is now, in place of what was said of it before. Nothing to add up.
+    Context(Filled),
     Limit(Limit),
     Notice {
         level: Level,
@@ -281,16 +283,31 @@ pub struct Spent {
     pub provenance: Option<Provenance>,
 }
 
-/// How much of a plan is used up, where the harness says so.
+/// Tokens in the context, and how many there may be. Without `used` it is not known any more: it was
+/// shortened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Filled {
+    pub used: Option<u64>,
+    pub window: Option<u64>,
+    pub provenance: Provenance,
+}
+
+/// How much of one window of a plan is used up, where the harness says so. What is absent was not
+/// said this time, and what was said before stands.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Limit {
+    /// The same for the same window, whatever it is called.
+    pub id: String,
+    /// For a person: "5 hours".
     pub name: String,
+    pub kind: WindowKind,
     /// 0 to 1.
     pub used: Option<f64>,
     /// Seconds since 1970.
     pub resets_at: Option<u64>,
     pub minutes: Option<u64>,
-    pub status: Option<String>,
+    /// Nothing more is done until it resets.
+    pub reached: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -307,6 +324,22 @@ pub struct Done {
     /// The protocol's word for why.
     pub stop: String,
     pub error: Option<String>,
+    /// Where it failed, and the harness names the reason as a value. Never read out of its words.
+    pub why: Option<Stopped>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stopped {
+    /// A plan's limit: which window it is, and when it resets (seconds since 1970), if that was said.
+    Limit {
+        window: Option<String>,
+        resets_at: Option<u64>,
+    },
+    /// The account cannot be billed.
+    Billing,
+    /// Its own sign-in is needed.
+    SignedOut,
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq)]

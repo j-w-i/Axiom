@@ -6,6 +6,8 @@
 {"say": {"id": 1, "result": {"data": [{"id": "gpt-6.1-sol", "model": "gpt-6.1-sol", "displayName": "GPT-6.1 Sol", "description": "", "hidden": false, "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [{"reasoningEffort": "medium", "description": "Balances speed and reasoning depth for everyday tasks"}], "inputModalities": ["text", "image"], "supportsPersonality": false, "isDefault": true}], "nextCursor": null}}}
 {"hear": {"method": "thread/start", "id": 2, "params": {"model": "gpt-6.1-sol", "sandbox": "workspace-write", "approvalPolicy": "on-request", "approvalsReviewer": "user"}}}
 {"say": {"id": 2, "result": {"thread": {"id": "thr_123", "sessionId": "thr_123", "preview": "", "ephemeral": false, "modelProvider": "openai", "createdAt": 1730910000}, "model": "gpt-6.1-sol", "modelProvider": "openai", "cwd": "/Users/me/project", "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": {"type": "workspaceWrite", "writableRoots": ["/Users/me/project"], "networkAccess": false}}}}
+{"hear": {"method": "account/rateLimits/read", "id": "limits"}}
+{"say": {"id": "limits", "result": {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 20, "windowDurationMins": 300, "resetsAt": 1795510000}, "secondary": {"usedPercent": 60, "windowDurationMins": 10080, "resetsAt": 1795900000}, "planType": "plus"}, "rateLimitsByLimitId": null}}}
 {"say": {"method": "thread/started", "params": {"thread": {"id": "thr_123"}}}}
 {"hear": {"method": "turn/start", "id": 3, "params": {"threadId": "thr_123", "input": [{"type": "text", "text": "Run tests"}], "effort": "medium"}}}
 {"say": {"id": 3, "result": {"turn": {"id": "turn_456", "status": "inProgress", "items": [], "error": null}}}}

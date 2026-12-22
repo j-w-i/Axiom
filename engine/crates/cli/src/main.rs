@@ -9,18 +9,21 @@ use std::{
 
 use axiom_host::{client::Client, paths::Paths, signal};
 use axiom_proto::{
-    Access, AgentId, Answer, Answerable, Body, Call, Event, Execution, ItemKind, Limit, Message,
-    Outcome, RequestId, RunId, SecretText, SessionId, Unit,
+    Access, AccountLimits, AgentId, Answer, Answerable, Body, Call, Connection, Event, Execution,
+    ItemKind, Limit, LimitStop, Message, Outcome, RequestId, RunId, SecretText, SessionId, Unit,
+    now_ms,
 };
 use plain::{block, json, line};
 use serde_json::Value;
 
 mod plain;
+mod plans;
 
 const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for each answer or event
   axiom status
   axiom limits                                  what the host keeps everything to
   axiom sessions
+  axiom plans                                   how much of each account's plan is used
   axiom waiting                                 what waits for a person
   axiom new TITLE [WORKSPACE]
   axiom replay SESSION SCRIPT [SPEED]
@@ -131,6 +134,7 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
         ["status"] => Call::Status {},
         ["limits"] => Call::Limits {},
         ["sessions"] => Call::list(),
+        ["plans"] => Call::AccountLimits {},
         ["waiting"] => Call::Waiting {},
         ["new", title] => Call::SessionCreate { title: title.into(), workspace: None },
         ["new", title, w] => {
@@ -227,7 +231,16 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
     let follow = matches!(call, Call::Follow { .. });
     let opens = matches!(call, Call::Open { .. });
     let told = matches!(call, Call::Limits {});
+    let plans = matches!(call, Call::AccountLimits {});
     let answer = c.call(call).await?;
+    if plans && !compact {
+        let named: Vec<Connection> = serde_json::from_value(c.call(Call::Connections {}).await?)?;
+        let all: Vec<AccountLimits> = serde_json::from_value(answer)?;
+        let mut out = io::stdout().lock();
+        plans::print(&mut out, &all, &named, now_ms())?;
+        out.flush()?;
+        return Ok(0);
+    }
     if opens && answer["windows"] == 0 {
         return Err("no window is open".into());
     }
@@ -331,7 +344,7 @@ const ASKS: u8 = 3;
 /// What has come of what was said.
 #[derive(Debug, PartialEq)]
 enum End {
-    Ran(Outcome, Option<String>),
+    Ran(Outcome, Option<String>, Option<Box<LimitStop>>),
     /// A person is asked: nothing here answers (SI-2).
     Asks {
         request: RequestId,
@@ -361,9 +374,9 @@ impl Watch {
             Body::RequestOpened { request, agent, what, subject, .. } if agent == self.agent => {
                 return Some(End::Asks { request, what, subject });
             }
-            Body::RunEnded { run, outcome, error } if self.run.as_ref() == Some(&run) => {
+            Body::RunEnded { run, outcome, error, limit } if self.run.as_ref() == Some(&run) => {
                 self.run = None;
-                return Some(End::Ran(outcome, error));
+                return Some(End::Ran(outcome, error, limit));
             }
             _ => {}
         }
@@ -443,14 +456,19 @@ async fn waited(
 fn ends(w: &Watch, end: End, compact: bool) -> Result<u8, Error> {
     let mut out = io::stdout().lock();
     let code = match &end {
-        End::Ran(Outcome::Completed, _) => 0,
+        End::Ran(Outcome::Completed, ..) => 0,
         End::Ran(..) => FAILED,
         End::Asks { .. } => ASKS,
     };
     if compact {
         let v = match &end {
-            End::Ran(outcome, error) => {
-                serde_json::json!({"outcome": outcome, "error": error, "text": w.said})
+            End::Ran(outcome, error, limit) => {
+                let mut v = serde_json::json!({"outcome": outcome, "error": error, "text": w.said});
+                // When it can go on, for a script that means to.
+                if let Some(l) = limit {
+                    v["limit"] = serde_json::to_value(l)?;
+                }
+                v
             }
             End::Asks { request, what, subject } => {
                 serde_json::json!({"request": request, "what": what, "subject": subject})
@@ -463,8 +481,8 @@ fn ends(w: &Watch, end: End, compact: bool) -> Result<u8, Error> {
         }
         out.flush()?;
         match end {
-            End::Ran(Outcome::Completed, _) => {}
-            End::Ran(outcome, error) => {
+            End::Ran(Outcome::Completed, ..) => {}
+            End::Ran(outcome, error, _) => {
                 let why = line(&error.unwrap_or_default());
                 writeln!(io::stderr(), "axiom: {outcome:?} {why}")?;
             }

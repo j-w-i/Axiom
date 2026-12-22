@@ -145,6 +145,7 @@ impl Waiting {
             what: o.what.clone(),
             subject: o.subject.clone(),
             at: o.at,
+            resets_at: None,
         };
         let mut out: Vec<Waits> = self.lock().iter().map(one).collect();
         let mut ends: Vec<Unseen> = self.ends().values().cloned().collect();
@@ -152,6 +153,7 @@ impl Waiting {
         ends.sort_by_key(|u| (need(&u.kind) == Need::Finished, u.at));
         out.extend(ends.into_iter().map(|u| Waits {
             need: need(&u.kind),
+            resets_at: resets(&u.kind),
             session: u.session,
             title: String::new(),
             agent: u.agent,
@@ -169,8 +171,17 @@ pub const FINISHED: &str = "finished";
 pub const FAILED: &str = "failed";
 pub const LIMIT: &str = "limit";
 
+/// A limit, with when it resets where that is known: in the kind, which is one word to the journal.
+pub fn limit(resets_at: Option<u64>) -> String {
+    resets_at.map_or_else(|| LIMIT.into(), |at| format!("{LIMIT}:{at}"))
+}
+
+fn resets(kind: &str) -> Option<u64> {
+    kind.strip_prefix(LIMIT)?.strip_prefix(':')?.parse().ok()
+}
+
 fn need(kind: &str) -> Need {
-    match kind {
+    match kind.split(':').next().unwrap_or_default() {
         FINISHED => Need::Finished,
         FAILED => Need::Failed,
         LIMIT => Need::Limit,
@@ -247,7 +258,7 @@ mod tests {
         told.borrow_and_update();
         w.load(vec![end("x", FINISHED, 1)]);
         w.unseen(end("y", FAILED, 9));
-        w.unseen(end("z", LIMIT, 4));
+        w.unseen(end("z", &limit(Some(77)), 4));
         assert_eq!(*told.borrow_and_update(), 4);
         let needs: Vec<(Need, String)> =
             w.list().into_iter().map(|w| (w.need, w.agent.0)).collect();
@@ -260,6 +271,8 @@ mod tests {
                 (Need::Finished, "x".into())
             ]
         );
+        let resets: Vec<_> = w.list().into_iter().map(|w| w.resets_at).collect();
+        assert_eq!(resets, [None, Some(77), None, None]);
         for a in ["x", "y", "z"] {
             assert!(w.seen(&s, &AgentId(a.into())));
         }
