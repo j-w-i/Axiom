@@ -448,6 +448,45 @@ void main() {
     await snap(t, 'keys-small');
   });
 
+  for (final mac in [true, false]) {
+    testWidgets('what types a character is told from what is a key', (t) async {
+      Future<KeyChord?> press(
+        List<LogicalKeyboardKey> held,
+        LogicalKeyboardKey k, [
+        PhysicalKeyboardKey at = PhysicalKeyboardKey.keyK,
+      ]) async {
+        for (final h in held) {
+          await t.sendKeyDownEvent(h);
+        }
+        final got = KeyChord.of(
+          KeyDownEvent(physicalKey: at, logicalKey: k, timeStamp: Duration.zero),
+        );
+        for (final h in held) {
+          await t.sendKeyUpEvent(h);
+        }
+        return got;
+      }
+
+      const typed = LogicalKeyboardKey(0x2DA);
+      // With Option a letter is another character: it is known by where it is, on macOS.
+      expect(await press([alt], typed), mac ? k('alt+k') : const KeyChord(typed, alt: true));
+      if (!mac) {
+        // AltGr, which the test's keyboard does not have.
+        const at = PhysicalKeyboardKey.altRight, graph = LogicalKeyboardKey.altGraph;
+        final keys = HardwareKeyboard.instance;
+        keys.handleKeyEvent(
+          const KeyDownEvent(physicalKey: at, logicalKey: graph, timeStamp: Duration.zero),
+        );
+        expect(await press([ctrl], LogicalKeyboardKey.keyQ), isNull);
+        keys.handleKeyEvent(
+          const KeyUpEvent(physicalKey: at, logicalKey: graph, timeStamp: Duration.zero),
+        );
+      }
+      // The system's own key elsewhere.
+      expect(await press([cmd], LogicalKeyboardKey.keyK), mac ? k('main+k') : isNull);
+    }, variant: TargetPlatformVariant.only(mac ? TargetPlatform.macOS : TargetPlatform.linux));
+  }
+
   testWidgets('a key the window took is nobody else\'s while it is held down', (t) async {
     await shell(t);
     final b = LogicalKeyboardKey.keyB;
