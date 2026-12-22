@@ -1443,3 +1443,61 @@ async fn who_waits_hears_that_a_person_is_waited_for() {
     assert!(used[4].0.contains("Painted it blue."), "{used:?}");
     assert!(!format!("{used:?}").contains("Red or blue"), "{used:?}");
 }
+
+impl T {
+    /// So much is in the folder that a copy of it takes a while.
+    fn much(&self) {
+        for d in 0..10 {
+            let dir = self.f.dir.path().join(format!("w/d{d}"));
+            std::fs::create_dir(&dir).unwrap();
+            (0..100).for_each(|n| std::fs::write(dir.join(format!("f{n}")), "x").unwrap());
+        }
+    }
+    async fn joined(&mut self, name: &str) {
+        self.until(|b| matches!(b, Body::AgentAdded { name: n, .. } if n == name).then_some(()))
+            .await;
+    }
+}
+
+/// A program may give up on the call while the other's copy is made. The other begins all the same,
+/// and who gave it the work hears what came of it.
+#[tokio::test]
+async fn what_was_started_is_owed_though_the_program_gave_up_on_the_call() {
+    let mut t = T::new().await;
+    t.much();
+    let (helper, h) = t.program(&acp(&turn(&[words("all looked at")]))).await;
+    let mut start = uses(json!({"do": "start", "name": "Helper", "text": "x", "harness": helper}));
+    start["quits"] = json!(350);
+    let lead = t.agent("Lead", &acp(&[hear("go"), start, done(), prompted(), done()])).await;
+    let run = t.prompt(&lead, "go").await;
+    t.joined("Helper").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    assert!(!h.started(), "its copy was made too fast for this test");
+    assert_eq!(t.next_end(&lead).await, Outcome::Completed);
+    assert_eq!(lead.told("all looked at"), 1);
+}
+
+/// SI-24: who is stopped while one it starts is still getting ready has begun that one too.
+#[tokio::test]
+async fn who_is_stopped_while_it_starts_another_begins_nothing() {
+    let mut t = T::new().await;
+    t.much();
+    let [working, cancelled] = stopped();
+    let (helper, h) = t.program(&acp(&[prompted(), words("on"), working, cancelled])).await;
+    let [working, cancelled] = stopped();
+    let mut start = uses(json!({"do": "start", "name": "Helper", "text": "x", "harness": helper}));
+    start["quits"] = json!(350);
+    let lead = t.agent("Lead", &acp(&[hear("go"), start, working, cancelled])).await;
+    let run = t.prompt(&lead, "go").await;
+    t.joined("Helper").await;
+    t.c.call(Call::Cancel { session: t.s.clone(), run: run.clone() }).await.unwrap();
+    assert_eq!(t.end_of(&run).await, Outcome::Cancelled);
+    assert!(!h.started(), "its copy was made too fast for this test");
+    let since = std::time::Instant::now();
+    while t.c.call(Call::Status {}).await.unwrap()["runs"] != 0 {
+        assert!(since.elapsed() < Duration::from_secs(20), "the other works on for nobody");
+        t.hear_for(Duration::from_millis(100)).await;
+    }
+    t.still().await;
+    assert_eq!(t.runs(&lead), 1, "nor is it told what came of it");
+}

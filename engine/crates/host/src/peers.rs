@@ -16,7 +16,7 @@ use axiom_tools::{Output, Spec};
 use serde_json::{Value, json};
 
 use crate::{
-    agents::{Agents, Apart, Debt, Finished, Floor, Setup, Slot, Told, Took},
+    agents::{Agents, Apart, Debt, Finished, Floor, Setup, Slot, Switch, Told, Took},
     desk::Desk,
     said::{Deed, FROM_AXIOM, Say, said_no},
 };
@@ -383,6 +383,8 @@ pub async fn call(f: &Floor, desk: &Desk, args: &Value) -> Output {
     if o.changes && !slot.standing.on().await {
         return bad(NO_TURN);
     }
+    // Before it is looked whether it is in a run: a stop after that is seen to have come between.
+    let stops = slot.stops();
     let mut answered = None;
     match o.decision {
         Decision::Deny => return bad(format!("Not done: {}.", o.why)),
@@ -420,14 +422,21 @@ pub async fn call(f: &Floor, desk: &Desk, args: &Value) -> Output {
             return bad(format!("Not done: {e}."));
         }
         // It may have ended while a person was asked.
-        if !slot.standing.on().await {
+        if !slot.standing.on().await || slot.stops() != stops {
             return bad(NO_TURN);
         }
     }
     if let Err(e) = f.sync().await {
         return bad(format!("Not done: {e}."));
     }
-    perform(f, args).await
+    if !o.changes {
+        return perform(f, args, stops).await;
+    }
+    // By itself: a program that gives up on the call does not leave another half begun, or at work
+    // for nobody.
+    let (its, args) = (f.clone(), args.clone());
+    let done = tokio::spawn(async move { perform(&its, &args, stops).await });
+    done.await.unwrap_or_else(|_| bad("the host is stopping."))
 }
 
 /// What an agent's program hears that asks for something outside a run.
@@ -491,15 +500,16 @@ async fn asked(
     if yes { Ok(id) } else { Err(said_no(&open.why)) }
 }
 
-async fn perform(f: &Floor, args: &Value) -> Output {
+/// `stops`: how often it had been stopped when it was allowed.
+async fn perform(f: &Floor, args: &Value, stops: u32) -> Output {
     let (mine, asked) = match understand(f, args).await {
         Ok(a) => a,
         Err(why) => return bad(why),
     };
     match asked {
         Asked::List => list(f).await,
-        Asked::Tell(p, text) => tell(f, mine, p, text).await,
-        Asked::Start(new, text) => start(f, mine, *new, text).await,
+        Asked::Tell(p, text) => tell(f, mine, p, text, stops).await,
+        Asked::Start(new, text) => start(f, mine, *new, text, stops).await,
         Asked::Wait(d) => wait(f, d).await,
         Asked::Stop(p) => stop(f, &mine.name, p).await,
         Asked::Read(p) => {
@@ -711,8 +721,32 @@ async fn stop(f: &Floor, me: &str, p: Peer) -> Output {
     )
 }
 
+/// An agent was stopped: so is what it began (SI-24), and it is owed nothing any more. A run it only
+/// said something in is not its own, and goes on; what has not been heard there is taken back.
+pub(crate) async fn call_off(f: &Floor, switch: &dyn Switch, name: &str, owed: Vec<(RunId, Debt)>) {
+    let runs = owed.iter().map(|(r, _)| r.clone()).collect();
+    let _ = f.store.drop_owed(f.session.id.clone(), f.agent.clone(), runs).await;
+    for (run, debt) in owed {
+        if debt.began {
+            switch.stop(&run);
+            continue;
+        }
+        let items = debt.said.iter().map(|(i, _)| i.clone()).collect();
+        let s = f.session.id.clone();
+        let back = f.store.heard(s, debt.child.clone(), items).await.unwrap_or_default();
+        let its = Floor { agent: debt.child, ..f.clone() };
+        for (_, text) in debt.said.iter().filter(|(i, _)| back.contains(i)) {
+            // It is shown there as said to it: who reads along is told that it was not heard.
+            if switch.on(&run) {
+                let words = format!("{name} was stopped before this was heard: {text}");
+                let _ = its.notice(&run, &words).await;
+            }
+        }
+    }
+}
+
 /// Adds the agent it was allowed to start, and gives it its task.
-async fn start(f: &Floor, mine: Setup, new: Setup, text: String) -> Output {
+async fn start(f: &Floor, mine: Setup, new: Setup, text: String, stops: u32) -> Output {
     let Some(switch) = f.agents.switch.get().and_then(std::sync::Weak::upgrade) else {
         return bad("the host is stopping");
     };
@@ -729,7 +763,7 @@ async fn start(f: &Floor, mine: Setup, new: Setup, text: String) -> Output {
         Err(e) => return bad(format!("{} was not started: {}", new.name, e.message)),
     };
     let name = new.name.clone();
-    match tell(f, mine, Peer { id, setup: new }, text).await {
+    match tell(f, mine, Peer { id, setup: new }, text, stops).await {
         o if o.ok => o,
         // It is there all the same, and in a session of its person's: starting it again would not do.
         o => bad(format!(
@@ -740,26 +774,29 @@ async fn start(f: &Floor, mine: Setup, new: Setup, text: String) -> Output {
     }
 }
 
-async fn tell(f: &Floor, mine: Setup, p: Peer, text: String) -> Output {
+async fn tell(f: &Floor, mine: Setup, p: Peer, text: String, stops: u32) -> Output {
     let Some(switch) = f.agents.switch.get().and_then(std::sync::Weak::upgrade) else {
         return bad("the host is stopping.");
     };
     let slot = f.agents.slot(&f.session.id, &f.agent);
-    let begins = crate::waiting::begins(&text);
+    if slot.stops() != stops {
+        return bad(NO_TURN);
+    }
+    let (me, begins) = (mine.name.clone(), crate::waiting::begins(&text));
     let told = Told { by: mine.name, text, chain: chain(f, &slot) };
-    match switch.tell(f.session.id.clone(), p.id.clone(), told).await {
+    match switch.clone().tell(f.session.id.clone(), p.id.clone(), told).await {
         Ok(Took { run, item }) => {
             // What it comes to is this agent's to hear, also if neither host nor agent lasts as long.
-            let (s, me) = (f.session.id.clone(), f.agent.clone());
-            let kept = f.store.put_owed(s, me, run.clone(), p.id.clone()).await;
+            let (s, agent) = (f.session.id.clone(), f.agent.clone());
+            let kept = f.store.put_owed(s, agent, run.clone(), p.id.clone()).await;
             let name = p.setup.name;
-            let began = item.is_none();
-            // Told twice in one run, it is owed its end once.
-            slot.owed()
-                .entry(run)
-                .or_insert(Debt { child: p.id, began, said: Vec::new(), ended: None })
-                .said
-                .extend(item.map(|i| (i, begins)));
+            let mut debt = Debt { child: p.id, began: item.is_none(), said: vec![], ended: None };
+            debt.said.extend(item.map(|i| (i, begins)));
+            if let Err(debt) = slot.owe(run.clone(), debt, stops) {
+                // It was stopped while the other got ready: this was not among what ended with it.
+                call_off(f, &*switch, &me, vec![(run, debt)]).await;
+                return bad(NO_TURN);
+            }
             let how = match kept {
                 Ok(()) => "What it comes to reaches you by itself; wait if you need it first.",
                 Err(_) => "wait says when it has finished.",
