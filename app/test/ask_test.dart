@@ -102,10 +102,11 @@ Future<Told> shell(
   List<Body> more, {
   Size size = const Size(1100, 760),
   AxTheme theme = const AxTheme(),
+  double textScale = 1,
 }) async {
   final s = Told()..current = session(more);
   addTearDown(s.dispose);
-  await mount(t, Shell(s), size: size, theme: theme);
+  await mount(t, Shell(s), size: size, theme: theme, textScale: textScale);
   await t.pump(AxMotion.settle);
   return s;
 }
@@ -455,6 +456,48 @@ void main() {
     await t.pump();
     expect(find.textContaining('Stops '), findsNothing);
     expect(find.bySemanticsLabel('Stop'), findsOneWidget);
+  });
+
+  testWidgets('with words twice as large, in the smallest window', (t) async {
+    final s = await shell(
+      t,
+      const [
+        RunStarted('r2', 'b'),
+        ItemStarted('p2', 'r2', 'b', ItemKind.prompt, 'Lead', null),
+        AgentStateChanged('b', AgentPhase.running),
+        asking,
+        both,
+        QuestionOpened('w2', 'a', [free], digest: 'd2'),
+      ],
+      size: const Size(760, 520),
+      textScale: 2,
+    );
+    await snap(t, 'ask-large');
+    final card = t.getRect(find.byType(AskCard));
+    for (final label in ['Dismiss', 'Next']) {
+      final at = t.getRect(find.widgetWithText(AxButton, label));
+      expect(card.contains(at.topLeft) && card.contains(at.bottomRight), isTrue, reason: label);
+      expect(at.bottom, lessThan(520));
+    }
+    final tick = find.descendant(
+      of: find.bySemanticsLabel(RegExp('^In the database')),
+      matching: find.byType(AskTick),
+    );
+    expect(
+      t.getCenter(tick).dy,
+      moreOrLessEquals(t.getCenter(find.text('In the database')).dy, epsilon: 1.5),
+    );
+    // What is asked can be read, and answered.
+    await t.ensureVisible(find.text('In memory only'));
+    await t.pump();
+    await press(t, 'In memory only');
+    await press(t, 'Next');
+    await t.ensureVisible(find.text('The metrics'));
+    await t.pump();
+    await press(t, 'The metrics');
+    await snap(t, 'ask-large-last');
+    await press(t, 'Answer');
+    expect(s.calls, hasLength(1));
   });
 
   testWidgets('light', (t) async {
