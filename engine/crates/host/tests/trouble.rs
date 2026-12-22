@@ -604,6 +604,19 @@ async fn one_damaged_event_is_one_damaged_session() {
     let faults = c.call(Call::Status {}).await.unwrap()["faults"].clone();
     assert_eq!(faults[0]["session"], bad.0.as_str());
     assert!(faults[0]["words"].as_str().unwrap().contains("event 1 cannot be read"));
+    // Whoever looks for what is wrong finds it, and what to do.
+    let r = c.call(Call::HostReport {}).await.unwrap();
+    let r: Report = serde_json::from_value(r).unwrap();
+    assert!(r.wrong[0].starts_with("1 session cannot be read"), "{r:?}");
+    assert_eq!(r.faults[0].session, bad);
+    assert!(r.text.contains("event 1 cannot be read"), "{}", r.text);
+    assert!(r.log.iter().any(|l| l.words.contains("event 1 cannot be read")), "{r:?}");
+    // Also when there is no host to be asked.
+    let begun = Instant::now();
+    while !std::fs::read_to_string(f.paths.log()).unwrap_or_default().contains("event 1 cannot") {
+        assert!(begun.elapsed() < LONG);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     // Beyond the damage it is readable, and it can be written.
     c.call(Call::Follow { session: bad.clone(), after: 1 }).await.unwrap();
     replay(&mut c, &bad, &script, 0.0).await;

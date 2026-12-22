@@ -34,20 +34,28 @@ class SettingsPage extends StatelessWidget {
     this.onLook,
     this.texts,
     this.onSchedules,
+    this.onUsage,
     this.plans,
     this.notices,
     this.awake,
+    this.diagnostics,
     this.sessions,
   });
 
   /// Shows what starts at a time; null without a host.
   final VoidCallback? onSchedules;
 
+  /// Shows what was used and what it cost; null without a host.
+  final VoidCallback? onUsage;
+
   /// How much of accounts' plans is used; null without a host.
   final Widget? plans;
 
   /// Whether the computer is kept awake; null without a host.
   final Widget? awake;
+
+  /// How the host is; null without one.
+  final Widget? diagnostics;
 
   /// When sessions are set aside by themselves; null without a host.
   final Widget? sessions;
@@ -227,6 +235,12 @@ class SettingsPage extends StatelessWidget {
               'The same task every morning, every few hours, or once at a time.',
               AxButton(label: 'Open', onPressed: f),
             ),
+          if (onUsage case final f?)
+            row(
+              'Usage',
+              'What agents have used and what it cost, by day, model, account and session.',
+              AxButton(label: 'Show usage', onPressed: f),
+            ),
         ]),
       ],
       if (sessions case final s?) ...[
@@ -251,6 +265,7 @@ class SettingsPage extends StatelessWidget {
         ),
         ?awake,
       ]),
+      if (diagnostics case final d?) ...[const SizedBox(height: 18), d],
       if (limits case final f?) ...[const SizedBox(height: 18), _Limits(f)],
       const SizedBox(height: 18),
       const KeysPart(),

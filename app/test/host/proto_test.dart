@@ -727,6 +727,25 @@ void main() {
     });
   });
 
+  test('what was used arrives, and what nobody said stays unknown', () {
+    final u = UsedSum.decode(answer(70)! as Json), r = u.rows.single;
+    expect((u.more, r.key, r.harness, r.name), (1, 'c_1', 'codex', null));
+    expect((r.input, r.cacheRead, r.cacheWrite, r.output, r.reasoning), (1200, 80, null, 40, null));
+    expect((r.tokens, r.known), (1320, Known.reported));
+    expect((r.runs, r.untold, r.unpriced), (3, 1, 2));
+    expect(
+      [for (final c in u.all.costs) (c.amount, c.currency, c.paid, c.known)],
+      [(1.5, 'USD', false, Known.estimated), (.25, 'USD', true, Known.reported)],
+    );
+    expect(UsedRow.decode(const {}).tokens, null);
+  });
+
+  test('how the host is arrives', () {
+    final r = Report.decode(answer(71)! as Json);
+    expect(r.wrong, ['1 session cannot be read or written.']);
+    expect(r.text, 'Axiom 0.0.1 on linux x86_64, up 61 s\n');
+  });
+
   test('earlier conversations arrive', () {
     Object? result(int id) => messages.whereType<Answered>().firstWhere((m) => m.id == id).result;
     final l = Looked.decode(result(26)! as Json);

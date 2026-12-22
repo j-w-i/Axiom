@@ -7,13 +7,14 @@ use std::{path::Path, time::Duration};
 
 use axiom_proto::{
     AgentId, AgentState, Arranged, Body, Event, ItemId, ItemKind, Outcome, QuestionId, RequestId,
-    RunId, SessionId, SessionInfo, limits, questions,
+    RunId, SessionId, SessionInfo, UsageBy, UsageSum, limits, questions,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
 mod arranged;
 mod gone;
 mod search;
+mod usage;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -217,6 +218,7 @@ impl Journal {
         // What is deleted is not to be read in the file: also what waited, and texts as they came.
         db.pragma_update(None, "secure_delete", true)?;
         if v < SCHEMA {
+            let figures = usage::readable(&db, v);
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             if v == 0 {
                 tx.execute_batch(
@@ -251,6 +253,10 @@ impl Journal {
             if v < 7 {
                 tx.execute_batch(search::TABLES)?;
                 tx.execute_batch(gone::TABLE)?;
+                tx.execute_batch(usage::TABLES)?;
+                if figures {
+                    usage::fill(&tx)?;
+                }
             }
             tx.pragma_update(None, "user_version", SCHEMA)?;
             tx.commit()?;
@@ -423,6 +429,7 @@ impl Journal {
                 }
                 notes.extend(search::note(&tx, id, e.at, &e.body)?);
                 track(&tx, id, e.seq, &e.body)?;
+                usage::note(&tx, id, e)?;
                 put.execute(params![
                     id.0,
                     as_i64(e.seq),
@@ -922,6 +929,16 @@ impl Reader {
         let mut q =
             self.db.prepare_cached("select body from finished where session=? and agent=?")?;
         Ok(q.query_row(params![id.0, agent.0], |r| r.get(0)).optional()?)
+    }
+    /// How many sessions there are, and the schema.
+    pub fn stand(&self) -> Result<(u64, i64)> {
+        let one = |q| self.db.query_row(q, [], |r| r.get::<_, i64>(0));
+        Ok((as_u64(one("select count(*) from session")?), one("pragma user_version")?))
+    }
+    /// What was used from `from` on and before `to`, and what it cost; a day begins at midnight
+    /// `offset` minutes from UTC.
+    pub fn used(&self, from: u64, to: u64, by: UsageBy, offset: i32) -> Result<UsageSum> {
+        usage::sum(&self.db, from, to, by, offset)
     }
     /// The sessions that are set aside or snoozed.
     pub fn away(&self) -> Result<Vec<(SessionId, Arranged)>> {

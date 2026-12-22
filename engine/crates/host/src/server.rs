@@ -37,12 +37,13 @@ use crate::{
     peers,
     programs::{Programs, Said},
     prompts::{self, Before},
-    questions, quota, replay, repos,
+    questions, quota, replay, report, repos,
     said::{self, Deed, Word},
     schedules::{self, Schedules},
     session::{Joined, Opened, Refused, Say, Session, encode, lines},
     store::Store,
     texts::{self, Texts},
+    usage,
     waiting::{self, Waiting},
 };
 
@@ -162,6 +163,7 @@ pub(crate) struct State {
     faults: Arc<Faults>,
     waiting: Arc<Waiting>,
     arranging: Arc<Arranging>,
+    begun: std::time::Instant,
     /// What the check after an unclean end found wrong with the journal's file.
     damaged: OnceLock<String>,
     sessions: Mutex<HashMap<SessionId, Arc<Slot>>>,
@@ -210,6 +212,16 @@ impl State {
     }
     fn sessions(&self) -> MutexGuard<'_, HashMap<SessionId, Arc<Slot>>> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Seconds since it began, clients, and runs that are on.
+    pub(crate) fn counts(&self) -> (u64, u64, u64) {
+        let clients = CLIENTS - self.clients.available_permits();
+        (self.begun.elapsed().as_secs(), clients as u64, self.runs().live.len() as u64)
+    }
+    /// The sessions that cannot be read or written, and what is wrong with the journal's file.
+    pub(crate) fn wrong(&self) -> (Vec<Fault>, Option<String>) {
+        (self.faults.list(), self.damaged.get().cloned())
     }
 
     /// Nothing starts after this. False, and no change, if it would disturb something.
@@ -382,6 +394,7 @@ impl Host {
             token,
             faults: Arc::new(faults),
             waiting,
+            begun: std::time::Instant::now(),
             damaged: OnceLock::new(),
             sessions: Mutex::default(),
             runs: Mutex::default(),
@@ -1202,6 +1215,7 @@ fn slow(c: &Call) -> bool {
         c,
         Call::Models { .. }
             | Call::Harnesses {}
+            | Call::HostReport {}
             | Call::HarnessChoose { .. }
             | Call::ProgramSet { .. }
             | Call::ProgramRemove { .. }
@@ -2824,6 +2838,10 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             let s = st.clone();
             blocking(move || s.awake.set(stay)).await??;
             value(st.awake.now())
+        }
+        Call::HostReport {} => value(report::report(st).await?),
+        Call::UsageSum { from, to, by, offset_minutes } => {
+            value(usage::sum(&st.store, from, to, by, offset_minutes).await?)
         }
         Call::Continue { session, agent, run, key, anew } => {
             told::go_on(st, session, agent, run, key, anew).await

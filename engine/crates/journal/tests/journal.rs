@@ -725,7 +725,8 @@ fn schema_4_is_brought_forward() {
     // A turn of the conversation of an agent of Axiom's own loop, as there were before 0023.
     c.execute_batch(
         "insert into message(session, agent, n, body) values('s', 'a', 0, 'm');
-         drop table cut; drop table arranged;
+         drop table usage; drop table usage_run; drop table usage_total;
+         drop table usage_brought; drop table cut; drop table arranged;
          drop table said; drop table said_fts; drop table said_left; drop table gone;
          pragma user_version=4;",
     )
@@ -955,7 +956,8 @@ fn schema_5_is_brought_forward() {
     let c = rusqlite::Connection::open(&p).unwrap();
     c.execute_batch(
         "insert into cut(session, agent, item, n, kept) values('s', 'a', 'i', 1, 1);
-         drop table arranged;
+         drop table usage; drop table usage_run; drop table usage_total;
+         drop table usage_brought; drop table arranged;
          drop table said; drop table said_fts; drop table said_left; drop table gone;
          pragma user_version=5;",
     )

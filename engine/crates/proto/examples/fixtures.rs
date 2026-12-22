@@ -986,6 +986,50 @@ fn main() -> Result<(), serde_json::Error> {
             result: serde_json::to_value(Deleted { gone: true, ..Deleted::default() })?,
         },
         Message::Fault { session: SessionId("s_8".into()), fault: DELETED.into() },
+        Message::Ok {
+            id: 70,
+            result: serde_json::to_value({
+                let cost = |amount, lane, provenance| UsageCost {
+                    amount,
+                    currency: "USD".into(),
+                    lane,
+                    provenance,
+                };
+                let row = UsageRow {
+                    key: Some("c_1".into()),
+                    harness: Some("codex".into()),
+                    input: Some(1200),
+                    cache_read: Some(80),
+                    output: Some(40),
+                    provenance: Some(Provenance::Reported),
+                    costs: vec![
+                        cost(1.5, Lane::Program, Provenance::Estimated),
+                        cost(0.25, Lane::Key, Provenance::Reported),
+                    ],
+                    runs: 3,
+                    untold: 1,
+                    unpriced: 2,
+                    ..UsageRow::default()
+                };
+                UsageSum { all: row.clone(), rows: vec![row], more: 1 }
+            })?,
+        },
+        Message::Ok {
+            id: 71,
+            result: serde_json::to_value(Report {
+                version: "0.0.1".into(),
+                os: "linux x86_64".into(),
+                up: 61,
+                clients: 1,
+                runs: 0,
+                journal: JournalStand { bytes: 4096, sessions: 2, schema: 7 },
+                harnesses: vec![Runner { id: "claude".into(), found: true }],
+                wrong: vec!["1 session cannot be read or written.".into()],
+                faults: vec![Fault { session: SessionId("s_1".into()), words: "no".into() }],
+                log: vec![Logged { at: 5, words: "session s_1: no".into() }],
+                text: "Axiom 0.0.1 on linux x86_64, up 61 s\n".into(),
+            })?,
+        },
     ] {
         println!("{}", serde_json::to_string(&m)?);
     }

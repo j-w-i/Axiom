@@ -69,7 +69,7 @@ impl Quota {
             Ok(all) => all,
             Err(_) if text.is_empty() => Vec::new(),
             Err(e) => {
-                log::note(format!("{}: {e}", file.display()));
+                log::note(format!("how much of plans is used, as it was kept: {e}"));
                 Vec::new()
             }
         };
@@ -208,7 +208,7 @@ impl Quota {
 
     pub fn write(&self) {
         if let Err(e) = self.put_down() {
-            log::note(format!("{}: {e}", self.file.display()));
+            log::note(format!("how much of plans is used could not be kept: {e}"));
         }
     }
 
