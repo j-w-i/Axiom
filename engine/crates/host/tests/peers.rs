@@ -1282,3 +1282,164 @@ async fn a_long_task_is_told_whole() {
     assert_eq!(looker.told("word the end"), 1);
     assert!(used[2].0.contains("the text is longer than 65536 bytes"), "{}", used[2].0);
 }
+
+/// ORC-3: who gave work sees what became of it, and can call it back without a person's yes. It takes
+/// away and gives nothing; it is on record, what the other began ends with it, and no report comes.
+#[tokio::test]
+async fn who_gave_work_sees_it_and_calls_it_back() {
+    let mut t = T::new().await;
+    let stop = |name: &str| uses(json!({"do": "stop", "name": name}));
+    let list = || uses(json!({"do": "list"}));
+    let lead = t
+        .agent(
+            "Lead",
+            &acp(&[
+                hear("go"),
+                list(),
+                tell("Builder", "Build it."),
+                sleep(2500),
+                list(),
+                stop("Builder"),
+                stop("Builder"),
+                stop("Helper"),
+                sleep(1500),
+                list(),
+                wait(),
+                done(),
+                prompted(),
+                done(),
+            ]),
+        )
+        .await;
+    let [working, cancelled] = stopped();
+    let builder = t
+        .agent(
+            "Builder",
+            &acp(&[prompted(), tell("Helper", "Look."), words("on"), working, cancelled]),
+        )
+        .await;
+    let [working, cancelled] = stopped();
+    let helper = t.agent("Helper", &acp(&[prompted(), words("looking"), working, cancelled])).await;
+    let run = t.prompt(&lead, "go").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let used = lead.used();
+    let line = |of: usize, name: &str| {
+        let l = used[of].0.lines().find(|l| l.starts_with(name)).map(str::to_owned);
+        l.unwrap_or_else(|| panic!("{used:?}"))
+    };
+    assert!(line(0, "Builder").ends_with("not at work: not spoken to yet"), "{}", used[0].0);
+    assert!(line(2, "Builder").ends_with(", at work, for less than a minute"), "{}", used[2].0);
+    assert!(line(2, "Helper").contains("at work"), "{}", used[2].0);
+    assert!(used[3].1 && used[3].0.contains("Builder is stopped"), "{used:?}");
+    assert!(!used[4].1 && used[4].0.contains("Builder does nothing that you gave it"), "{used:?}");
+    assert!(!used[5].1 && used[5].0.contains("Helper does nothing that you gave it"), "{used:?}");
+    for name in ["Builder", "Helper"] {
+        assert!(line(6, name).contains("not at work: was stopped"), "{}", used[6].0);
+    }
+    assert!(used[7].0.contains("nobody owes an answer"), "{used:?}");
+    assert_eq!((builder.told("session/cancel"), helper.told("session/cancel")), (1, 1));
+    // Who reads along sees who did it; nothing comes of it by itself.
+    assert!(
+        t.log
+            .iter()
+            .any(|b| matches!(b, Body::ItemEnded { text, .. } if text == "Lead stopped this."))
+    );
+    t.still().await;
+    assert_eq!((t.runs(&lead), lead.told("was stopped")), (1, 0));
+    let log = T::audit_of(t.c.call(Call::Audit { after: 0, limit: 20 }).await.unwrap());
+    let e = log.iter().find(|e| e.subject == "stop Builder").expect("on record");
+    assert_eq!((e.tool.as_str(), e.answered.is_none()), ("agent", true));
+    assert_eq!(e.chain, std::slice::from_ref(&lead.id));
+    assert_eq!(log.iter().filter(|e| e.subject.starts_with("stop")).count(), 1);
+    // Nor from another host.
+    t.restart().await;
+    t.then(&lead, &acp(&[hear("and then"), done()]));
+    let run = t.prompt(&lead, "and then").await;
+    t.end_of(&run).await;
+    assert_eq!(lead.told("of this session, Builder"), 0);
+}
+
+/// What a person, or another agent, began is theirs: one that only said something there cannot end it.
+#[tokio::test]
+async fn nobody_stops_what_they_did_not_begin() {
+    let mut t = T::new().await;
+    let lead = t
+        .agent(
+            "Lead",
+            &acp(&turn(&[
+                tell("Builder", "Also this."),
+                uses(json!({"do": "stop", "name": "Builder"})),
+                uses(json!({"do": "stop", "name": "Nobody"})),
+            ])),
+        )
+        .await;
+    let builder = t
+        .agent(
+            "Builder",
+            &acp(&[hear("Work."), words("at it"), sleep(2500), done(), prompted(), done()]),
+        )
+        .await;
+    let own = t.prompt(&builder, "Work.").await;
+    t.at_work(&builder).await;
+    let run = t.prompt(&lead, "go").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let used = lead.used();
+    assert!(!used[1].1, "{used:?}");
+    assert!(used[1].0.contains("Builder works on something you did not begin"), "{used:?}");
+    assert!(!used[2].1, "{used:?}");
+    assert_eq!(t.end_of(&own).await, Outcome::Completed);
+    // It was not taken back either.
+    assert_eq!(builder.told("Also this."), 1);
+}
+
+/// Who waits for one that waits for a person hears that, once, and not what is asked: nobody answers
+/// in a person's place (SI-2).
+#[tokio::test]
+async fn who_waits_hears_that_a_person_is_waited_for() {
+    let mut t = T::new().await;
+    let ask =
+        json!({"mcp": {"name": "ask", "arguments": {"questions": [{"text": "Red or blue?"}]}}});
+    let brief = json!({"do": "wait", "seconds": 3});
+    let lead = t
+        .agent(
+            "Lead",
+            &acp(&turn(&[
+                tell("Builder", "Paint it."),
+                wait(),
+                uses(json!({"do": "list"})),
+                uses(brief),
+                wait(),
+            ])),
+        )
+        .await;
+    t.agent("Builder", &acp(&turn(&[ask, words("Painted it blue.")]))).await;
+    let run = t.prompt(&lead, "go").await;
+    let (question, digest) = t
+        .until(|b| match b {
+            Body::QuestionOpened { question, digest, .. } => {
+                Some((question.clone(), digest.clone()))
+            }
+            _ => None,
+        })
+        .await;
+    for _ in 0..400 {
+        if lead.used().len() == 4 {
+            break;
+        }
+        t.hear_for(Duration::from_millis(50)).await;
+    }
+    let answers = vec![Pick { id: "1".into(), options: vec![], words: Some("Blue".into()) }];
+    let session = t.s.clone();
+    t.c.call(Call::QuestionAnswer { session, question, digest, answers }).await.unwrap();
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let used = lead.used();
+    assert!(used[1].1, "{used:?}");
+    assert!(
+        used[1].0.starts_with("Builder waits for a person: it wants to know something.\n"),
+        "{used:?}"
+    );
+    assert!(used[2].0.contains("waits for a person, for less than a minute"), "{used:?}");
+    assert!(used[3].0.contains("nobody has finished yet"), "told once: {used:?}");
+    assert!(used[4].0.contains("Painted it blue."), "{used:?}");
+    assert!(!format!("{used:?}").contains("Red or blue"), "{used:?}");
+}

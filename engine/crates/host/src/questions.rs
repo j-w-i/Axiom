@@ -142,6 +142,8 @@ pub fn closed(question: QuestionId, r: Option<&Reply>, heard: bool) -> Say {
 }
 
 pub const TOOL: &str = "ask";
+/// What it waits for, as who gave it work is told: never what it asks.
+pub const WANTS: &str = "it wants to know something";
 
 pub fn specs() -> Vec<Spec> {
     vec![Spec {
@@ -254,7 +256,7 @@ pub async fn call(f: &Floor, all: &Questions, args: &Value, patience: Duration) 
     };
     let slot = f.agents.slot(&f.session.id, &f.agent);
     let (id, run) = (open.id.clone(), slot.run().await);
-    match slot.standing.waits(f, &id.0, vec![open.opened(f, run)]).await {
+    match slot.standing.waits(f, &id.0, WANTS, vec![open.opened(f, run)]).await {
         Ok(true) => {}
         Ok(false) => return out(false, NO_TURN.into()),
         Err(e) => return no(&e),

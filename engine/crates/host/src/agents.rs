@@ -1,7 +1,7 @@
 //! Agents of this host: how they are set up, what they run on, where they work, and who is asked.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak, atomic::AtomicU32},
@@ -139,6 +139,8 @@ pub struct Slot {
     pub waits: Mutex<Vec<AgentId>>,
     /// What its session was last told of it.
     pub standing: Standing,
+    /// What others wait for a person for, that it was told of: each once.
+    pub heard_of: Mutex<HashSet<String>>,
     /// Of a delegated agent: what it said last in this run.
     pub said: Mutex<String>,
     /// Of a delegated agent: its program, if it runs.

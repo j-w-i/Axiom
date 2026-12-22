@@ -484,7 +484,8 @@ impl Worker {
         let mut open = self.desk.open(ask).map_err(|e| Halt::Failed(e.to_string()))?;
         let id = open.id.clone();
         let standing = &self.slot.standing;
-        standing.waits(&self.floor, &id.0, opened(&self.floor, &id, ask, what)).await?;
+        let says = format!("it {what}");
+        standing.waits(&self.floor, &id.0, &says, opened(&self.floor, &id, ask, what)).await?;
         self.floor.sync().await?;
         let answer = tokio::select! {
             biased;
@@ -958,7 +959,7 @@ impl Attempt {
         };
         let id = open.id.clone();
         let say = vec![open.opened(&self.floor, Some(run))];
-        self.slot.standing.waits(&self.floor, &id.0, say).await?;
+        self.slot.standing.waits(&self.floor, &id.0, questions::WANTS, say).await?;
         let name = q.id.clone();
         let task = self.wondered.spawn(async move { (name, open.wait().await) });
         self.wonders.insert(q.id, (task, id));
@@ -1274,7 +1275,7 @@ impl Attempt {
             _ => format!("({}) asks", self.name),
         };
         let say = opened(&self.floor, &id, &ask, &what);
-        match self.slot.standing.waits(&self.floor, &id.0, say).await {
+        match self.slot.standing.waits(&self.floor, &id.0, "it asks to do something", say).await {
             Ok(_) => {}
             Err(Refused::Closed) => return Err(Stop::Closed),
             Err(Refused::This(why)) => {

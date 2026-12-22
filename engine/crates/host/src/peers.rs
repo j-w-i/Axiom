@@ -83,12 +83,12 @@ const LONGEST: u64 = 900;
 pub fn specs() -> Vec<Spec> {
     vec![Spec {
         name: TOOL,
-        description: "Works with the other agents of this session. list: who they are and what they are doing. tell: gives one a message and returns at once; if it was not at work, it begins. start: adds a new agent to this session and gives it text as its task; it runs as you do unless you name a harness or a model, never with more access than yours, in a copy of the folder of its own if it can change files. What a told or started agent comes to reaches you by itself, also after you have ended your turn. wait: until one of those you told has finished, then what it answered, if you need that before you go on. read: what one answered last. An agent knows only what you tell it: say what to do, where, and what to report. A person allows each tell and each start first.",
+        description: "Works with the other agents of this session. list: who they are and what they are doing. tell: gives one a message and returns at once; if it was not at work, it begins. start: adds a new agent to this session and gives it text as its task; it runs as you do unless you name a harness or a model, never with more access than yours, in a copy of the folder of its own if it can change files. What a told or started agent comes to reaches you by itself, also after you have ended your turn. wait: until one of those you told has finished, then what it answered, if you need that before you go on; or until one of them waits for a person, whom you cannot answer for. read: what one answered last. stop: ends the work you gave one, and what that one began, if it is no longer wanted; what it had done by then stays, and it reports nothing. An agent knows only what you tell it: say what to do, where, and what to report. A person allows each tell and each start first.",
         schema: json!({
             "type": "object",
             "properties": {
-                "do": {"type": "string", "enum": ["list", "tell", "start", "wait", "read"]},
-                "name": {"type": "string", "description": "For tell and read: the agent's name, or its id if two have that name. For start: the new agent's name, which no other has."},
+                "do": {"type": "string", "enum": ["list", "tell", "start", "wait", "read", "stop"]},
+                "name": {"type": "string", "description": "For tell, read and stop: the agent's name, or its id if two have that name. For start: the new agent's name, which no other has."},
                 "text": {"type": "string", "description": "For tell, and for start: its task."},
                 "harness": {"type": "string", "description": "For start: what it runs on, if not on yours; a wrong one is answered with those there are."},
                 "model": {"type": "string", "description": "For start: its model, if not yours."},
@@ -114,6 +114,7 @@ enum Asked {
     Start(Box<Setup>, String),
     Wait(Duration),
     Read(Peer),
+    Stop(Peer),
 }
 
 fn others_of(all: Vec<(AgentId, String)>, me: &AgentId) -> (Option<Setup>, Vec<Peer>) {
@@ -180,7 +181,8 @@ async fn understand(f: &Floor, args: &Value) -> Result<(Setup, Asked), String> {
             Asked::Wait(Duration::from_secs(n.clamp(1, LONGEST)))
         }
         Some("read") => Asked::Read(named(others, s("name"))?),
-        _ => return Err("do is list, tell, start, wait or read".into()),
+        Some("stop") => Asked::Stop(named(others, s("name"))?),
+        _ => return Err("do is list, tell, start, wait, read or stop".into()),
     };
     Ok((mine, asked))
 }
@@ -303,6 +305,17 @@ async fn judge(f: &Floor, args: &Value) -> Other {
     let (p, text) = match asked {
         Asked::Tell(p, text) => (p, text),
         Asked::Start(new, text) => return starting(f, &new, &text).await,
+        Asked::Stop(p) => {
+            return match given(f, &p).await {
+                // It takes authority back and gives none: nobody is asked, and it is on record.
+                Ok(_) => Other {
+                    subject: format!("stop {}", p.setup.name),
+                    changes: true,
+                    ..free("it gave that work itself")
+                },
+                Err(why) => no(why),
+            };
+        }
         _ => return free("it looks and waits"),
     };
     if p.setup.of_the_loop() {
@@ -460,7 +473,7 @@ async fn asked(
         item: None,
         session: true,
     })];
-    if !slot.standing.waits(f, &id.0, opened).await.map_err(|e| no(&e))? {
+    if !slot.standing.waits(f, &id.0, &format!("it {what}"), opened).await.map_err(|e| no(&e))? {
         return Err(NO_TURN.into());
     }
     let mut shown = Shown { f, slot, id: Some(id.clone()) };
@@ -488,6 +501,7 @@ async fn perform(f: &Floor, args: &Value) -> Output {
         Asked::Tell(p, text) => tell(f, mine, p, text).await,
         Asked::Start(new, text) => start(f, mine, *new, text).await,
         Asked::Wait(d) => wait(f, d).await,
+        Asked::Stop(p) => stop(f, &mine.name, p).await,
         Asked::Read(p) => {
             let mut last = f.agents.slot(&f.session.id, &p.id).last.borrow().clone();
             if last.is_none() {
@@ -532,7 +546,7 @@ pub(crate) async fn introduction(f: &Floor) -> Option<(String, HashSet<AgentId>)
     let text = format!(
         "{FROM_AXIOM} You are {}, one of the agents of this session. {now} You reach them with \
          Axiom's tool `{TOOL}`: list says who is here and what they do, tell gives one work, start \
-         adds one, wait and read get what it answered. A person allows each tell and start first. When a person asks you \
+         adds one, wait and read get what it answered, stop ends what you gave it to do. A person allows each tell and start first. When a person asks you \
          to tell another agent something, use the tool; do not answer in its place. You are told \
          when another joins.)",
         mine.name
@@ -577,12 +591,57 @@ fn does(s: &Setup) -> String {
     if s.apart.is_some() { format!("{may}, in a copy of its own") } else { may.into() }
 }
 
+/// How long something has been so, for an agent to read.
+fn since(at: Option<Instant>) -> String {
+    match at.map(|t| t.elapsed().as_secs()) {
+        None => String::new(),
+        Some(s) if s < 60 => ", for less than a minute".into(),
+        Some(s) => format!(", for {} min", s / 60),
+    }
+}
+
+/// What it does now: at work, waiting and for whom, or what it came to.
+async fn now(f: &Floor, id: &AgentId, slot: &Slot) -> String {
+    let seen = slot.standing.seen().await;
+    let owed = slot.owed().len();
+    let agents = |n: usize| if n == 1 { "1 agent".to_owned() } else { format!("{n} agents") };
+    let how = if seen.on && !seen.waits.is_empty() {
+        "waits for a person".to_owned()
+    } else if seen.on && !slot.waits.lock().unwrap_or_else(PoisonError::into_inner).is_empty() {
+        format!("waits for {} it gave work", agents(owed))
+    } else if seen.on || slot.busy().await {
+        "at work".to_owned()
+    } else if owed > 0 {
+        format!("not at work: waits for {} it gave work", agents(owed))
+    } else {
+        let mut last = slot.last.borrow().clone();
+        if last.is_none() {
+            let kept = f.store.finished(f.session.id.clone(), id.clone()).await;
+            last = kept.ok().flatten().and_then(|t| serde_json::from_str(&t).ok()).map(Arc::new);
+        }
+        let came = match last.as_deref() {
+            None => return "not at work: not spoken to yet".into(),
+            Some(l) => match l.outcome {
+                Outcome::Completed => "finished".to_owned(),
+                Outcome::Cancelled => "was stopped".to_owned(),
+                Outcome::Interrupted => "was interrupted".to_owned(),
+                _ => {
+                    let why = crate::waiting::begins(l.error.as_deref().unwrap_or_default());
+                    format!("failed: {why}")
+                }
+            },
+        };
+        format!("not at work: {came}")
+    };
+    format!("{how}{}", since(seen.since))
+}
+
 async fn list(f: &Floor) -> Output {
     let Ok((_, others)) = peers(f).await else { return bad("it is not known who there is") };
     let mut text = String::new();
     for p in &others {
         let slot = f.agents.slot(&f.session.id, &p.id);
-        let now = if slot.busy().await { "at work" } else { "not at work" };
+        let now = now(f, &p.id, &slot).await;
         let access = match p.setup.access {
             Access::Read => "only looks",
             Access::Ask => "asks before each change",
@@ -600,6 +659,56 @@ async fn list(f: &Floor) -> Output {
         text.push_str("(there are no others; a person can add some)\n");
     }
     good(text, format!("{} others", others.len()))
+}
+
+/// The run of `p` that this agent began and that is on, or why it is not this one's to stop.
+async fn given(f: &Floor, p: &Peer) -> Result<RunId, String> {
+    let name = &p.setup.name;
+    let on = f.agents.slot(&f.session.id, &p.id).run().await;
+    let slot = f.agents.slot(&f.session.id, &f.agent);
+    let owed = slot.owed();
+    let its: Vec<(&RunId, bool)> =
+        owed.iter().filter(|(_, d)| d.child == p.id).map(|(r, d)| (r, d.began)).collect();
+    match (on, its.as_slice()) {
+        (Some(on), its) if its.iter().any(|(r, began)| **r == on && *began) => Ok(on),
+        (Some(on), its) if its.iter().any(|(r, _)| **r == on) => {
+            Err(format!("{name} works on something you did not begin: that is not yours to stop"))
+        }
+        (_, []) => Err(format!("{name} does nothing that you gave it")),
+        _ => Err(format!("{name} is not at work on what you gave it any more")),
+    }
+}
+
+/// Ends what this agent gave `p` to do. It is owed nothing of it from before that on: no report
+/// comes, not from another host either.
+async fn stop(f: &Floor, me: &str, p: Peer) -> Output {
+    let Some(switch) = f.agents.switch.get().and_then(std::sync::Weak::upgrade) else {
+        return bad("the host is stopping.");
+    };
+    let run = match given(f, &p).await {
+        Ok(r) => r,
+        Err(why) => return bad(format!("Not done: {why}.")),
+    };
+    let slot = f.agents.slot(&f.session.id, &f.agent);
+    let debt = slot.owed().remove(&run);
+    let (s, agent) = (f.session.id.clone(), f.agent.clone());
+    if let Err(e) = f.store.drop_owed(s, agent, vec![run.clone()]).await {
+        // It would be told of it some day: then it is not stopped.
+        slot.owed().extend(debt.map(|d| (run, d)));
+        return bad(format!("Not done: {e}."));
+    }
+    let said: Vec<_> = debt.into_iter().flat_map(|d| d.said).map(|(i, _)| i).collect();
+    if !said.is_empty() {
+        let _ = f.store.heard(f.session.id.clone(), p.id.clone(), said).await;
+    }
+    let its = Floor { agent: p.id.clone(), ..f.clone() };
+    let _ = its.notice(&run, &format!("{me} stopped this.")).await;
+    switch.stop(&run);
+    let name = p.setup.name;
+    good(
+        format!("{name} is stopped, and what it began with it. What it had done by then stays.\n"),
+        name,
+    )
 }
 
 /// Adds the agent it was allowed to start, and gives it its task.
@@ -720,6 +829,41 @@ fn around(f: &Floor, for_: &[AgentId]) -> bool {
     false
 }
 
+/// What agents of the session are called.
+async fn names(f: &Floor) -> Result<impl Fn(&AgentId) -> String + use<>, String> {
+    let (_, others) = peers(f).await?;
+    let all: std::collections::HashMap<AgentId, String> =
+        others.into_iter().map(|p| (p.id, p.setup.name)).collect();
+    Ok(move |a: &AgentId| all.get(a).cloned().unwrap_or_else(|| a.0.clone()))
+}
+
+/// A person who is there has this long before who waits for an agent hears that it waits for them:
+/// most of what is asked is answered by then, and nobody needs to be told.
+const THERE: Duration = Duration::from_secs(5);
+/// Kept of what an agent was told that others wait for; then it is told again.
+const HEARD_OF: usize = 256;
+
+/// Of those waited for, who waits for a person, and for what in a few words: never what it would do,
+/// nor what it wants to know (SI-2: nobody answers in a person's place). Each is told once.
+async fn asking(me: &Slot, owed: &[AgentId], slots: &[Arc<Slot>]) -> Vec<(AgentId, String)> {
+    let mut out = Vec::new();
+    for (a, s) in owed.iter().zip(slots) {
+        for (id, wants) in s.standing.seen().await.waits {
+            if wants.since.elapsed() < THERE {
+                continue;
+            }
+            let mut heard = me.heard_of.lock().unwrap_or_else(PoisonError::into_inner);
+            if heard.len() >= HEARD_OF {
+                heard.clear();
+            }
+            if heard.insert(id) {
+                out.push((a.clone(), wants.what));
+            }
+        }
+    }
+    out
+}
+
 async fn wait(f: &Floor, most: Duration) -> Output {
     let slot = f.agents.slot(&f.session.id, &f.agent);
     let until = Instant::now() + most;
@@ -735,22 +879,16 @@ async fn wait(f: &Floor, most: Duration) -> Output {
             return bad("nobody owes an answer: tell somebody first");
         }
         // Listened to before it is looked at: nothing is missed in between.
-        let mut ends: Vec<_> =
-            owed.iter().map(|a| f.agents.slot(&f.session.id, a).last.subscribe()).collect();
+        let slots: Vec<_> = owed.iter().map(|a| f.agents.slot(&f.session.id, a)).collect();
+        let mut ends: Vec<_> = slots.iter().map(|s| s.last.subscribe()).collect();
         let done = finished(&f.agents, &f.session.id, &slot);
         if !done.is_empty() {
             let runs = done.iter().flat_map(|d| d.2.iter().cloned()).collect();
             let (s, me) = (f.session.id.clone(), f.agent.clone());
             let _ = f.store.drop_owed(s, me, runs).await;
-            let (_, others) = match peers(f).await {
-                Ok(p) => p,
+            let name = match names(f).await {
+                Ok(n) => n,
                 Err(e) => return bad(e),
-            };
-            let name = |a: &AgentId| {
-                others
-                    .iter()
-                    .find(|p| p.id == *a)
-                    .map_or_else(|| a.0.clone(), |p| p.setup.name.clone())
             };
             let mut text: String = done.iter().map(|(a, l, _)| answer(&name(a), l)).collect();
             let left: Vec<String> =
@@ -760,6 +898,24 @@ async fn wait(f: &Floor, most: Duration) -> Output {
             }
             let names: Vec<String> = done.iter().map(|d| name(&d.0)).collect();
             return good(text, names.join(", "));
+        }
+        let asks = asking(&slot, &owed, &slots).await;
+        if !asks.is_empty() {
+            let name = match names(f).await {
+                Ok(n) => n,
+                Err(e) => return bad(e),
+            };
+            let all: Vec<String> = asks
+                .iter()
+                .map(|(a, what)| format!("{} waits for a person: {what}.\n", name(a)))
+                .collect();
+            let text = format!(
+                "{}Only a person can answer that; then it goes on by itself. Wait again if you need \
+                 it, or end your turn: what it comes to reaches you.\n",
+                all.concat()
+            );
+            let who: Vec<String> = asks.iter().map(|(a, _)| name(a)).collect();
+            return good(text, who.join(", "));
         }
         *slot.waits.lock().unwrap_or_else(PoisonError::into_inner) = owed.clone();
         if around(f, &owed) {
@@ -775,7 +931,8 @@ async fn wait(f: &Floor, most: Duration) -> Output {
                 let _ = e.changed().await;
             });
         }
-        // Now and then it is looked again: who waits for whom may have become a circle.
+        // Now and then it is looked again: who waits for whom may have become a circle,
+        // or somebody waits for a person.
         let _ = tokio::time::timeout(left.min(Duration::from_secs(2)), any.join_next()).await;
     }
 }
