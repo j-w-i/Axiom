@@ -143,7 +143,8 @@ class KeyChord {
     final all = s.split('+'), name = all.removeLast();
     if (all.any((m) => !const ['main', 'control', 'alt', 'shift'].contains(m))) return null;
     if (all.toSet().length != all.length) return null;
-    final one = name.runes.toList();
+    // A letter is the same one however it was written: Shift is said.
+    final one = name.toLowerCase().runes.toList();
     final key =
         _names[name] ??
         (one.length == 1 && one.single > 0x20 && one.single != 0x7F

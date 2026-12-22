@@ -163,6 +163,13 @@ void main() {
           'teleport': ['main+shift+t'],
         });
         expect(next.allUsual().isUsual, isTrue);
+        // By hand a letter may be written large.
+        expect(
+          Keymap.decode({
+            'find': ['main+J'],
+          }).holder(k('main+j')),
+          Command.find,
+        );
         // Two commands with one key: the first has it.
         final both = Keymap.decode({
           'find': ['f3'],
