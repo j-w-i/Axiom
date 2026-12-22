@@ -20,6 +20,7 @@ mod bring;
 mod plain;
 mod plans;
 mod schedule;
+mod usage;
 
 const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for each answer or event
   axiom status
@@ -72,6 +73,9 @@ const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for eac
                                                 its program has forgotten what was said, and
                                                 begins again with your last message
   axiom awake [never|working|plugged]           whether the computer stays awake while agents work
+  axiom usage [--since DAY] [--by day|model|account|session]
+                                                what was used and what it cost, as programs and
+                                                providers said, since 2026-12-01 or in 30 days
   axiom audit [AFTER]
   axiom stop [--force]";
 
@@ -291,6 +295,7 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
             words: None,
         },
         ["cancel", s, r] => Call::Cancel { session: SessionId(s.into()), run: RunId(r.into()) },
+        ["usage", ref rest @ ..] => usage::call(rest, now_ms()).ok_or(USAGE)?,
         ["audit"] => Call::Audit { after: 0, limit: 200, session: None, before: None },
         ["audit", n] => Call::Audit { after: n.parse()?, limit: 200, session: None, before: None },
         ["stop"] => Call::Shutdown { force: false },
@@ -310,7 +315,15 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
     let hands = matches!(call, Call::Open { prompt: Some(_), .. });
     let told = matches!(call, Call::Limits {});
     let plans = matches!(call, Call::AccountLimits {});
+    let used = if let Call::UsageSum { by, .. } = call { Some(by) } else { None };
     let answer = c.call(call).await?;
+    if let Some(by) = used.filter(|_| !compact) {
+        let named: Vec<Connection> = serde_json::from_value(c.call(Call::Connections {}).await?)?;
+        let mut out = io::stdout().lock();
+        usage::print(&mut out, &serde_json::from_value(answer)?, by, &named)?;
+        out.flush()?;
+        return Ok(0);
+    }
     if plans && !compact {
         let named: Vec<Connection> = serde_json::from_value(c.call(Call::Connections {}).await?)?;
         let all: Vec<AccountLimits> = serde_json::from_value(answer)?;
