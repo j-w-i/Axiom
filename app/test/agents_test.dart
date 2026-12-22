@@ -220,6 +220,8 @@ class Asked extends HostStore {
   Future<String> openTerminal(String session, int cols, int rows, {String? command}) =>
       _do(['terminal', session, ?command], 't_1');
   @override
+  Future<void> openLink(String session, String url) => _do(['link', url], null);
+  @override
   Future<List<TerminalInfo>> terminals() async => terms;
   @override
   Future<Screen> screen(String terminal, int seen) async {

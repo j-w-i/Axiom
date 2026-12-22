@@ -15,7 +15,6 @@ import '../patterns/models.dart';
 import '../patterns/session_panel.dart';
 import '../transcript/find_here.dart';
 import '../transcript/safe_text.dart';
-import '../transcript/inline.dart';
 import '../transcript/transcript_view.dart';
 import '../ui/commands.dart';
 import '../ui/controls.dart';
@@ -33,6 +32,7 @@ import 'drafts.dart';
 import 'drop.dart';
 import 'find.dart';
 import 'folder.dart';
+import 'link_area.dart';
 import 'terminal.dart';
 import 'texts.dart';
 import 'new_session.dart';
@@ -1575,20 +1575,28 @@ class _Display extends StatelessWidget {
                       ),
                 child: CommandArea(
                   1,
-                  child: FindHere(
-                    a,
-                    builder: (view) => TranscriptView(
+                  child: LinkArea(
+                    store,
+                    session.id,
+                    root: session.workspace,
+                    names: {for (final x in session.agents.values) x.id: oneLine(x.name, 40)},
+                    onPath: session.workspace == null
+                        ? null
+                        : (path, line) => onPath(path, line, a.apart ? a.id : null),
+                    onBrowser: Browsers.made
+                        ? (agent) {
+                            onChanges();
+                            look.showBrowser(agent);
+                          }
+                        : null,
+                    child: FindHere(
                       a,
-                      key: view,
-                      takes: true,
-                      onLink: session.workspace == null
-                          ? null
-                          : (url) {
-                              if (pathIn(url) case (final path, final line)) {
-                                onPath(path, line, a.apart ? a.id : null);
-                              }
-                            },
-                      onQuote: acts && !a.loop ? (q) => drafts.of(session.id, a.id).add(q) : null,
+                      builder: (view) => TranscriptView(
+                        a,
+                        key: view,
+                        takes: true,
+                        onQuote: acts && !a.loop ? (q) => drafts.of(session.id, a.id).add(q) : null,
+                      ),
                     ),
                   ),
                 ),

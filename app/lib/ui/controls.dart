@@ -385,7 +385,7 @@ class AxCheck extends StatelessWidget {
           ),
           if (!bare) ...[
             const SizedBox(width: 8),
-            Text(label, style: t.type.ui.ink(s.enabled ? c.ink1 : c.idle)),
+            Flexible(child: Text(label, style: t.type.ui.ink(s.enabled ? c.ink1 : c.idle))),
           ],
         ],
       ),

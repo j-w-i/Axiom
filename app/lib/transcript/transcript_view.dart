@@ -14,6 +14,7 @@ import '../ui/press.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
 import 'inline.dart';
+import 'links.dart';
 import 'markdown.dart';
 import 'safe_text.dart';
 import 'taking.dart';
@@ -742,6 +743,7 @@ class _RowView extends StatelessWidget {
       : Taking(
           text: () => i.source,
           onQuote: onQuote == null ? null : () => onQuote!(i),
+          links: stops ? (root) => linksOf(i, root) : null,
           stops: stops,
           child: w,
         );
@@ -906,6 +908,63 @@ class _ProseState extends State<_Prose> {
   }
 }
 
+/// One text with what is in it, as a cell of a table has it: its links are taken as others are.
+class InlineText extends StatefulWidget {
+  const InlineText(this.source, this.style, this.code, {super.key, this.textAlign});
+  final String source;
+  final TextStyle style, code;
+  final TextAlign? textAlign;
+  @override
+  State<InlineText> createState() => _InlineTextState();
+}
+
+class _InlineTextState extends State<InlineText> {
+  final _recognizers = <GestureRecognizer>[];
+  void _clear() {
+    for (final r in _recognizers) {
+      r.dispose();
+    }
+    _recognizers.clear();
+  }
+
+  @override
+  void dispose() {
+    _clear();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _clear();
+    return Text.rich(
+      inlineSpan(
+        widget.source,
+        widget.style,
+        widget.code,
+        Ax.of(context).colors,
+        links: LinkScope.maybeOf(context),
+        recognizers: _recognizers,
+      ),
+      textAlign: widget.textAlign,
+    );
+  }
+}
+
+/// The links of what an item says, each once: for the keyboard, which stops at no words.
+List<Link> linksOf(ItemModel i, String? root) {
+  if (!i.rich) return const [];
+  final out = <String, Link>{};
+  for (final b in [...i.doc.closed, ...i.doc.tail]) {
+    if (b.kind == BlockKind.code || b.kind == BlockKind.rule) continue;
+    for (final (words, url, _) in linkedRuns(inlineRuns(b.text))) {
+      if (url == null || out.containsKey(url)) continue;
+      if (linkOf(url, words, root: root) case final l?) out[url] = l;
+      if (out.length >= 100) return out.values.toList();
+    }
+  }
+  return out.values.toList();
+}
+
 /// All of a code block that was cut into parts, from any of them.
 String wholeCode(List<Block> blocks, int at) {
   var from = at;
@@ -978,6 +1037,7 @@ class _BlockViewState extends State<BlockView> {
         code,
         c,
         onLink: widget.onLink,
+        links: LinkScope.maybeOf(context),
         recognizers: _recognizers,
       );
       final w = ConstrainedBox(
@@ -1402,14 +1462,10 @@ class TableBlock extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Flexible(
-                            child: Text.rich(
-                              inlineSpan(
-                                k < r.length ? r[k] : '',
-                                head && i == 0 ? t.type.labelStrong : t.type.ui.ink(c.ink2),
-                                t.type.codeSmall,
-                                c,
-                              ),
-                              style: head && i == 0 ? t.type.labelStrong : t.type.ui,
+                            child: InlineText(
+                              k < r.length ? r[k] : '',
+                              head && i == 0 ? t.type.labelStrong : t.type.ui.ink(c.ink2),
+                              t.type.codeSmall,
                               textAlign: k < align.length ? align[k] : TextAlign.left,
                             ),
                           ),

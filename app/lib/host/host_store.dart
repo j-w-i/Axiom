@@ -597,6 +597,11 @@ class HostStore extends ChangeNotifier {
   Future<void> showFile(String session, String path, {String? agent}) =>
       _live.call('file.show', _in(session, agent, {'path': path}), _long);
 
+  /// Opens [url] in the person's browser, once they were shown all of it and said so. The host, not
+  /// the window, starts it (SI-14), and refuses what is no address of the web.
+  Future<void> openLink(String session, String url) =>
+      _live.call('link.open', {'session': session, 'url': url}, _long);
+
   /// The person's editors that were found.
   Future<List<EditorInfo>> editors() async => [
     for (final e in (await _live.call('editor.list', {}, _long))! as List<Object?>)
