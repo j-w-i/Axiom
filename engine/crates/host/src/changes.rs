@@ -1030,8 +1030,11 @@ fn key_may(key: &str) -> bool {
 /// The repository's own configuration, as git reads it without the person's or the system's:
 /// the first key that may not be there, if there is one.
 async fn config_refused(git: &Git) -> Result<Option<String>, WireError> {
+    // What cannot be read is not taken for nothing: a git before 2.26 does not know `--show-scope`.
     let Some((all, whole)) = git.run(&["config", "--list", "--show-scope", "-z"]).await? else {
-        return Ok(None);
+        return Err(bad(
+            "the repository's own configuration could not be read (git 2.26 or later is needed): push or pull in a terminal",
+        ));
     };
     if !whole {
         return Ok(Some("(more than can be read)".into()));
@@ -1283,6 +1286,45 @@ pub async fn pull(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A git before 2.26 knows no `--show-scope`. That is no leave to run what a repository says.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_configuration_that_cannot_be_read_refuses() {
+        use axiom_policy::{Access, Keep, Policy, Reach};
+        let d = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("a folder");
+        let root = std::fs::canonicalize(d.path()).expect("a folder");
+        let place = |p: &std::path::Path| Place::new(p).expect("a place");
+        let (work, scratch) = (root.join("w"), root.join("s"));
+        for d in [&work, &scratch] {
+            std::fs::create_dir(d).expect("made");
+        }
+        let old = work.join("git");
+        let script = "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --show-scope ] && { echo \"error: unknown option\" >&2; exit 129; }; done\necho ok\n";
+        std::fs::write(&old, script).expect("written");
+        std::fs::set_permissions(&old, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("runs");
+        let home = place(&root.join("home"));
+        let (path, system) = axiom_tools::system(&home);
+        let caps =
+            Caps { read: Reach::of([place(&work), place(&scratch)]), run: true, ..Caps::default() };
+        let site = Site {
+            workspace: place(&work),
+            caps,
+            keep: Keep::new(home, vec![]),
+            access: Access::Read,
+            policy: Policy::default(),
+            system,
+            scratch: place(&scratch),
+            path,
+            chain: vec![],
+        };
+        let git = Git { program: place(&old), site };
+        assert!(git.run(&["status"]).await.expect("it runs").is_some(), "the stand-in runs");
+        let e = config_refused(&git).await.expect_err("not known is not nothing");
+        assert!(e.message.contains("could not be read"), "{e:?}");
+        assert!(talking(&git, false).await.is_err());
+    }
 
     /// Only the parts of exactly the chosen files, by the names git writes without quotes.
     #[test]
