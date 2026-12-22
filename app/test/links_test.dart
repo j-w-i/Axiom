@@ -262,6 +262,10 @@ void main() {
     );
     expect(warned('https://xn--80ak6aa92e.com/', 'x').single, contains('plain letters'));
     expect(warned('https://\u0430pple.com/', 'x').single, contains('plain letters'));
+    // A browser reads what is spelled out in it as well.
+    expect(warned('https://example.com%E2%80%A4evil.example/', 'x').single, contains('plain'));
+    // The name that stands out is the name, and not a letter of `https`.
+    expect((linkOf('https://s/x', 'x')! as WebLink).parts, ('https://', 's', '/x'));
     expect(warned('http://127.0.0.1:3000/', 'x'), isEmpty);
     expect(warned('https://0x7f.1/', 'x').single, contains('bare number'));
     expect(warned('https://3405803783/', 'x').single, contains('bare number'));
