@@ -15,6 +15,7 @@ use axiom_proto::{
 use plain::{block, json, line};
 use serde_json::Value;
 
+mod bring;
 mod plain;
 
 const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for each answer or event
@@ -41,6 +42,10 @@ const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for eac
                                                 0 done, 2 failed or cut short,
                                                 3 a person is asked; 1 as ever
   axiom open FOLDER                             in the window, ready for a new session
+  axiom bring FOLDER [claude|codex] [--account CONNECTION]
+                                                earlier conversations the program has of it
+  axiom bring FOLDER claude|codex [--account CONNECTION] read|ask|work [--trust] ID...
+                                                brings those in, each as a session
   axiom answer SESSION REQUEST DIGEST once|session|deny
   axiom cancel SESSION RUN
   axiom audit [AFTER]
@@ -127,6 +132,10 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
     if wait {
         args.remove(1);
     }
+    if let ["bring", rest @ ..] = &args[..] {
+        let what = bring::read(rest)?;
+        return bring::run(&mut connect().await?, what, compact).await;
+    }
     let call = match args[..] {
         ["status"] => Call::Status {},
         ["limits"] => Call::Limits {},
@@ -209,14 +218,7 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
         ["stop", "--force"] => Call::Shutdown { force: true },
         _ => return Err(USAGE.into()),
     };
-    let paths = Paths::discover().ok_or("no data directory: set AXIOM_DATA")?;
-    let no =
-        |e: &dyn std::error::Error| format!("no host answers in {} ({e})", paths.data.display());
-    let client = Client::connect(&paths, concat!("axiom-cli/", env!("CARGO_PKG_VERSION")));
-    let mut c = tokio::time::timeout(ANSWER_WITHIN, client)
-        .await
-        .map_err(|e| no(&e))?
-        .map_err(|e| no(&e))?;
+    let mut c = connect().await?;
     if let Call::SessionList { .. } = call {
         return print(&Value::Array(sessions(&mut c).await?), compact);
     }
@@ -256,6 +258,18 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
             _ => {}
         }
     }
+}
+
+async fn connect() -> Result<Client, Error> {
+    let paths = Paths::discover().ok_or("no data directory: set AXIOM_DATA")?;
+    let no =
+        |e: &dyn std::error::Error| format!("no host answers in {} ({e})", paths.data.display());
+    let client = Client::connect(&paths, concat!("axiom-cli/", env!("CARGO_PKG_VERSION")));
+    let c = tokio::time::timeout(ANSWER_WITHIN, client)
+        .await
+        .map_err(|e| no(&e))?
+        .map_err(|e| no(&e))?;
+    Ok(c)
 }
 
 /// All of them, a page at a time.
