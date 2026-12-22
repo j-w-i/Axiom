@@ -41,7 +41,9 @@ class WebLink extends Link {
     } on Object {
       // Not everything after a percent sign is a letter: then it is shown as it stands.
     }
-    final shown = literal(all), of = shown.toLowerCase().indexOf(literal(host).toLowerCase());
+    // After the slashes: a short name can stand in `https` as well.
+    final shown = literal(all);
+    final of = shown.toLowerCase().indexOf(literal(host).toLowerCase(), shown.indexOf('//') + 2);
     if (of < 0) return (shown, '', '');
     final end = of + literal(host).length;
     return (shown.substring(0, of), shown.substring(of, end), shown.substring(end));
@@ -54,7 +56,7 @@ class WebLink extends Link {
     return [
       if (named != null && bare(named) != bare(host))
         'Its words name ${oneLine(literal(named), 80)}, and it leads to ${oneLine(literal(host), 80)}.',
-      if (host.runes.any((r) => r > 127) || host.toLowerCase().contains('xn--'))
+      if (host.runes.any((r) => r > 127) || host.contains('%') || host.contains('xn--'))
         'The name is not in plain letters: it can look like another one.',
       if (!here && _number.hasMatch(host)) 'It is a bare number, and not a name.',
       if (!here && address.toLowerCase().startsWith('http:'))

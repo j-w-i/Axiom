@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/widgets.dart';
 
@@ -370,21 +371,25 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView>, _
     final who = _who && _name.text.trim().isNotEmpty
         ? (_name.text.trim(), _email.text.trim())
         : null;
+    final message = _message.text, named = _branch.text;
     await _git('Nothing was committed', () async {
       final done = await _now.store.commit(
         _now.session.id,
         [for (final f in chosen) (f.path, f.digest)],
-        _message.text,
+        message,
         repository: _now.shown,
         branch: branch.isEmpty ? null : branch,
         ontoDefault: onDefault,
         author: who,
       );
-      _message.clear();
-      _suggested = null;
-      _branch.clear();
-      _onto = false;
-      _left.clear();
+      if (mounted) {
+        // What was written meanwhile is for the next one.
+        if (_message.text == message) _message.clear();
+        if (_branch.text == named) _branch.clear();
+        _suggested = null;
+        _onto = false;
+        _left.clear();
+      }
       return [
         'Committed ${done.commit.id.substring(0, done.commit.id.length.clamp(0, 8))}'
             '${done.branch == null ? '' : ' on ${done.branch}'}.',
@@ -668,10 +673,12 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView>, _
   Widget _build(BuildContext context) {
     final now = widget.changes;
     _search(diffShape(context));
-    _review(_scroll, (path) => now.files.indexWhere((f) => f.$1.path == path), (path) {
-      if (now.folded) now.fold();
-      if (!now.opened.contains(path)) now.toggle(path);
-    });
+    if (now.all != null) {
+      _review(_scroll, (path) => now.files.indexWhere((f) => f.$1.path == path), (path) {
+        if (now.folded) now.fold();
+        if (!now.opened.contains(path) && now.files.any((f) => f.$1.path == path)) now.toggle(path);
+      });
+    }
     final all = now.all, problem = now.problem, files = now.files, looking = now.looking;
     final t = Ax.of(context), c = t.colors;
     final words = all == null
@@ -728,6 +735,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView>, _
             style: t.type.ui.ink(problem != null && all == null ? c.faultText : c.ink3),
           ),
         ),
+      if (all != null && !now.folded) ..._strays(files.map((f) => f.$2)),
     ];
     final more = words == null && !all!.whole && !now.folded ? 1 : 0;
     final commits = all != null && all.repository && all.against == null && n > 0 && !now.folded;
@@ -993,8 +1001,7 @@ mixin _Remarks<W extends StatefulWidget> on State<W> {
   void _review(ScrollController scroll, int Function(String path) at, void Function(String) open) {
     final r = _remarks.wanted;
     if (r == null || r.reads) return;
-    final i = at(r.path);
-    if (i < 0) return;
+    final i = max(0, at(r.path));
     _remarks.wanted = null;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
@@ -1022,6 +1029,39 @@ mixin _Remarks<W extends StatefulWidget> on State<W> {
       _added = null;
       _full = r == null ? path : null;
     });
+  }
+
+  /// Those about files that show no lines here (any more): over the list, or nobody could read or
+  /// change what goes with the next message.
+  List<Widget> _strays(Iterable<FileDiff?> files) {
+    final here = {
+      for (final f in files)
+        if (f != null && f.lines.isNotEmpty) f.path,
+    };
+    final t = Ax.of(context);
+    return [
+      for (final r in _remarks.all)
+        if (!r.reads && !here.contains(r.path))
+          Column(
+            key: ValueKey((r, 'stray')),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(AxSpace.card, 6, AxSpace.card, 0),
+                child: Text(
+                  '${oneLine(literal(r.path), 300)} is not in this list',
+                  style: t.type.small.ink(t.colors.ink3),
+                ),
+              ),
+              RemarkEditor(
+                r,
+                told.$2,
+                agent: told.$1,
+                onAdded: () => setState(() => _added = r.path),
+              ),
+            ],
+          ),
+    ];
   }
 
   /// What stands under the lines of [path], as they are shown.
@@ -1357,9 +1397,11 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView>, _Finds<Cop
     final t = Ax.of(context), c = t.colors;
     final quiet = _busy || _atWork;
     _search(diffShape(context));
-    _review(_scroll, (path) => files.indexWhere((f) => f.path == path), (path) {
-      if (_shut.contains(path)) setState(() => _shut.remove(path));
-    });
+    if (all != null) {
+      _review(_scroll, (path) => files.indexWhere((f) => f.path == path), (path) {
+        if (_shut.contains(path)) setState(() => _shut.remove(path));
+      });
+    }
     final head = <Widget>[
       ...widget.lead,
       PanelHeading(
@@ -1468,6 +1510,7 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView>, _Finds<Cop
             style: t.type.ui.ink(_problem != null && all == null ? c.faultText : c.ink3),
           ),
         ),
+      if (all != null) ..._strays(files.map((f) => _diffs[f.path])),
     ];
     final tail = <Widget>[
       if (words == null && !all!.whole)

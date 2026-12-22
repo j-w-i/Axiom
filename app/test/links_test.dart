@@ -120,6 +120,15 @@ void main() {
     await snap(t, 'link-warned');
   });
 
+  testWidgets('one that is odd is asked about, whatever was said of its host', (t) async {
+    final s = await said(t, 'See [bank.example](https://docs.example.com/login) now.');
+    LinkArea.trusted.add('docs.example.com');
+    s.calls.clear();
+    await on(t, 'bank.example');
+    expect(find.text('This link leads to'), findsOneWidget);
+    expect(s.calls, isEmpty);
+  });
+
   testWidgets('what cannot be opened is words, with where it says it leads', (t) async {
     await said(
       t,
@@ -262,6 +271,10 @@ void main() {
     );
     expect(warned('https://xn--80ak6aa92e.com/', 'x').single, contains('plain letters'));
     expect(warned('https://\u0430pple.com/', 'x').single, contains('plain letters'));
+    // A browser reads what is spelled out in it as well.
+    expect(warned('https://example.com%E2%80%A4evil.example/', 'x').single, contains('plain'));
+    // The name that stands out is the name, and not a letter of `https`.
+    expect((linkOf('https://s/x', 'x')! as WebLink).parts, ('https://', 's', '/x'));
     expect(warned('http://127.0.0.1:3000/', 'x'), isEmpty);
     expect(warned('https://0x7f.1/', 'x').single, contains('bare number'));
     expect(warned('https://3405803783/', 'x').single, contains('bare number'));

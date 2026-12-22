@@ -29,6 +29,10 @@ List<(int, int)> placesInDiff(List<List<DiffLine>> files, String words) {
 
 const mostInDiff = 1000;
 
+/// By itself: what is made within a method takes all with it that the method holds, which cannot go.
+Future<List<(int, int)>> _elsewhere(List<List<DiffLine>> files, String words) =>
+    Isolate.run(() => placesInDiff(files, words));
+
 /// Up to this many lines are gone through where the screen is drawn; more, elsewhere.
 const _fewLines = 2000;
 
@@ -119,9 +123,7 @@ class FindInDiff extends ChangeNotifier {
   Future<void> _look({required bool go, (String, DiffLine)? was}) async {
     final asked = ++_asked, lines = _lines, w = _was;
     final n = lines.fold(0, (n, l) => n + l.length);
-    final found = n <= _fewLines
-        ? placesInDiff(lines, w)
-        : await Isolate.run(() => placesInDiff(lines, w));
+    final found = n <= _fewLines ? placesInDiff(lines, w) : await _elsewhere(lines, w);
     if (_gone || asked != _asked || !open) return;
     _hits = found;
     // What was shown is shown still, if it is there still.

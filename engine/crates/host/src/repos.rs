@@ -57,13 +57,20 @@ impl Locks {
         Moving(self, root)
     }
 
-    /// Once nothing changes any more under who works in `folder`, or after a while all the same. Who
+    /// Once nothing changes any more under who works in `folder`; refused if that takes too long. Who
     /// is about to begin a run counts as at work already: either this waits, or the change is
     /// refused.
-    pub async fn settled(&self, folder: &Path) {
+    pub async fn settled(&self, folder: &Path) -> Result<(), WireError> {
+        self.settled_in(folder, WAITS).await
+    }
+
+    async fn settled_in(&self, folder: &Path, wait: Duration) -> Result<(), WireError> {
         let mut all = self.1.subscribe();
         let quiet = all.wait_for(|all| !all.iter().any(|p| meet(p, folder)));
-        let _ = tokio::time::timeout(WAITS, quiet).await;
+        let quiet = tokio::time::timeout(wait, quiet).await;
+        quiet.map(drop).map_err(|_| {
+            WireError::new(ErrorCode::Busy, "git is still changing what is out in this folder")
+        })
     }
 }
 
@@ -304,6 +311,9 @@ mod tests {
         let soon = Duration::from_millis(20);
         assert!(tokio::time::timeout(soon, locks.settled(&other)).await.is_ok(), "elsewhere");
         assert!(tokio::time::timeout(soon, locks.settled(&inside)).await.is_err(), "it moves");
+        // However long that takes, none begins over it.
+        let no = locks.settled_in(&inside, soon).await.expect_err("it moves still");
+        assert_eq!(no.code, ErrorCode::Busy);
         drop(moving);
         assert!(tokio::time::timeout(soon, locks.settled(&inside)).await.is_ok(), "it is done");
     }

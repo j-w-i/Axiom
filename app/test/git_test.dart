@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:axiom/host/git.dart';
@@ -353,6 +354,57 @@ void main() {
       expect(field('About line 12'), findsOneWidget);
     });
 
+    testWidgets('are read again when their file is not in the list any more', (t) async {
+      final s = await opened(t);
+      await press(t, number('41'));
+      await t.enterText(field('About line 41'), 'too far');
+      // It was committed meanwhile.
+      s.now = const Changes(repository: true, branch: 'main', repositories: [''], shown: '');
+      await t.widget<ChangesView>(find.byType(ChangesView)).changes.look();
+      await settled(t);
+      FocusManager.instance.primaryFocus?.unfocus();
+      await press(t, find.text('1 comment with this message'));
+      await press(t, find.bySemanticsLabel('Review'));
+      await settled(t);
+      expect(field('About line 41').hitTestable(), findsOneWidget);
+      expect(find.text('lib/cache.dart is not in this list'), findsOneWidget);
+      expect(draftOf(t).remarks.wanted, isNull);
+      expect(t.widget<EditableText>(field('About line 41')).focusNode.hasFocus, isTrue);
+      await press(t, find.bySemanticsLabel('Remove'));
+      expect(find.textContaining('is not in this list'), findsNothing);
+    });
+
+    testWidgets('go with a message, and leave what is written after it', (t) async {
+      final s = await opened(t);
+      await press(t, number('41'));
+      await t.enterText(field('About line 41'), 'too far');
+      await settled(t);
+      final draft = draftOf(t);
+      draft.text.text = 'Look at this.';
+      await settled(t);
+      final gate = s.gate = Completer<void>();
+      s.calls.clear();
+      await press(t, find.bySemanticsLabel('Queue'));
+      expect(s.calls.single.last, startsWith('Look at this.\n\nOn lib/cache.dart, line 41'));
+      draft.text.text = 'And another thing';
+      gate.complete();
+      s.gate = null;
+      await settled(t);
+      expect(draft.text.text, 'And another thing');
+      expect(draft.remarks.all, isEmpty);
+    });
+
+    test('are not forgotten for want of room, as an empty draft is', () {
+      final all = Drafts();
+      addTearDown(all.dispose);
+      final one = all.of('s', 'a')
+        ..remarks.begin('p', [const DiffLine(DiffKind.same, 1, 'x')])!.words.text = 'why?';
+      for (var i = 0; i < Drafts.most + 5; i++) {
+        all.of('s', 'other $i');
+      }
+      expect(all.of('s', 'a'), same(one));
+    });
+
     testWidgets('stay on the side they began on', (t) async {
       await opened(t, prefs: const Prefs(diffSide: true), size: const Size(1500, 900));
       final was = number('11').first, now = number('11').last;
@@ -537,6 +589,30 @@ void main() {
       expect(find.text('No results'), findsOneWidget);
     });
 
+    testWidgets('goes through many lines too', (t) async {
+      final lines = [for (var i = 0; i < 5000; i++) '+needle $i\n'].join();
+      final f = FindInDiff(
+        isOpen: (_) => true,
+        setOpen: (_, {required open}) {},
+        at: (_) => (ScrollController(), 0),
+      );
+      f.take(
+        readDiffs(diff('a', '@@ -0,0 +1,5000 @@\n$lines'), most: 5000),
+        whole: true,
+        space: true,
+      );
+      f.begin();
+      f.words.text = 'needle 4999';
+      await t.pump(const Duration(milliseconds: 200));
+      for (var i = 0; i < 100 && !f.any; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await t.pump();
+      }
+      expect(f.count, '1 of 1 in 1 file');
+      f.close();
+      f.dispose();
+    });
+
     test('is by the words as they are, a thousand at most', () {
       DiffLine l(String s) => DiffLine(DiffKind.add, 1, s);
       final files = [
@@ -595,6 +671,42 @@ void main() {
       await snap(t, 'remarks-listed-${size.width.round()}');
     });
   }
+
+  testWidgets('no branch is chosen while git is at work', (t) async {
+    final s = await changed(t, cache, set: (s) => s.branches = const [Branch('topic')]);
+    await t.enterText(field('Commit message'), 'First');
+    await t.enterText(field('New branch'), 'fresh');
+    await settled(t);
+    final gate = s.gate = Completer<void>();
+    s.failsAt = 'commit';
+    await press(t, find.text('Commit 1 file'));
+    await press(t, find.bySemanticsLabel('Branch: main'));
+    await t.tap(find.text('topic'), warnIfMissed: false);
+    await settled(t);
+    expect(s.calls.where((c) => c.first == 'switch'), isEmpty);
+    gate.complete();
+    s.gate = null;
+    await settled(t);
+    await press(t, find.text('topic'));
+    expect(s.calls.where((c) => c.first == 'switch').length, 1);
+  });
+
+  testWidgets('what is written while git commits is there still', (t) async {
+    final s = await changed(t, cache);
+    await t.enterText(field('Commit message'), 'First');
+    await t.enterText(field('New branch'), 'topic');
+    await settled(t);
+    final gate = s.gate = Completer<void>();
+    s.failsAt = 'commit';
+    await press(t, find.text('Commit 1 file'));
+    await t.enterText(field('Commit message'), 'The next one');
+    gate.complete();
+    s.gate = null;
+    await settled(t);
+    expect(s.calls.where((c) => c.first == 'commit').single, contains('First'));
+    String said(String l) => t.widget<EditableText>(field(l)).controller.text;
+    expect((said('Commit message'), said('New branch')), ('The next one', ''));
+  });
 
   testWidgets('a folder that only holds a repository: all is done in the one shown', (t) async {
     final s = await changed(
