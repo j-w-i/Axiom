@@ -104,6 +104,9 @@ class Gate {
       for (final w in needs)
         if (!w.snoozed) _keyOf(w): w,
     };
+    for (final w in needs) {
+      if (w.snoozed) _known.remove(_keyOf(w));
+    }
     for (final MapEntry(:key, :value) in _numbers.entries.toList()) {
       if (here.containsKey(key)) continue;
       _numbers.remove(key);

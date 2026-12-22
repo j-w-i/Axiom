@@ -180,8 +180,9 @@ void main() {
           (0, [w('Ada', snoozed: true)]),
           (9, [w('Ada')]),
           (12, [w('Ada', snoozed: true)]),
+          (15, [w('Ada')]),
         ]),
-        ['(0)', '0 Ada asks|folder (1)', '-0 (0)'],
+        ['(0)', '0 Ada asks|folder (1)', '-0 (0)', '1 Ada asks|folder (1)'],
       ),
       (
         'three are three',
