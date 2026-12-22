@@ -6,6 +6,7 @@ import 'package:axiom/host/git.dart';
 import 'package:axiom/host/host_store.dart';
 import 'package:axiom/host/link.dart';
 import 'package:axiom/host/proto.dart';
+import 'package:axiom/host/pulls.dart';
 import 'package:axiom/host/session_model.dart';
 import 'package:axiom/patterns/context_gauge.dart';
 import 'package:axiom/patterns/execution.dart';
@@ -339,6 +340,26 @@ class Asked extends HostStore {
       _do(['push'], 'main is on origin as main');
   @override
   Future<String> pull(String session, {String? repository}) => _do(['pull'], 'pulled');
+
+  PullLook onGitHub = const PullLook('acme/app', 'topic');
+  @override
+  Future<PullLook> lookAtPull(String session, {String? repository}) =>
+      _do(['look at pull'], onGitHub);
+  @override
+  Future<PullOpened> openPull(
+    String session, {
+    required String title,
+    required String body,
+    required String base,
+    String? repository,
+    bool draft = false,
+  }) => _do([
+    'open pull',
+    title,
+    body,
+    base,
+    if (draft) 'draft',
+  ], const PullOpened(12, 'https://github.com/acme/app/pull/12'));
 
   // Asked again and again while shown: not among the calls.
   @override

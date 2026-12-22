@@ -15,6 +15,7 @@ mod gone;
 mod import;
 pub mod limits;
 mod prompts;
+mod pulls;
 pub mod questions;
 mod quota;
 mod report;
@@ -33,6 +34,7 @@ pub use filled::{Filled, PROMPT};
 pub use gone::{DELETED, Deleted, OnlyIn};
 pub use import::*;
 pub use prompts::{Hears, Moment};
+pub use pulls::{CheckState, Pull, PullCheck, PullComment, PullLook, PullOpened, PullState};
 pub use quota::{AccountLimits, LimitStop, PlanWindow, WindowKind};
 pub use report::{JournalStand, Logged, Report, Runner};
 pub use schedules::*;
@@ -771,6 +773,9 @@ pub struct Changed {
     /// it is too large to be committed from here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
+    /// Why what is in it is given to no model: it is protected, or kept from agents. A person sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
 }
 
 /// What an agent has changed in its own copy of the folder.
@@ -826,6 +831,9 @@ pub struct CopyFile {
     /// Why it is never brought in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub never: Option<String>,
+    /// Why what is in it is given to no other model, as of what has changed in the folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
     /// It runs when someone builds, tests or installs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub runs: bool,
@@ -1487,6 +1495,28 @@ pub enum Call {
         session: SessionId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repository: Option<String>,
+    },
+    /// What GitHub has of the pull request of the branch that is out, by the person's own `gh`
+    /// (decision 0040). Asked when a person presses for it, never by itself. Answers with a
+    /// [`PullLook`].
+    #[serde(rename = "pull.look")]
+    PullLook {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<String>,
+    },
+    /// Opens one, of the branch that is out into `base`. Refused unless all of it is pushed.
+    /// Answers with a [`PullOpened`].
+    #[serde(rename = "pull.open")]
+    PullOpen {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<String>,
+        title: String,
+        body: String,
+        base: String,
+        #[serde(default, skip_serializing_if = "not")]
+        draft: bool,
     },
     /// What an agent has changed in its own copy.
     #[serde(rename = "copy.changes")]

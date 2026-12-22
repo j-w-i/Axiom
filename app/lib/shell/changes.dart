@@ -21,8 +21,10 @@ import '../ui/prefs.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
 import 'branches.dart';
+import 'check.dart';
 import 'drafts.dart';
 import 'find_in_diff.dart';
+import 'pulls.dart';
 import 'remarks.dart';
 import 'start.dart';
 import 'texts.dart';
@@ -147,7 +149,16 @@ class ChangesView extends StatefulWidget {
     this.lead = const [],
     this.tail = const [],
     this.onRead,
+    this.of,
+    this.onCheck,
+    this.onAgent,
   });
+
+  /// The identifier of the agent the panel stands beside; has another look over what has changed;
+  /// and shows an agent.
+  final String? of;
+  final VoidCallback? onCheck;
+  final ValueChanged<String>? onAgent;
 
   /// What stands over it in the panel, and under it.
   final List<Widget> lead, tail;
@@ -163,7 +174,8 @@ class ChangesView extends StatefulWidget {
   State<ChangesView> createState() => _ChangesViewState();
 }
 
-class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView>, _Finds<ChangesView> {
+class _ChangesViewState extends State<ChangesView>
+    with _Remarks<ChangesView>, _Finds<ChangesView>, _Checked<ChangesView> {
   @override
   late final find = FindInDiff(
     isOpen: (p) => !_now.folded && _now.opened.contains(p),
@@ -191,8 +203,26 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView>, _
   (String, Draft) get told => (widget.agent, widget.draft);
 
   @override
+  String get checkedIn => _now.shown ?? '';
+  @override
+  ValueChanged<String>? get showsAgent => widget.onAgent;
+  @override
+  void openFor(String path) {
+    if (_now.folded) _now.fold();
+    if (!_now.opened.contains(path)) _now.toggle(path);
+  }
+
+  @override
+  double before(String path) =>
+      max(0, _now.files.indexWhere((f) => f.$1.path == path)) * _Remarks._rowHeight;
+  @override
+  List<DiffLine> linesOf(String path) =>
+      _now.files.where((f) => f.$1.path == path).firstOrNull?.$2.lines ?? const [];
+
+  @override
   void initState() {
     super.initState();
+    follow(widget.changes.session, widget.of);
     widget.changes.addListener(_settle);
     scheduleMicrotask(_settle);
     unawaited(widget.changes.lookOnce());
@@ -264,6 +294,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView>, _
     return '${_upper(s.said)}.';
   });
 
+  @override
   final _scroll = ScrollController();
 
   /// To the field for a new branch, which stands under all files.
@@ -404,6 +435,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView>, _
   @override
   void didUpdateWidget(ChangesView old) {
     super.didUpdateWidget(old);
+    follow(widget.changes.session, widget.of);
     // The session was made again under its name: what it changed is looked at again.
     if (!identical(old.changes, widget.changes)) {
       old.changes.removeListener(_settle);
@@ -418,7 +450,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView>, _
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([widget.changes, _remarks, find]),
+    listenable: Listenable.merge([widget.changes, _remarks, find, ...checking]),
     builder: (context, _) => _build(context),
   );
 
@@ -531,6 +563,8 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView>, _
                     ),
             ),
           ],
+          if (widget.onCheck case final f? when now.files.isNotEmpty)
+            AxButton(label: 'Have it checked', tone: AxTone.quiet, onPressed: f),
           if ((_failed ?? _said) case final w?)
             Semantics(
               liveRegion: true,
@@ -691,6 +725,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView>, _
     final n = words == null ? files.length : 0, shown = now.folded ? 0 : n;
     final head = <Widget>[
       ...widget.lead,
+      if (all != null) ...checked(),
       PanelHeading(
         switch (n) {
           0 => 'Changed files',
@@ -745,6 +780,14 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView>, _
     ];
     final tail = [
       if (commits) _commitBox(t, all, chosen),
+      if (all != null && PullPart.of(all))
+        PullPart(
+          now,
+          all,
+          draft: widget.draft,
+          agent: widget.agent,
+          key: ValueKey((now.session.id, now.shown ?? '', all.branch, 'pull')),
+        ),
       if (all?.repository ?? false)
         GitHistory(now, key: ValueKey((now.session.id, now.shown ?? ''))),
       if (widget.tail.isNotEmpty) const SizedBox(height: 10),
@@ -1064,8 +1107,12 @@ mixin _Remarks<W extends StatefulWidget> on State<W> {
     ];
   }
 
+  /// What others have found there.
+  List<DiffNote> noted(String path, List<DiffLine> shown) => const [];
+
   /// What stands under the lines of [path], as they are shown.
   List<DiffNote> notes(String path, List<DiffLine> shown) => [
+    ...noted(path, shown),
     for (final r in _remarks.all)
       if (r.path == path && !r.reads)
         DiffNote(
@@ -1086,6 +1133,65 @@ mixin _Remarks<W extends StatefulWidget> on State<W> {
   ];
 }
 
+/// What others found in the work that is shown (decision 0039): over the files, and under the lines
+/// it is about.
+mixin _Checked<W extends StatefulWidget> on _Remarks<W> {
+  Checks? _checks;
+
+  /// Which repository is shown; how one is led to a file, and to an agent.
+  String get checkedIn;
+  ScrollController get _scroll;
+  void openFor(String path);
+  double before(String path);
+  List<DiffLine> linesOf(String path);
+  ValueChanged<String>? get showsAgent;
+
+  void follow(SessionModel session, String? agent) {
+    if (identical(_checks?.session, session) && _checks?.agent == agent) return;
+    _checks?.dispose();
+    _checks = agent == null ? null : Checks(session, agent);
+  }
+
+  List<Listenable> get checking => [?_checks, told.$2.decided];
+
+  Future<void> _show(Finding f) async {
+    openFor(f.path);
+    await WidgetsBinding.instance.endOfFrame;
+    if (mounted) await reach(_scroll, before(f.path), () => f.at.currentContext);
+  }
+
+  List<Widget> checked() => [
+    for (final k in _checks?.of(checkedIn) ?? const <Check>[])
+      if (CheckPart.of(k, told.$2))
+        CheckPart(
+          k,
+          told.$2,
+          agent: told.$1,
+          onAgent: showsAgent == null ? null : () => showsAgent!(k.reviewer.id),
+          onShow: (f) => unawaited(_show(f)),
+          stands: (f) => f.about!.among(linesOf(f.path)) != null,
+          key: ValueKey((k.reviewer.id, 'check')),
+        ),
+  ];
+
+  @override
+  List<DiffNote> noted(String path, List<DiffLine> shown) => [
+    for (final k in _checks?.of(checkedIn) ?? const <Check>[])
+      for (final f in k.found)
+        if (f.path == path && f.about != null && !told.$2.decided.has(k, f))
+          // Where its lines are now. If they have changed since, it stands over the files alone.
+          if (f.about!.lines.isNotEmpty)
+            if (f.about!.among(shown) case final here?)
+              DiffNote(here, side: f.about!.side, FoundNote(k, f, told.$2, key: f.at)),
+  ];
+
+  @override
+  void dispose() {
+    _checks?.dispose();
+    super.dispose();
+  }
+}
+
 /// What an agent has changed in its own copy of the folder, and what of it is brought in. Nothing is,
 /// unless it is pressed here.
 class CopyView extends StatefulWidget {
@@ -1098,7 +1204,13 @@ class CopyView extends StatefulWidget {
     this.lead = const [],
     this.tail = const [],
     this.onRead,
+    this.onCheck,
+    this.onAgent,
   });
+
+  /// Has another look over what it changed; and shows an agent.
+  final VoidCallback? onCheck;
+  final ValueChanged<String>? onAgent;
   final List<Widget> lead, tail;
 
   /// A file of the copy is to be read, by its path in it.
@@ -1113,7 +1225,8 @@ class CopyView extends StatefulWidget {
   State<CopyView> createState() => _CopyViewState();
 }
 
-class _CopyViewState extends State<CopyView> with _Remarks<CopyView>, _Finds<CopyView> {
+class _CopyViewState extends State<CopyView>
+    with _Remarks<CopyView>, _Finds<CopyView>, _Checked<CopyView> {
   @override
   late final find = FindInDiff(
     isOpen: (p) => !_shut.contains(p),
@@ -1144,7 +1257,20 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView>, _Finds<Cop
   String? _problem, _said;
   bool _busy = false, _again = false, _leaving = false, _wasAtWork = false;
   final _shut = <String>{};
+  @override
   final _scroll = ScrollController();
+
+  @override
+  String get checkedIn => '';
+  @override
+  ValueChanged<String>? get showsAgent => widget.onAgent;
+  @override
+  void openFor(String path) => setState(() => _shut.remove(path));
+  @override
+  double before(String path) =>
+      max(0, _all?.files.indexWhere((f) => f.path == path) ?? 0) * _Remarks._rowHeight;
+  @override
+  List<DiffLine> linesOf(String path) => _diffs[path]?.lines ?? const [];
 
   /// What is said stands first.
   void _up() {
@@ -1160,6 +1286,7 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView>, _Finds<Cop
   @override
   void initState() {
     super.initState();
+    follow(widget.session, widget.agent.id);
     widget.agent.addListener(_changed);
     _wasAtWork = _atWork;
     unawaited(_look());
@@ -1168,6 +1295,7 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView>, _Finds<Cop
   @override
   void didUpdateWidget(CopyView old) {
     super.didUpdateWidget(old);
+    follow(widget.session, widget.agent.id);
     if (identical(old.agent, widget.agent)) return;
     // The session was made again under its name: the agent heard from is the new one.
     old.agent.removeListener(_changed);
@@ -1329,7 +1457,7 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView>, _Finds<Cop
       children: [
         Expanded(
           child: ListenableBuilder(
-            listenable: Listenable.merge([_remarks, find]),
+            listenable: Listenable.merge([_remarks, find, ...checking]),
             builder: (context, _) => finding(_list(context, all, files, words, only)),
           ),
         ),
@@ -1404,6 +1532,7 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView>, _Finds<Cop
     }
     final head = <Widget>[
       ...widget.lead,
+      ...checked(),
       PanelHeading(
         files.isEmpty
             ? '${widget.agent.name}\'s copy'
@@ -1411,6 +1540,8 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView>, _Finds<Cop
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (widget.onCheck case final f? when files.isNotEmpty)
+              AxButton(label: 'Have it checked', tone: AxTone.quiet, size: 26, onPressed: f),
             if (files.isNotEmpty) ...[
               findKey,
               DiffMenu(

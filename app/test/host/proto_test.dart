@@ -9,6 +9,7 @@ import 'package:axiom/host/git.dart';
 import 'package:axiom/host/gone.dart';
 import 'package:axiom/host/link.dart';
 import 'package:axiom/host/proto.dart';
+import 'package:axiom/host/pulls.dart';
 import 'package:axiom/host/schedule.dart';
 import 'package:axiom/host/search.dart';
 import 'package:axiom/host/session_model.dart';
@@ -102,6 +103,35 @@ void main() {
     );
     expect(gone.only, isEmpty);
     expect(messages.whereType<Fault>().last.words, deletedWords);
+  });
+
+  test('a pull request arrives', () {
+    final look = PullLook.decode(answer(90)! as Json);
+    expect([look.on, look.branch], ['acme/app', 'fix/cache']);
+    final p = look.pull!;
+    expect(
+      [p.number, p.state, p.draft, p.conflicts, p.cut],
+      [12, PullState.open, true, true, true],
+    );
+    expect(
+      [p.url, p.title, p.base, p.head],
+      ['https://github.com/acme/app/pull/12', 'Forget what is old', 'main', 'abc'],
+    );
+    expect(
+      [for (final c in p.checks) (c.name, c.state, c.url)],
+      [
+        ('CI / test', CheckState.failed, 'https://github.com/acme/app/runs/1'),
+        ('lint', CheckState.skipped, null),
+      ],
+    );
+    final c = p.comments.single;
+    expect(
+      [c.id, c.author, c.at, c.path, c.line, c.body],
+      ['5', 'bob', '2026-12-22T03:00:00Z', 'a.txt', 3, 'Too late.'],
+    );
+    expect(PullLook.decode(answer(91)! as Json).pull, isNull);
+    final opened = PullOpened.decode(answer(92)! as Json);
+    expect([opened.number, opened.url], [13, 'https://github.com/acme/app/pull/13']);
   });
 
   test('how sessions are arranged arrives', () {
@@ -365,10 +395,11 @@ void main() {
     expect(sc.text, '\$ red\n');
     final ch = Changes.decode(result(17)! as Json);
     expect(
-      [ch.branch, ch.files.single.digest, ch.repositories, ch.upstream],
+      [ch.branch, ch.files.single.digest, ch.files.single.kept, ch.repositories, ch.upstream],
       [
         'topic',
         'd1',
+        'it is protected',
         ['', 'api'],
         'origin/topic',
       ],

@@ -37,7 +37,7 @@ use crate::{
     peers,
     programs::{Programs, Said},
     prompts::{self, Before},
-    questions, quota, replay, report, repos,
+    pulls, questions, quota, replay, report, repos,
     said::{self, Deed, Word},
     schedules::{self, Schedules},
     session::{Joined, Opened, Refused, Say, Session, encode, lines},
@@ -1131,7 +1131,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// Done to its end, also when who asked is gone.
-async fn to_its_end<F>(
+pub(crate) async fn to_its_end<F>(
     st: &Arc<State>,
     f: impl FnOnce(Arc<State>) -> F + Send + 'static,
 ) -> Result<Value, WireError>
@@ -1234,6 +1234,8 @@ fn slow(c: &Call) -> bool {
             | Call::GitPull { .. }
             | Call::GitFetch { .. }
             | Call::GitSwitch { .. }
+            | Call::PullLook { .. }
+            | Call::PullOpen { .. }
             | Call::CopyChanges { .. }
             | Call::CopyBring { .. }
             | Call::CopyBack { .. }
@@ -2613,6 +2615,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             to_its_end(st, |st| async move { repos::switch(&st, session, repository, to).await })
                 .await
         }
+        c @ (Call::PullLook { .. } | Call::PullOpen { .. }) => pulls::handle(st, c).await,
         Call::GitBranches { session, repository } => {
             let folder = workspace(st, &session).await?;
             value(changes::branches(&st.agents, &session, folder, repository).await?)

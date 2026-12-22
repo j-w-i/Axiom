@@ -457,6 +457,7 @@ fn main() -> Result<(), serde_json::Error> {
                     path: "a.rs".into(),
                     what: "changed".into(),
                     digest: Some("d1".into()),
+                    kept: Some("it is protected".into()),
                 }],
                 diff: "--- a.rs\n+++ a.rs\n".into(),
                 whole: false,
@@ -1082,6 +1083,55 @@ fn main() -> Result<(), serde_json::Error> {
                     }],
                 },
             }],
+        },
+        Message::Ok {
+            id: 90,
+            result: serde_json::to_value(PullLook {
+                on: "acme/app".into(),
+                branch: "fix/cache".into(),
+                pull: Some(Pull {
+                    number: 12,
+                    url: "https://github.com/acme/app/pull/12".into(),
+                    title: "Forget what is old".into(),
+                    state: PullState::Open,
+                    draft: true,
+                    base: "main".into(),
+                    head: "abc".into(),
+                    conflicts: true,
+                    checks: vec![
+                        PullCheck {
+                            name: "CI / test".into(),
+                            state: CheckState::Failed,
+                            url: Some("https://github.com/acme/app/runs/1".into()),
+                        },
+                        PullCheck { name: "lint".into(), state: CheckState::Skipped, url: None },
+                    ],
+                    comments: vec![PullComment {
+                        id: "5".into(),
+                        author: "bob".into(),
+                        at: "2026-12-22T03:00:00Z".into(),
+                        path: Some("a.txt".into()),
+                        line: Some(3),
+                        body: "Too late.".into(),
+                    }],
+                    cut: true,
+                }),
+            })?,
+        },
+        Message::Ok {
+            id: 91,
+            result: serde_json::to_value(PullLook {
+                on: "acme/app".into(),
+                branch: "topic".into(),
+                pull: None,
+            })?,
+        },
+        Message::Ok {
+            id: 92,
+            result: serde_json::to_value(PullOpened {
+                number: 13,
+                url: "https://github.com/acme/app/pull/13".into(),
+            })?,
         },
     ] {
         println!("{}", serde_json::to_string(&m)?);

@@ -194,6 +194,19 @@ impl T {
             files: files.iter().map(|p| self.seen(p)).collect(),
         }
     }
+    /// What has changed, and whether it is kept from models, by path.
+    async fn kept(&mut self, repository: Option<&str>) -> Vec<(String, bool)> {
+        let call = Call::Changes {
+            session: self.s.clone(),
+            repository: repository.map(str::to_owned),
+            against: None,
+            base: false,
+        };
+        let c: Changes = serde_json::from_value(self.c.call(call).await.unwrap()).unwrap();
+        let mut all: Vec<_> = c.files.into_iter().map(|f| (f.path, f.kept.is_some())).collect();
+        all.sort();
+        all
+    }
     async fn suggest(&mut self, files: &[&str]) -> Result<Suggested, WireError> {
         let call = self.message(files);
         match self.c.call(call).await {
@@ -408,6 +421,11 @@ async fn what_is_protected_or_kept_is_not_sent() {
     assert!(left[1].0 == ".env.local" && left[1].1.contains("rules"), "{left:?}");
     assert!(left[2].0 == ".aws/credentials" && left[2].1.contains("protected"), "{left:?}");
     assert!(!t.audit().await[0].contains(".envrc"));
+    // A person sees that they have changed, and which of them no model is given.
+    let kept = t.kept(None).await;
+    let no: Vec<&str> = kept.iter().filter(|k| k.1).map(|k| k.0.as_str()).collect();
+    assert_eq!(no, [".aws/credentials", ".axiom/policy.toml", ".env.local", ".envrc"]);
+    assert!(kept.contains(&("a.txt".into(), false)), "{kept:?}");
     // Only what may not be sent: nobody is asked.
     let e = t.suggest(&[".envrc", ".env.local"]).await.unwrap_err();
     assert!(e.message.contains("may be sent"), "{e:?}");
@@ -431,6 +449,8 @@ async fn what_is_protected_or_kept_is_not_sent() {
     assert!(sent.contains("+open") && !sent.contains("SECRET-FOUR"), "{sent}");
     let left: Vec<&str> = got.left.iter().map(|l| l.path.as_str()).collect();
     assert_eq!(left, ["secret.txt"]);
+    let kept = t.kept(Some("sub")).await;
+    assert_eq!(kept, [("open.txt".into(), false), ("secret.txt".into(), true)]);
 }
 
 /// A file chosen where a folder was brings in nothing of what the folder held.

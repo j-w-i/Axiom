@@ -223,7 +223,7 @@ class _StartPageState extends State<StartPage> {
                 advanced: [if (PrefsScope.of(context).harnesses) _harness()],
                 onModels: widget.onAccounts,
               ),
-            if (!own || all.isNotEmpty)
+            if (!d.onlyReads && (!own || all.isNotEmpty))
               AccessKey(
                 d.access,
                 can: d.can,

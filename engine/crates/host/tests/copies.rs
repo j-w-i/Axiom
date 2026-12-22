@@ -335,7 +335,11 @@ async fn an_agent_works_apart_and_a_person_brings_it_in() {
     );
     let diff = file(&c, "a.txt").diff.clone().unwrap();
     assert!(diff.contains("-one and not committed\n+agent\n"), "{diff}");
-    assert!(c.files.iter().all(|f| !f.clash && f.never.is_none() && f.others.is_empty()));
+    assert!(
+        c.files
+            .iter()
+            .all(|f| !f.clash && f.never.is_none() && f.kept.is_none() && f.others.is_empty())
+    );
 
     let r = t.bring(&a, &["a.txt", "b.txt", "new/n.txt"]).await;
     assert_eq!(r, json!({"brought": ["a.txt", "b.txt", "new/n.txt"], "left": []}));
@@ -416,6 +420,7 @@ async fn what_is_shown_is_what_is_brought_in() {
         let call = Call::CopyChanges { session: t.s.clone(), agent: a.clone() };
         serde_json::from_value(t.c.call(call).await.unwrap()).unwrap()
     };
+    assert!(file(&c, ".envrc").kept.as_ref().is_some_and(|w| w.contains("protected")));
     let digest = c.files.iter().find(|f| f.path == "a.txt").unwrap().digest.clone().unwrap();
     // Changed after it was shown; another digest; none; a name that is not below the folder. What
     // the folder has is as it was shown.

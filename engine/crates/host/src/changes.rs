@@ -368,6 +368,12 @@ pub async fn changes(
     .map_err(|e| bad(e.to_string()))??;
     let none = Changes { repositories: found, ..Changes::default() };
     let repository = shown.clone();
+    // A repository inside the folder is held to the folder's rules as well as to its own.
+    let holds = {
+        let (a, w, id) = (agents.clone(), workspace.clone(), AgentId(format!("git_{}", session.0)));
+        let site = tokio::task::spawn_blocking(move || a.looking(&w, &id));
+        site.await.map_err(|e| bad(e.to_string()))??
+    };
     let Some(git) = looking_at(agents, session, workspace, repository).await? else {
         return Ok(none);
     };
@@ -435,19 +441,31 @@ pub async fn changes(
     // What each is now, so that a commit takes it as it was shown.
     let (root, paths) =
         (git.site.workspace.clone(), files.iter().map(|f| f.path.clone()).collect::<Vec<_>>());
-    let digests = tokio::task::spawn_blocking(move || {
-        paths.iter().map(|p| digest_now(&root, p).ok().flatten()).collect::<Vec<_>>()
+    let site = git.site;
+    let (digests, site) = tokio::task::spawn_blocking(move || {
+        let of = |p: &String| {
+            // One that cannot be judged is kept.
+            let kept = match site.workspace.join(p) {
+                Ok(at) => {
+                    not_sent(&site, p, &at).or_else(|| (!holds.reads(&at)).then(|| KEPT.to_owned()))
+                }
+                Err(e) => Some(e.to_string()),
+            };
+            (digest_now(&root, p).ok().flatten(), kept)
+        };
+        let all = paths.iter().map(of).collect::<Vec<_>>();
+        (all, site)
     })
     .await
     .map_err(|e| bad(e.to_string()))?;
-    for (f, d) in files.iter_mut().zip(digests) {
+    for (f, (d, kept)) in files.iter_mut().zip(digests) {
         f.digest = d;
+        f.kept = kept;
     }
     let (remote, remote_url) = match remote {
         Some((r, u)) => (Some(r), u),
         None => (None, None),
     };
-    let site = git.site;
     let (more, rest) = tokio::task::spawn_blocking(move || new_files(&site, untracked))
         .await
         .map_err(|e| bad(e.to_string()))?;
@@ -689,7 +707,7 @@ fn status(s: &[u8]) -> (Option<String>, Vec<Changed>, Vec<String>) {
         if xy[0] == b'?' {
             untracked.push(path.clone());
         }
-        files.push(Changed { path, what: what.into(), digest: None });
+        files.push(Changed { path, what: what.into(), digest: None, kept: None });
     }
     (branch, files, untracked)
 }
@@ -822,7 +840,7 @@ async fn out(git: &Git) -> Result<Out, WireError> {
 }
 
 /// The name of a branch that is to be made.
-fn branch_name(b: &str) -> Result<(), WireError> {
+pub fn branch_name(b: &str) -> Result<(), WireError> {
     revision(b)?;
     if b == "HEAD" || b.contains(['^', '~', '{', '}', '@']) {
         return Err(bad("that is no name of a branch"));
@@ -978,15 +996,17 @@ pub struct ForMessage {
     pub subjects: Vec<String>,
 }
 
+const KEPT: &str = "Axiom or the folder's rules keep it from agents";
+
 /// Why a file of the folder is not sent to a model: what Axiom or the folder's rules keep from
 /// agents, or what is protected (SI-11), which can hold what signs someone in. `None`: it may be.
-fn not_sent(site: &Site, path: &str, at: &Place) -> Option<String> {
+pub fn not_sent(site: &Site, path: &str, at: &Place) -> Option<String> {
     // Of its names below the folder: what the folder is in is not the person's choice here.
     let protected = path.split(['/', '\\']).find_map(axiom_policy::paths::protected_name);
     if let Some(why) = protected {
         return Some(format!("it is protected: {why}"));
     }
-    (!site.reads(at)).then(|| "Axiom or the folder's rules keep it from agents".to_owned())
+    (!site.reads(at)).then(|| KEPT.to_owned())
 }
 
 /// The diff of the files a person chose, each as they saw it, and the last subjects, for a model
@@ -1024,9 +1044,7 @@ pub async fn for_message(
             return Err(bad(format!("{} has changed since you saw it: look again", f.path)));
         }
         let at = crate::files::below(&root, &f.path)?;
-        let kept = || {
-            (!top.reads(&at)).then(|| "Axiom or the folder's rules keep it from agents".to_owned())
-        };
+        let kept = || (!top.reads(&at)).then(|| KEPT.to_owned());
         match not_sent(&git.site, &f.path, &at).or_else(kept) {
             Some(why) => left.push(NotSent { path: f.path.clone(), why }),
             None => sent.push(f.path.clone()),
@@ -1404,6 +1422,36 @@ pub async fn remote_words(
     };
     let (remote, url, on, to) = talking(&git, out.file).await?;
     Ok(format!("{on} to {to} of {remote} ({url})"))
+}
+
+/// The branch that is out, and how it stands at its remote.
+pub struct Sent {
+    pub on: String,
+    /// The branch of the remote's it is sent to.
+    pub to: String,
+    pub remote: String,
+    pub url: String,
+    /// So many of its commits are not there, as far as is known here; none if it is not there.
+    pub ahead: Option<u32>,
+}
+
+/// Nothing is asked of the remote for it.
+pub async fn sent(
+    agents: &std::sync::Arc<Agents>,
+    session: &SessionId,
+    workspace: String,
+    repository: Option<String>,
+) -> Result<Sent, WireError> {
+    let Some(git) = looking_at(agents, session, workspace, repository).await? else {
+        return Err(bad("the folder is not a git repository"));
+    };
+    let on = out(&git).await?.branch;
+    let on = on.filter(|b| revision(b).is_ok()).ok_or_else(|| bad("no branch is out"))?;
+    let (remote, url) =
+        remote_of(&git, Some(&on)).await?.ok_or_else(|| bad("the repository has no remote"))?;
+    let to = sent_to(&git, &on).await?;
+    let (_, ahead, _) = upstream(&git, Some(&on), Some(&remote)).await?;
+    Ok(Sent { on, to, remote, url: url.unwrap_or_default(), ahead })
 }
 
 /// Sends the branch that is out, as a fast-forward only.

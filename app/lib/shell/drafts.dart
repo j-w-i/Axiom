@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 import '../patterns/ask_card.dart';
 import '../patterns/completion.dart';
 import 'attach.dart';
+import 'check.dart' show Decided;
 import 'drafts_file.dart';
 import 'remarks.dart';
 
@@ -24,6 +25,9 @@ class Draft {
 
   /// Files that go with it. Not kept when the window closes.
   final enclosed = Enclosures();
+
+  /// What became of what others found in the agent's work.
+  final decided = Decided();
   String? _said, _key;
   List<String> _with = const [];
 
@@ -131,6 +135,7 @@ class Draft {
     focus.dispose();
     remarks.dispose();
     enclosed.dispose();
+    decided.dispose();
   }
 }
 

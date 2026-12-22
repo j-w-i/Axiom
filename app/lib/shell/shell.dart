@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 
 import '../host/filled.dart';
 import '../host/host_store.dart';
+import '../host/link.dart';
 import '../host/proto.dart';
 import '../host/search.dart';
 import '../host/schedule.dart';
@@ -40,6 +41,7 @@ import 'diagnostics.dart';
 import 'bring.dart';
 import 'browser.dart';
 import 'changes.dart';
+import 'check.dart';
 import 'drafts.dart';
 import 'drafts_file.dart';
 import 'drop.dart';
@@ -84,7 +86,7 @@ class Shell extends StatefulWidget {
 }
 
 /// What the display shows.
-enum _View { work, start, agent, accounts, settings, schedules, schedule, bring, usage }
+enum _View { work, start, agent, check, accounts, settings, schedules, schedule, bring, usage }
 
 class _ShellState extends State<Shell> with WidgetsBindingObserver {
   String? _agent;
@@ -214,6 +216,61 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   /// Another agent for a session, while it is set up.
   StartDraft? _more;
+
+  /// One that is to check another's work, beside it: what was written for either is kept.
+  CheckDraft? _checks;
+
+  /// Has another agent look over what [a] did, as it is now: in its copy, or in the folder as the
+  /// panel compares it.
+  void _check(SessionModel m, AgentModel a) => _do('It cannot be checked', () async {
+    final Work w;
+    if (a.apart) {
+      final c = await widget.store.copyChanges(m.id, a.id);
+      w = Work(
+        a.id,
+        a.name,
+        Work.toldTo(a),
+        [
+          for (final f in c.files)
+            if (f.kept == null) ?f.diff,
+        ].join('\n'),
+        [for (final f in c.files) f.path],
+        whole: c.whole,
+        apart: true,
+      );
+    } else {
+      final now = _changesOf(m);
+      await now.look();
+      final c = now.all;
+      if (c == null || now.problem != null) throw LinkClosed(now.problem ?? 'nothing is known');
+      w = Work(
+        a.id,
+        a.name,
+        Work.toldTo(a),
+        // What is protected or kept from agents goes to no model: it is named.
+        Work.only(c.diff, {
+          for (final f in c.files)
+            if (f.kept == null) f.path,
+        }),
+        [for (final f in c.files) f.path],
+        repository: now.shown ?? '',
+        whole: c.whole,
+      );
+    }
+    if (!mounted || !identical(m, widget.store.current)) return;
+    if (w.files.isEmpty) throw const LinkClosed('nothing has changed');
+    final was = _checks;
+    _checks = CheckDraft(
+      widget.store,
+      w,
+      into: m.id,
+      by: a.execution.harness,
+      names: {for (final x in m.agents.values) x.name},
+    )..folder.text = m.workspace ?? '';
+    _show(_View.check);
+    // It is on the screen for this frame still.
+    if (was != null) WidgetsBinding.instance.addPostFrameCallback((_) => was.dispose());
+  });
 
   void _addAgent(String session) {
     if (_more?.into != session) {
@@ -541,6 +598,14 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
           detail: oneLine(literal(a.name), 40),
           icon: AxIcon.chat,
         ),
+      if (m.agents[_agent] ?? m.agents.values.firstOrNull case final a?
+          when m.workspace != null && a.access != null && !a.loop)
+        Found(
+          'Have the work of ${oneLine(literal(a.name), 40)} checked',
+          () => _check(m, a),
+          detail: 'by another agent',
+          icon: AxIcon.search,
+        ),
       if (m.workspace != null)
         Found(
           'Add an agent',
@@ -785,6 +850,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     _drafts.dispose();
     _start.dispose();
     _more?.dispose();
+    _checks?.dispose();
     _planned?.dispose();
     _changed?.dispose();
     super.dispose();
@@ -863,6 +929,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
             final page = switch (view) {
               _View.start => 'New session',
               _View.agent => 'New agent',
+              _View.check => 'New check',
               _View.accounts => 'Accounts',
               _View.settings => 'Settings',
               _View.schedules => 'Schedules',
@@ -920,6 +987,16 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                 key: ObjectKey(_more),
                 onStarted: (_) => setState(() {
                   _agent = _more!.last;
+                  _view = _View.work;
+                }),
+                onAccounts: () => _show(_View.accounts),
+                onCancel: _back,
+              ),
+              _ when _view == _View.check && _checks?.into == s.current?.id => StartPage(
+                _checks!,
+                key: ObjectKey(_checks),
+                onStarted: (_) => setState(() {
+                  _agent = _checks!.last;
                   _view = _View.work;
                 }),
                 onAccounts: () => _show(_View.accounts),
@@ -1001,6 +1078,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                 small: narrow,
                 onAgain: () => _do('The session could not be opened', () => s.open(m.id)),
                 onStop: (run) => _do('It could not be stopped', () => s.cancel(m.id, run)),
+                onCheck: (a) => _check(m, a),
                 onAgent: (id) => setState(() => _agent = id),
               ),
               _ => _Word('Choose a session', action: ('New session', () => _startIn(null))),
@@ -1048,6 +1126,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                                         onLeave: switch (_view) {
                                           _View.start when s.current != null => _back,
                                           _View.agent ||
+                                          _View.check ||
                                           _View.schedules ||
                                           _View.settings ||
                                           _View.usage ||
@@ -1992,6 +2071,7 @@ class _Display extends StatelessWidget {
     required this.drafts,
     required this.onAgain,
     required this.onStop,
+    required this.onCheck,
     required this.onAgent,
     required this.changes,
     required this.look,
@@ -2042,6 +2122,9 @@ class _Display extends StatelessWidget {
   final Desk desk;
   final Drafts drafts;
   final ValueChanged<String> onStop;
+
+  /// Another is to look over what an agent did.
+  final ValueChanged<AgentModel> onCheck;
   final SessionModel session;
   final String? agent;
   final bool stale;
@@ -2331,6 +2414,8 @@ class _Display extends StatelessWidget {
                             lead: lead,
                             tail: tail,
                             onRead: (p) => onPath(p, null, a.id),
+                            onCheck: stale ? null : () => onCheck(a),
+                            onAgent: onAgent,
                             key: ValueKey((session.id, a.id)),
                           )
                         : ChangesView(
@@ -2340,6 +2425,9 @@ class _Display extends StatelessWidget {
                             lead: lead,
                             tail: tail,
                             onRead: (p) => onPath(p, null, null),
+                            of: a.id,
+                            onCheck: stale || a.loop ? null : () => onCheck(a),
+                            onAgent: onAgent,
                             key: ValueKey(session.id),
                           ),
                   ),

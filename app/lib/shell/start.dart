@@ -287,6 +287,12 @@ class StartDraft extends ChangeNotifier {
   String get to => 'to begin';
   String get doing => 'Starting';
 
+  /// It is held to reading, and that is no choice.
+  bool get onlyReads => false;
+
+  /// What it is told first.
+  String get told => say.text.trim();
+
   /// What is set over the words besides a name.
   Widget? over(BuildContext context) => null;
   final say = TextEditingController(), folder = TextEditingController();
@@ -584,7 +590,7 @@ class StartDraft extends ChangeNotifier {
     });
     try {
       final files = enclosed.all, names = await enclosed.names(files);
-      final text = say.text.trim(), where = wholePath(folder.text.trim());
+      final text = told, where = wholePath(folder.text.trim());
       // As it was when Start was pressed.
       final trusted = this.trusted, x = execution(c);
       final as = [harness, '$trusted', '$worksApart'].join('\n');

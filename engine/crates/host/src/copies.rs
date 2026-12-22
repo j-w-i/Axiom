@@ -437,6 +437,7 @@ pub async fn shown(
             copy::changes(&own.folder, &own.copy, &known.files, FILES, stop).map_err(words)
         };
         let mine = look(&own, &known)?;
+        let site = a.looking(&own.folder.to_string(), &agent)?;
         let mut others: Vec<(String, BTreeSet<String>)> = Vec::new();
         for (id, s) in all.iter().filter(|o| o.0 != agent && o.1.apart.is_some()) {
             // One that cannot be looked at keeps nothing of this one from being shown.
@@ -457,7 +458,13 @@ pub async fn shown(
             };
             let names = others.iter().filter(|o| o.1.contains(&c.path)).map(|o| o.0.clone());
             let digest = c.is.as_ref().map(|i| i.digest.clone());
+            // By the folder's rules, whoever it is for. One that cannot be judged is kept.
+            let kept = match own.folder.join(&c.path) {
+                Ok(at) => changes::not_sent(&site, &c.path, &at),
+                Err(e) => Some(e.to_string()),
+            };
             files.push(CopyFile {
+                kept,
                 what: what.into(),
                 run: c.is.as_ref().is_some_and(|i| i.run),
                 there: c.there.map(|i| i.digest),
