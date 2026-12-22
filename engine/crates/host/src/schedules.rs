@@ -39,12 +39,15 @@ pub const LATE: Duration = Duration::from_secs(6 * 3600);
 const OFTEN: u32 = 15;
 const SELDOM: u32 = 30 * 24 * 60;
 const NAME: usize = 100;
+/// As encoded in JSON: all of them are one answer.
 const TEXT: usize = 64 * 1024;
 /// Of what went wrong.
 const WORDS: usize = 500;
 /// Failures in a row that turn it off.
 const FAILURES: u8 = 3;
 const MINUTE: u64 = 60 * 1000;
+/// Minutes.
+const OF_DAY: u16 = 24 * 60;
 const DAY: u64 = 24 * 60 * MINUTE;
 /// How far back times that went by are counted.
 const COUNTED: u64 = 366 * DAY;
@@ -70,6 +73,9 @@ impl Clock for SystemClock {
 /// When it is `minute` of `day`: the first time if that comes twice, and the first minute there is
 /// after it if it does not come.
 fn moment(zone: &TimeZone, day: Date, minute: u16) -> Option<u64> {
+    if minute >= OF_DAY {
+        return None;
+    }
     let (h, m) = (i8::try_from(minute / 60).ok()?, i8::try_from(minute % 60).ok()?);
     let a = zone.to_ambiguous_timestamp(day.at(h, m, 0, 0));
     let gap = matches!(a.offset(), AmbiguousOffset::Gap { .. });
@@ -140,7 +146,7 @@ fn last(when: &When, zone: &TimeZone, anchor: u64, after: u64, now: u64) -> Opti
 
 fn checked(when: &mut When) -> Result<(), WireError> {
     let of_day = |m: u16| match m {
-        0..1440 => Ok(()),
+        0..OF_DAY => Ok(()),
         _ => Err(bad("a minute of the day is 0 to 1439")),
     };
     match when {
@@ -235,6 +241,11 @@ impl Kept {
     }
 }
 
+/// Whether what it started is at work, or waits.
+fn open(t: &Turn) -> bool {
+    t.came == Came::Started && t.outcome.is_none()
+}
+
 /// One that is to be started now, and has been written down as such.
 #[derive(Debug)]
 pub struct Due {
@@ -245,11 +256,6 @@ pub struct Due {
 }
 
 pub struct Schedules {
-/// Whether what it started is at work, or waits.
-fn open(t: &Turn) -> bool {
-    t.came == Came::Started && t.outcome.is_none()
-}
-
     file: PathBuf,
     clock: Arc<dyn Clock>,
     all: Mutex<Vec<Kept>>,
@@ -296,11 +302,6 @@ impl Schedules {
         let r = f(&mut then)?;
         self.write(&then)?;
         *all = then;
-        let on = all.iter().any(|k| k.info.on);
-        drop(all);
-        self.on.send_if_modified(|was| std::mem::replace(was, on) != on);
-        self.changed.notify_one();
-    }
         self.told(all);
         Ok(r)
     }
@@ -311,6 +312,11 @@ impl Schedules {
     }
 
     fn told(&self, all: MutexGuard<'_, Vec<Kept>>) {
+        let on = all.iter().any(|k| k.info.on);
+        drop(all);
+        self.on.send_if_modified(|was| std::mem::replace(was, on) != on);
+        self.changed.notify_one();
+    }
 
     fn one<'a>(all: &'a mut [Kept], id: &str) -> Result<&'a mut Kept, WireError> {
         let none = || WireError::new(ErrorCode::NotFound, "no such schedule");
@@ -336,7 +342,7 @@ impl Schedules {
     ) -> Result<ScheduleInfo, WireError> {
         plain(&what.name, NAME, "a schedule's name")?;
         what.name = what.name.trim().to_owned();
-        if what.text.trim().is_empty() || what.text.len() > TEXT {
+        if what.text.trim().is_empty() || limits::text_len(&what.text) > TEXT {
             return Err(bad("what is said has between 1 byte and 64 KiB"));
         }
         checked(&mut what.when)?;
@@ -475,13 +481,13 @@ impl Schedules {
         if let Err(e) = self.write(&all) {
             log::note(format!("schedules: {}", e.message));
         }
+        self.told(all);
     }
 
     /// The turn of `d` in what is kept of it.
     fn turn_of<'a>(k: &'a mut Kept, d: &Due) -> Option<&'a mut Turn> {
         k.info.past.iter_mut().find(|t| t.at == d.at && t.came == Came::Started)
     }
-        self.told(all);
 }
 
 const MOVED: &str = "Another folder is at its path now, or none.";

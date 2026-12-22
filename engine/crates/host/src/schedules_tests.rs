@@ -388,3 +388,28 @@ fn an_end_that_cannot_be_written_down_is_an_end() {
     t.again();
     assert_eq!(t.past(), [(Came::Started, Some(Outcome::Completed), 0)]);
 }
+
+/// All of them fit in one answer, whatever is in them.
+#[test]
+fn the_list_is_an_answer() {
+    let t = T::new("2026-12-22T08:00");
+    let what = |n| Schedule { text: "\u{1b}".repeat(n), ..t.what(daily(9, 0, &[])) };
+    assert!(t.all.set(None, what(TEXT), true).is_err());
+    for _ in 0..MOST {
+        t.all.set(None, what(TEXT / 6), true).unwrap();
+    }
+    assert!(serde_json::to_string(&t.all.list()).unwrap().len() < axiom_proto::MAX_LINE / 2);
+}
+
+/// A file that somebody else wrote.
+#[test]
+fn a_time_there_is_not_never_comes() {
+    let mut t = T::new("2026-12-22T08:00");
+    t.set(daily(9, 0, &[]));
+    let file = t.dir.path().join("schedules.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("\"minute\": 540", "\"minute\": 1500")).unwrap();
+    t.again();
+    assert_eq!(t.all.list()[0].next, None);
+    assert!(t.all.due().unwrap().is_empty());
+}
