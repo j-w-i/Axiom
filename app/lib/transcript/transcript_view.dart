@@ -13,6 +13,7 @@ import '../ui/icons.dart';
 import '../ui/press.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
+import 'afterwards.dart';
 import 'inline.dart';
 import 'markdown.dart';
 import 'safe_text.dart';
@@ -663,7 +664,7 @@ class _EndPosition extends ScrollPositionWithSingleContext {
   }
 }
 
-/// How the run ended, if not well.
+/// How the run ended; if well, what it changed and what it ran after that.
 class _Ending extends StatelessWidget {
   const _Ending(this.agent);
   final AgentModel agent;
@@ -676,7 +677,7 @@ class _Ending extends StatelessWidget {
       Outcome.cancelled => 'Stopped.',
       _ => null,
     };
-    if (words == null) return const SizedBox.shrink();
+    if (words == null) return AfterwardsLine(agent);
     final failed = agent.ended == Outcome.failed;
     return Padding(
       padding: const EdgeInsets.only(top: 14),

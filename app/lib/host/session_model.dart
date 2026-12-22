@@ -16,6 +16,9 @@ class ItemModel extends ChangeNotifier {
   /// Bytes that were too many for the host to keep.
   final int argsCut;
   int resultCut = 0;
+
+  /// The events that began and ended it: what stands before what.
+  int beganSeq = 0, endedSeq = 0;
   Outcome? outcome;
   bool get open => outcome == null;
 
@@ -113,6 +116,9 @@ class AgentModel extends ChangeNotifier {
 
   /// How its last run ended, if it ended badly; what the provider or harness said.
   Outcome? ended;
+
+  /// Which run that was; null while one goes on, and before the first.
+  String? endedRun;
   String? error;
   final List<ItemModel> items = [];
 
@@ -240,6 +246,7 @@ class SessionModel extends ChangeNotifier {
           a
             ..run = run
             ..ended = null
+            ..endedRun = null
             ..error = null;
           touched.add(a);
         }
@@ -249,6 +256,7 @@ class SessionModel extends ChangeNotifier {
           a
             ..run = null
             ..ended = outcome
+            ..endedRun = run
             ..error = error == null ? null : visible(error);
           // Whatever its last state said, nothing of it runs any more.
           if (a.phase == AgentPhase.running || a.phase == AgentPhase.asking) {
@@ -275,7 +283,7 @@ class SessionModel extends ChangeNotifier {
           unknown++;
           return false;
         }
-        final i = ItemModel(item, agent, run, kind, name, args, argsCut: argsCut);
+        final i = ItemModel(item, agent, run, kind, name, args, argsCut: argsCut)..beganSeq = e.seq;
         _open[item] = i;
         a.items.add(i);
         a.last = i;
@@ -287,7 +295,9 @@ class SessionModel extends ChangeNotifier {
         }
       case final ItemEnded b:
         if (_open.remove(b.item) case final i?) {
-          i._end(b);
+          i
+            .._end(b)
+            ..endedSeq = e.seq;
           items.add(i);
           if (agents[i.agent] case final a?) touched.add(a);
         }
