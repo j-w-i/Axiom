@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../patterns/ask_card.dart';
 import '../patterns/completion.dart';
+import 'attach.dart';
 import 'drafts_file.dart';
 import 'remarks.dart';
 
@@ -19,7 +21,11 @@ class Draft {
 
   /// What is said about files and lines, and goes with it.
   final remarks = Remarks();
+
+  /// Files that go with it. Not kept when the window closes.
+  final enclosed = Enclosures();
   String? _said, _key;
+  List<String> _with = const [];
 
   /// It was sent, and the window went before it was answered: whether it was heard is not known here.
   bool _unsure = false;
@@ -30,8 +36,9 @@ class Draft {
   /// The name that saying [s] has: the same one if it is said again because nobody answered, so that
   /// it is heard once. [box]: what stays in the box until it is answered, where it is sent with more
   /// than was written there.
-  String keyFor(String s, {String? box}) {
-    if (s != _said) _key = freshKey();
+  String keyFor(String s, {String? box, List<String> with_ = const []}) {
+    if (s != _said || !listEquals(_with, with_)) _key = freshKey();
+    _with = with_;
     _said = s;
     _left = box;
     _away = true;
@@ -123,6 +130,7 @@ class Draft {
     problem.dispose();
     focus.dispose();
     remarks.dispose();
+    enclosed.dispose();
   }
 }
 
@@ -198,7 +206,7 @@ class Drafts {
     if (_all.length > most) {
       final old = _all.entries.take(_all.length - 1);
       // Words are kept in the file and come back with it; what is said about lines is not.
-      final free = old.where((e) => e.value.remarks.said.isEmpty);
+      final free = old.where((e) => e.value.remarks.said.isEmpty && e.value.enclosed.isEmpty);
       final drop =
           free.where((e) => e.value.text.text.isEmpty).firstOrNull ??
           free.firstOrNull ??

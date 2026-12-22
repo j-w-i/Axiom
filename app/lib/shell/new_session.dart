@@ -16,6 +16,7 @@ import '../ui/prefs.dart';
 import '../ui/press.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
+import 'attach.dart';
 import 'handed.dart';
 import 'model_picker.dart';
 import 'offers.dart';
@@ -64,6 +65,11 @@ class _StartPageState extends State<StartPage> {
   void dispose() {
     _name.dispose();
     super.dispose();
+  }
+
+  Future<void> _attach() async {
+    final paths = await chooseFiles();
+    if (mounted) d.enclosed.files(d.store, paths);
   }
 
   Future<bool> _start(Connection? c) async {
@@ -125,7 +131,19 @@ class _StartPageState extends State<StartPage> {
                   : other != null
                   ? 'Runs in ${other.name}. You approve each start.'
                   : 'Runs in the harness chosen in Settings. You approve each start.');
-    final ready = missing == null && !d.busy && !d.handed.held && (adds || filled(d.say));
+    final ready =
+        missing == null &&
+        !d.busy &&
+        !d.handed.held &&
+        (adds || filled(d.say) || !d.enclosed.isEmpty);
+    final files = EnclosedRow(
+      d.enclosed,
+      s,
+      onInline: (text) {
+        final was = d.say.text.trimRight();
+        d.say.text = was.isEmpty ? text : '$was\n\n$text';
+      },
+    );
     final page = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -146,7 +164,13 @@ class _StartPageState extends State<StartPage> {
           autofocus: d.names == null,
           high: 64,
           header: d.names == null
-              ? (HandedNote.of(d.handed) ? HandedNote(d.handed, busy: d.busy) : null)
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (HandedNote.of(d.handed)) HandedNote(d.handed, busy: d.busy),
+                    files,
+                  ],
+                )
               : Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -167,9 +191,12 @@ class _StartPageState extends State<StartPage> {
                       child: Hairline(),
                     ),
                     ?d.over(context),
+                    files,
                   ],
                 ),
           onSubmit: (_) => _start(chosen),
+          onAttach: d.attaches && !d.busy ? () => unawaited(_attach()) : null,
+          onLong: d.attaches && !d.busy ? (text) => d.enclosed.pasted(s, text) : null,
           leading: [
             if (own && all.isEmpty)
               AxButton(

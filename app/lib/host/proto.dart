@@ -14,6 +14,7 @@ export 'limits.dart';
 export 'terminal_modes.dart';
 export 'told.dart';
 
+part 'attached.dart';
 part 'prompts.dart';
 part 'questions.dart';
 
@@ -1159,6 +1160,7 @@ sealed class Body {
           j['args'],
           argsCut: j['args_cut'] as int? ?? 0,
           key: j['key'] as String?,
+          attached: Attached.all(j['with']),
         ),
         'item.delta' => ItemDelta(j['item']! as String, j['text']! as String),
         'item.ended' => ItemEnded(
@@ -1347,7 +1349,11 @@ class ItemStarted extends Body {
     this.args, {
     this.argsCut = 0,
     this.key,
+    this.attached = const [],
   });
+
+  /// Of what a person said: what they gave with it.
+  final List<Attached> attached;
 
   /// Of what a person said: the name their client gave it.
   final String? key;

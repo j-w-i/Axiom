@@ -15,6 +15,7 @@ import '../ui/marks.dart';
 import '../ui/overlay.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
+import 'attach.dart';
 import 'drafts.dart';
 import 'handed.dart';
 import 'offers.dart';
@@ -260,6 +261,7 @@ class StartDraft extends ChangeNotifier {
     for (final c in [say, folder, model, name]) {
       c.addListener(notifyListeners);
     }
+    enclosed.addListener(tell);
     folder.addListener(_folderNamed);
     model.addListener(_modelNamed);
   }
@@ -395,6 +397,12 @@ class StartDraft extends ChangeNotifier {
   /// Made already, if a later step failed: used, not made again.
   _Made? _made;
   final _prompt = Draft();
+
+  /// Files that go with the first words.
+  Enclosures get enclosed => _prompt.enclosed;
+
+  /// Whether they can.
+  bool get attaches => true;
 
   /// The agent that was made last.
   String? last;
@@ -575,13 +583,19 @@ class StartDraft extends ChangeNotifier {
       problem = null;
     });
     try {
+      final files = enclosed.all, names = await enclosed.names(files);
       final text = say.text.trim(), where = wholePath(folder.text.trim());
       // As it was when Start was pressed.
       final trusted = this.trusted, x = execution(c);
       final as = [harness, '$trusted', '$worksApart'].join('\n');
       var m = _made;
       if (m == null || m.folder != where || (m.agent != null && m.follows != as)) {
-        final session = into ?? await store.create(oneLine(text, 80), workspace: where);
+        final session =
+            into ??
+            await store.create(
+              oneLine(text.isEmpty && files.isNotEmpty ? files.first.name : text, 80),
+              workspace: where,
+            );
         m = _Made(session, where);
         _made = m;
       }
@@ -603,12 +617,16 @@ class StartDraft extends ChangeNotifier {
         m.how = how;
       }
       if (shown() && into == null) await store.open(m.session);
-      if (text.isNotEmpty) {
-        await store.prompt(m.session, m.agent!, text, key: _prompt.keyFor('${m.session} $text'));
+      if (text.isNotEmpty || names.isNotEmpty) {
+        final key = _prompt.keyFor('${m.session} $text', with_: names);
+        await (names.isEmpty
+            ? store.prompt(m.session, m.agent!, text, key: key)
+            : store.promptWith(m.session, m.agent!, text, names, key: key));
       }
       last = m.agent;
       _made = null;
       _prompt.heard();
+      enclosed.sent(files);
       say.clear();
       name.clear();
       return m.session;

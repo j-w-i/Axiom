@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 
 import '../host/proto.dart';
 import '../host/session_model.dart';
+import '../patterns/attached.dart';
 import '../patterns/highlight.dart';
 import '../patterns/languages.dart';
 import '../patterns/transcript_parts.dart';
@@ -24,6 +25,8 @@ import 'links.dart';
 import 'markdown.dart';
 import 'safe_text.dart';
 import 'taking.dart';
+
+export '../patterns/attached.dart' show bytesOf;
 
 /// A row: one closed block, or the end of a passage: its last blocks and the work that followed it.
 class TranscriptRow {
@@ -887,6 +890,7 @@ class _RowView extends StatelessWidget {
               old.afterTool == afterTool &&
               old.goesOn == goesOn &&
               old.closes == closes &&
+              old.wordless == i.wordless &&
               old.onLink == onLink
           ? old
           : _views[b] = BlockView(
@@ -897,6 +901,8 @@ class _RowView extends StatelessWidget {
               afterTool: afterTool,
               goesOn: goesOn,
               closes: closes,
+              attached: i.attached,
+              wordless: i.wordless,
               whole: () => wholeCode([...i.doc.closed, ...i.doc.tail], at),
               onLink: onLink,
             );
@@ -1018,6 +1024,8 @@ class _ProseState extends State<_Prose> {
       afterTool: from + k == 0 && widget.after,
       goesOn: goesOn,
       closes: last,
+      attached: i.attached,
+      wordless: i.wordless,
       whole: () => wholeCode([...i.doc.closed, ...i.doc.tail], from + k),
       onLink: widget.onLink,
     );
@@ -1046,6 +1054,8 @@ class PromptTile extends StatelessWidget {
             opens: k == 0,
             goesOn: k + 1 < blocks.length && blocks[k + 1].continues,
             closes: k + 1 == blocks.length,
+            attached: item.attached,
+            wordless: item.wordless,
           ),
         if (all.length > most)
           Padding(
@@ -1143,7 +1153,13 @@ class BlockView extends StatefulWidget {
     this.closes = false,
     this.whole,
     this.onLink,
+    this.attached = const [],
+    this.wordless = false,
   });
+
+  /// What came with it, over its first words; there may be none of them.
+  final List<Attached> attached;
+  final bool wordless;
   final String Function()? whole;
   final Block block;
   final ItemKind voice;
@@ -1289,6 +1305,17 @@ class _BlockViewState extends State<BlockView> {
           ),
           const SizedBox(height: 2),
           child,
+        ],
+      );
+    }
+    final gave = asked && widget.opens && widget.attached.isNotEmpty;
+    if (gave) {
+      child = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SelectionContainer.disabled(child: AttachedList(widget.attached)),
+          if (!widget.wordless) ...[const SizedBox(height: 8), child],
         ],
       );
     }
@@ -1646,13 +1673,6 @@ class TableBlock extends StatelessWidget {
     );
   }
 }
-
-/// How much that is, for a person.
-String bytesOf(int n) => n < 1000
-    ? '$n B'
-    : n < 1000000
-    ? '${(n / 1000).round()} kB'
-    : '${(n / 1000000).toStringAsFixed(1)} MB';
 
 /// What a call changed, file by file.
 class _Changes extends StatelessWidget {

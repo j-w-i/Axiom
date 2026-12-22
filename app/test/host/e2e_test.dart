@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:axiom/host/arranged.dart';
 import 'package:axiom/host/host_store.dart';
@@ -109,6 +110,40 @@ void main() {
     expect(all.firstWhere((l) => l.what == 'Agents in a session').most, greaterThan(1));
     expect(all.any((l) => l.unit == LimitUnit.unknown), isFalse);
     s.dispose();
+  });
+
+  test('what is attached goes up in parts and is read back as it was', () async {
+    final s = HostStore(paths: paths, binary: null, spawn: false);
+    addTearDown(s.dispose);
+    await s.start();
+    final bytes = Uint8List.fromList([for (var i = 0; i < Attached.part * 2 + 5; i++) 65 + i % 7]);
+    var at = 0;
+    Future<Uint8List> read(int n) async {
+      final b = Uint8List.sublistView(bytes, at, at + n);
+      at += n;
+      return b;
+    }
+
+    final a = (await s.attach('/x/a log.txt', bytes.length, read, wanted: () => true))!;
+    expect((a.name, a.kind, a.bytes), ('a log.txt', AttachedKind.text, bytes.length));
+    expect(await s.attached(a.id), bytes);
+    await s.unattach(a.id);
+    await expectLater(
+      s.attached(a.id),
+      throwsA(isA<Failed>().having((e) => e.code, 'code', 'not_found')),
+    );
+    // Not wanted any more while it goes up: nothing of it stays.
+    at = 0;
+    expect(await s.attach('b', bytes.length, read, wanted: () => at < Attached.part * 2), isNull);
+    final kept = Directory('${paths.data}/attachments');
+    for (var n = 0; kept.listSync().isNotEmpty; n++) {
+      expect(n, lessThan(100), reason: 'it stays');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    await expectLater(
+      s.attach('id_rsa', 5, read, wanted: () => true),
+      throwsA(isA<Failed>().having((e) => e.message, 'words', contains('looks like a key'))),
+    );
   });
 
   test('a schedule is kept by the host, and what it starts waits for its person', () async {

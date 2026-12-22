@@ -96,7 +96,7 @@ class _WaitingRowsState extends State<WaitingRows> {
   void _take(Waiting w, {required bool edit}) => unawaited(
     _do(w, () async {
       final words = await widget.store.takeBack(widget.session, widget.agent.id, w.item.id);
-      if (edit) writeAgain(widget.draft, words);
+      if (edit) writeAgain(widget.draft, words, w.item);
     }),
   );
 
@@ -225,8 +225,10 @@ class _WaitingRowsState extends State<WaitingRows> {
 }
 
 /// Puts what was taken back into the draft; whatever is written there stays.
-void writeAgain(Draft d, String words) {
-  d.add(words);
+void writeAgain(Draft d, String words, ItemModel of) {
+  final own = of.attached.isEmpty ? words : Attached.wordsOf(words);
+  if (own.isNotEmpty) d.add(own);
+  d.enclosed.again(of.attached);
   d.focus.requestFocus();
 }
 

@@ -18,6 +18,13 @@ class ItemModel extends ChangeNotifier {
   final int argsCut;
   int resultCut = 0;
 
+  /// What a person gave with it. Then the end of its text is the host's, for the agent: it is not
+  /// among the words, which are there once it is whole.
+  List<Attached> attached = const [];
+
+  /// A person gave something and said nothing: no words are shown.
+  bool get wordless => attached.isNotEmpty && !open && plain.isEmpty;
+
   /// It was said elsewhere, before the session was here (decision 0026).
   bool elsewhere = false;
 
@@ -54,6 +61,7 @@ class ItemModel extends ChangeNotifier {
   }
 
   void _append(String t) {
+    if (attached.isNotEmpty) return;
     _length += t.length;
     _hash = _fold(_hash, t);
     if (rich) doc.append(t);
@@ -65,6 +73,17 @@ class ItemModel extends ChangeNotifier {
     outcome = e.outcome;
     result = e.result;
     resultCut = e.resultCut;
+    if (attached.isNotEmpty) {
+      _ended = Attached.wordsOf(e.text);
+      doc
+        ..reset()
+        // A row has to stand for it.
+        ..append(_ended!.isEmpty ? 'Attached' : _ended!)
+        ..finish();
+      _plain.clear();
+      _now = null;
+      return;
+    }
     if (rich) {
       // `text` is authoritative: if what was streamed differs in any way, it replaces it.
       if (_length != e.text.length || _hash != _fold(0, e.text)) {
@@ -248,11 +267,11 @@ class AgentModel extends ChangeNotifier {
   List<String> get said {
     final all = <String>[
       for (final w in waits.reversed)
-        if (!w.others) w.item.source,
+        if (!w.others && !w.item.wordless) w.item.source,
     ];
     all.addAll(_taken.reversed);
     for (final i in items.reversed) {
-      if (i.kind != ItemKind.prompt || i.name.isNotEmpty || i.open) continue;
+      if (i.kind != ItemKind.prompt || i.name.isNotEmpty || i.open || i.wordless) continue;
       if (all.isEmpty || all.last != i.source) all.add(i.source);
       if (all.length == 200) break;
     }
@@ -458,6 +477,7 @@ class SessionModel extends ChangeNotifier {
         :final args,
         :final argsCut,
         :final key,
+        :final attached,
       ):
         final a = agents[agent];
         if (a == null) {
@@ -466,6 +486,7 @@ class SessionModel extends ChangeNotifier {
         }
         final i = ItemModel(item, agent, run, kind, name, args, argsCut: argsCut)
           ..beganSeq = e.seq
+          ..attached = attached
           ..elsewhere = brought != null && !_home;
         if (kind == ItemKind.prompt && run == a.run) a.by ??= i.name;
         _open[item] = i;

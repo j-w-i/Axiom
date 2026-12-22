@@ -38,7 +38,13 @@ class Composer extends StatefulWidget {
     this.onOther,
     this.onLast,
     this.completes,
+    this.onLong,
+    this.long = 32 * 1024,
   });
+
+  /// Takes text of at least [long] characters that is pasted, in place of putting it in the box.
+  final ValueChanged<String>? onLong;
+  final int long;
 
   /// On the key that takes it: up where it is sent.
   final AxIcon sign;
@@ -111,6 +117,8 @@ class _ComposerState extends State<Composer> {
       WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? _focus.requestFocus() : null);
     }
   }
+
+  late final _paste = _Paste(this);
 
   void _changed() => setState(() {});
 
@@ -239,12 +247,15 @@ class _ComposerState extends State<Composer> {
                     onTap: _focus.requestFocus,
                     child: ConstrainedBox(
                       constraints: BoxConstraints(minHeight: widget.high, maxHeight: 220),
-                      child: AxEditable(
-                        label: widget.label ?? widget.placeholder,
-                        placeholder: widget.placeholder,
-                        controller: _text,
-                        focusNode: _focus,
-                        style: t.type.prose,
+                      child: Actions(
+                        actions: {if (widget.onLong != null) PasteTextIntent: _paste},
+                        child: AxEditable(
+                          label: widget.label ?? widget.placeholder,
+                          placeholder: widget.placeholder,
+                          controller: _text,
+                          focusNode: _focus,
+                          style: t.type.prose,
+                        ),
                       ),
                     ),
                   ),
@@ -328,5 +339,23 @@ class _ComposerState extends State<Composer> {
         ),
       ),
     );
+  }
+}
+
+/// Pastes as ever, but for text that is long enough to be a file.
+class _Paste extends Action<PasteTextIntent> {
+  _Paste(this.of);
+  final _ComposerState of;
+
+  @override
+  Object? invoke(PasteTextIntent intent) {
+    final own = callingAction;
+    unawaited(() async {
+      final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+      if (!of.mounted) return;
+      final take = of.widget.onLong;
+      take == null || text.length < of.widget.long ? own?.invoke(intent) : take(text);
+    }());
+    return null;
   }
 }

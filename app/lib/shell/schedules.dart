@@ -488,6 +488,9 @@ class ScheduleDraft extends StartDraft {
     }
   }
 
+  @override
+  bool get attaches => false;
+
   /// What is changed; null: another is made.
   final ScheduleInfo? was;
 
