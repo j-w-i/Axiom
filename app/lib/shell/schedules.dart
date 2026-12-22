@@ -490,6 +490,9 @@ class ScheduleDraft extends StartDraft {
   }
 
   /// `9`, `9:30`, `21.05`, `9 pm`: the minute of the day, or null.
+
+  /// The host has it.
+  bool saved = false;
   static int? minuteOf(String s) {
     final m = RegExp(
       r'^(\d{1,2})(?:[:.](\d{2}))?\s*([ap])?\.?(?:m\.?)?$',
@@ -584,6 +587,7 @@ class ScheduleDraft extends StartDraft {
   @override
   void dispose() {
     time.dispose();
+      saved = true;
     super.dispose();
   }
 }

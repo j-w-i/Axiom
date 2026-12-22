@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:axiom/host/proto.dart';
 import 'package:axiom/host/schedule.dart';
 import 'package:axiom/shell/new_session.dart';
@@ -19,8 +21,12 @@ import 'shot.dart';
 /// Keeps schedules as the host does, as far as the page goes.
 class Planned extends Asked {
   Object? refuses;
+
+  /// What the host is waited for with.
+  Completer<void>? held;
   Future<void> _done(List<Object?> call) async {
     calls.add(call);
+    await held?.future;
     if (refuses case final e?) throw e;
   }
 
@@ -462,5 +468,42 @@ void main() {
     await press(t, find.textContaining('At work since'));
     expect(s.calls.last, ['open', 's_1']);
     expect(find.byType(SchedulesPage), findsNothing);
+  });
+
+  testWidgets('one that is changed does not take the place of one that is written', (t) async {
+    final s = await shell(t, [review]);
+    await press(t, find.text('Schedules'));
+    await press(t, find.text('New schedule'));
+    await t.enterText(field('Name'), 'Half written');
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await settled(t);
+    await press(t, labelled('More of Morning review'));
+    await press(t, find.text('Edit…'));
+    expect(t.widget<EditableText>(field('Name')).controller.text, 'Morning review');
+    await press(t, find.bySemanticsLabel(RegExp('^Save schedule')));
+    expect(s.calls.where((c) => c.first == 'schedule').single[1], 'k_1');
+    await press(t, find.text('New schedule'));
+    expect(t.widget<EditableText>(field('Name')).controller.text, 'Half written');
+  });
+
+  testWidgets('one that was saved after its page was left is not offered again', (t) async {
+    final s = await shell(t, [review]);
+    await press(t, find.text('Schedules'));
+    await press(t, find.text('New schedule'));
+    await t.enterText(field('Name'), 'Tidy up');
+    await t.enterText(field('Task'), 'Look at what came in.');
+    final d = t.widget<StartPage>(find.byType(StartPage)).draft;
+    d.change(() => d.model.text = 'claude-opus-5-5');
+    await settled(t);
+    s.held = Completer();
+    await press(t, find.bySemanticsLabel(RegExp('^Save schedule')));
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await settled(t);
+    s.held!.complete();
+    s.held = null;
+    await settled(t);
+    expect(s.calls.where((c) => c.first == 'schedule'), hasLength(1));
+    await press(t, find.text('New schedule'));
+    expect(t.widget<EditableText>(field('Name')).controller.text, '');
   });
 }

@@ -128,17 +128,28 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     _show(_View.agent);
   }
 
-  /// A schedule, while it is set up. A new one is kept as it was left.
-  ScheduleDraft? _schedule;
+  /// A schedule, while it is set up. A new one is kept as it was left, also while another is changed.
+  ScheduleDraft? get _schedule => _changed ?? _planned;
+  ScheduleDraft? _planned, _changed;
 
   void _setSchedule(ScheduleInfo? k) {
-    if (_schedule == null || k != null || _schedule!.was != null) {
-      final was = _schedule;
-      // The page that shows it listens until the next frame.
-      if (was != null) WidgetsBinding.instance.addPostFrameCallback((_) => was.dispose());
-      _schedule = ScheduleDraft(widget.store, was: k);
+    _drop(_changed);
+    // It may have been saved after its page was left.
+    if (_planned?.saved ?? false) _drop(_planned);
+    if (k == null) {
+      _planned ??= ScheduleDraft(widget.store);
+    } else {
+      _changed = ScheduleDraft(widget.store, was: k);
     }
     _show(_View.schedule);
+  }
+
+  void _drop(ScheduleDraft? d) {
+    if (d == null) return;
+    if (identical(d, _changed)) _changed = null;
+    if (identical(d, _planned)) _planned = null;
+    // The page that shows it listens until the next frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) => d.dispose());
   }
 
   /// Where its person was last is where the window opens, once.
@@ -449,7 +460,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     _drafts.dispose();
     _start.dispose();
     _more?.dispose();
-    _schedule?.dispose();
+    _planned?.dispose();
+    _changed?.dispose();
     super.dispose();
   }
 
@@ -589,10 +601,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                 _schedule!,
                 key: ObjectKey(_schedule),
                 onStarted: (_) {
-                  final done = _schedule;
-                  _schedule = null;
+                  _drop(_schedule);
                   _show(_View.schedules);
-                  WidgetsBinding.instance.addPostFrameCallback((_) => done?.dispose());
                 },
                 onAccounts: () => _show(_View.accounts),
                 onCancel: () => _show(_View.schedules),
