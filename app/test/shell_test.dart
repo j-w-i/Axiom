@@ -533,6 +533,9 @@ void main() {
     await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
     await keys(t, LogicalKeyboardKey.comma);
     await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    // The last thing on a page that is longer than the window.
+    await t.ensureVisible(find.text('Limits'));
+    await t.pump();
     await t.tap(find.text('Limits'));
     await t.pump();
     await t.pump();
