@@ -1310,7 +1310,7 @@ async fn prompt(
                 slot.later().insert(item.clone());
             }
             drop(saying);
-            let answer = json!({ "run": ear.tell(text, item, chain), "queued": true });
+            let answer = json!({ "run": ear.tell(text, item, chain, after), "queued": true });
             if let Some(k) = key {
                 slot.remember(k, answer.clone());
             }
@@ -1322,7 +1322,7 @@ async fn prompt(
         slot.wakes.store(0, Relaxed);
     }
     let chain = told.map(|t| t.chain).unwrap_or_default();
-    let word = Word { text, item: None, shown, chain: None, key: key.clone() };
+    let word = Word { text, item: None, shown, chain: None, key: key.clone(), after: false };
     let run = start(st, session, agent, turnstile, Opening::Said { word, key, chain }).await?;
     Ok(json!({ "run": run, "queued": false }))
 }
@@ -1362,7 +1362,7 @@ async fn now(
             if was {
                 said(st, &session, vec![agents::waiting(&agent, &item, false)]).await?;
             }
-            ear.tell(text, item, None)
+            ear.tell(text, item, None, false)
         }
         Spoken::Start(turnstile) => {
             slot.wakes.store(0, Relaxed);
