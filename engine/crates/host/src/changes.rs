@@ -1061,10 +1061,42 @@ async fn config_refused(git: &Git) -> Result<Option<String>, WireError> {
     Ok(None)
 }
 
+/// What git that talks to a remote is started with.
+pub struct Outside {
+    pub env: Env,
+    /// Remotes that are folders of this computer are talked to. Only tests say so.
+    pub file: bool,
+}
+
+/// Whether git would talk to it over https or ssh, as git itself tells an address from a folder.
+fn far(url: &str) -> bool {
+    let host = |h: &str| !h.is_empty() && !h.starts_with('-') && !h.contains(char::is_whitespace);
+    if url.contains("::") || url.chars().any(char::is_control) {
+        return false;
+    }
+    for s in ["https://", "ssh://"] {
+        if let Some(rest) = url.strip_prefix(s) {
+            return host(rest.split('/').next().unwrap_or_default());
+        }
+    }
+    // `[user@]host:path`: a colon before any slash. A letter alone would be a drive.
+    match url.split_once(':') {
+        Some((h, path)) if !h.contains(['/', '\\']) && !path.starts_with("//") => {
+            let name = h.rsplit('@').next().unwrap_or_default();
+            host(h) && host(name) && name.len() > 1
+        }
+        _ => false,
+    }
+}
+
 impl Git {
     /// Runs git outside the sandbox as the person's own act, to talk to a remote with their own
     /// credentials (decision 0018): no hooks, no programs of the repository's, asks nobody.
-    async fn outside(&self, args: &[&str], env: Env) -> Result<Said, WireError> {
+    async fn outside(&self, args: &[&str], out: Outside) -> Result<Said, WireError> {
+        // Said of each, so that the person's own configuration does not let in another either. A
+        // folder as a remote would have git run that repository's own hooks here (SI-6).
+        let file =
+            if out.file { "protocol.file.allow=always" } else { "protocol.file.allow=never" };
         let first = [
             "--no-pager",
             "-c",
@@ -1078,7 +1110,13 @@ impl Git {
             "-c",
             "protocol.ssh.allow=always",
             "-c",
-            "protocol.file.allow=always",
+            "protocol.ext.allow=never",
+            "-c",
+            "protocol.git.allow=never",
+            "-c",
+            "protocol.http.allow=never",
+            "-c",
+            file,
             "-c",
             "submodule.recurse=false",
             "-c",
@@ -1088,7 +1126,7 @@ impl Git {
             program: self.program.clone(),
             args: first.iter().chain(args).map(|a| (*a).to_owned()).collect(),
             cwd: self.site.workspace.clone(),
-            env,
+            env: out.env,
             stdin: false,
             contain: Contain::None(axiom_policy::Unsandboxed::persons(
                 axiom_policy::PersonsOwn::Remote,
@@ -1126,7 +1164,7 @@ impl Git {
 
 /// Where a push or a pull goes: the remote, its address, the branch that is out and the one it
 /// is sent to or taken from. Refused if the repository's configuration holds what may run.
-async fn talking(git: &Git) -> Result<(String, String, String, String), WireError> {
+async fn talking(git: &Git, file: bool) -> Result<(String, String, String, String), WireError> {
     if let Some(k) = config_refused(git).await? {
         return Err(bad(format!(
             "the repository's own configuration says {k}, which Axiom does not run with your credentials: push or pull in a terminal"
@@ -1138,6 +1176,22 @@ async fn talking(git: &Git) -> Result<(String, String, String, String), WireErro
     let (remote, url) =
         remote_of(git, Some(&on)).await?.ok_or_else(|| bad("the repository has no remote"))?;
     let url = url.unwrap_or_default();
+    if !file {
+        for k in ["url", "pushurl"] {
+            let k = format!("remote.{remote}.{k}");
+            let Some((all, _)) = git.run(&["config", "--get-all", "-z", &k]).await? else {
+                continue;
+            };
+            for u in all.split(|b| *b == 0).filter(|u| !u.is_empty()) {
+                let u = String::from_utf8_lossy(u);
+                if !far(&u) {
+                    return Err(bad(format!(
+                        "{remote} is at {u}, and Axiom talks to a remote over https or ssh only: push or pull in a terminal"
+                    )));
+                }
+            }
+        }
+    }
     let merge = git.run(&["config", "--get", &format!("branch.{on}.merge")]).await?;
     let to = merge
         .map(|(m, _)| {
@@ -1154,11 +1208,12 @@ pub async fn remote_words(
     session: &SessionId,
     workspace: String,
     repository: Option<String>,
+    out: &Outside,
 ) -> Result<String, WireError> {
     let Some(git) = looking_at(agents, session, workspace, repository).await? else {
         return Err(bad("the folder is not a git repository"));
     };
-    let (remote, url, on, to) = talking(&git).await?;
+    let (remote, url, on, to) = talking(&git, out.file).await?;
     Ok(format!("{on} to {to} of {remote} ({url})"))
 }
 
@@ -1168,15 +1223,15 @@ pub async fn push(
     session: &SessionId,
     workspace: String,
     repository: Option<String>,
-    env: Env,
+    out: Outside,
 ) -> Result<String, WireError> {
     let Some(git) = looking_at(agents, session, workspace, repository).await? else {
         return Err(bad("the folder is not a git repository"));
     };
-    let (remote, _, on, to) = talking(&git).await?;
+    let (remote, _, on, to) = talking(&git, out.file).await?;
     let spec = format!("refs/heads/{on}:refs/heads/{to}");
     let said = git
-        .outside(&["push", "--no-recurse-submodules", "--porcelain", "--", &remote, &spec], env)
+        .outside(&["push", "--no-recurse-submodules", "--porcelain", "--", &remote, &spec], out)
         .await?;
     if !said.ok {
         return Err(bad(format!("it was not pushed: {}", said.err)));
@@ -1191,15 +1246,15 @@ pub async fn pull(
     session: &SessionId,
     workspace: String,
     repository: Option<String>,
-    env: Env,
+    out: Outside,
 ) -> Result<String, WireError> {
     let Some(git) = looking_at(agents, session, workspace, repository).await? else {
         return Err(bad("the folder is not a git repository"));
     };
-    let (remote, _, on, to) = talking(&git).await?;
+    let (remote, _, on, to) = talking(&git, out.file).await?;
     let spec = format!("refs/heads/{to}:refs/remotes/{remote}/{to}");
     let said = git
-        .outside(&["fetch", "--no-recurse-submodules", "--no-tags", "--", &remote, &spec], env)
+        .outside(&["fetch", "--no-recurse-submodules", "--no-tags", "--", &remote, &spec], out)
         .await?;
     if !said.ok {
         return Err(bad(format!("nothing was fetched: {}", said.err)));
@@ -1274,6 +1329,42 @@ mod tests {
         }
         for no in ["-p", "--output=x", "a..b", "a b", "", "x;y", "$(x)", &"a".repeat(201)] {
             assert!(revision(no).is_err(), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_remote_is_far_away_or_not_talked_to() {
+        for ok in [
+            "https://example.com/a.git",
+            "https://me@example.com:8443/a",
+            "ssh://git@example.com:22/a.git",
+            "git@example.com:a/b.git",
+            "example.com:/srv/a.git",
+        ] {
+            assert!(far(ok), "{ok}");
+        }
+        for no in [
+            "",
+            "./evil.git",
+            "../evil.git",
+            "/srv/a.git",
+            "evil.git",
+            "./a:b",
+            "a/b:c",
+            "C:\\a",
+            "C:/a",
+            "file:///srv/a.git",
+            "http://example.com/a",
+            "git://example.com/a",
+            "HTTPS://example.com/a",
+            "https:///a",
+            "ssh://-oProxyCommand=x/a",
+            "-oProxyCommand=x:a",
+            "me@-oProxyCommand=x:a",
+            "ext::sh -c x",
+            "https://a\n/b",
+        ] {
+            assert!(!far(no), "{no}");
         }
     }
 

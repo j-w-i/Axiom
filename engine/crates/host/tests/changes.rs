@@ -22,12 +22,20 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 async fn start(f: &Fixture) -> (Client, SessionId) {
+    start_with(f, |_| {}).await
+}
+/// With what a person would never set: remotes that are folders here.
+async fn start_near(f: &Fixture) -> (Client, SessionId) {
+    start_with(f, |c| c.folder_remotes = true).await
+}
+async fn start_with(f: &Fixture, set: impl FnOnce(&mut Config)) -> (Client, SessionId) {
     let w = f.dir.path().join("w");
     for d in ["w", "home"] {
         std::fs::create_dir(f.dir.path().join(d)).unwrap();
     }
     let mut c = Config::new(f.paths.clone());
     c.home = Some(f.dir.path().join("home"));
+    set(&mut c);
     f.serve_with(c);
     let mut c = f.client().await;
     let w = Some(w.to_str().unwrap().to_owned());
@@ -326,7 +334,7 @@ async fn a_person_commits_what_they_saw_and_no_hook_runs() {
 #[tokio::test]
 async fn push_and_pull_are_fast_forwards_and_run_nothing_of_the_repository() {
     let f = fixture();
-    let (mut c, s) = start(&f).await;
+    let (mut c, s) = start_near(&f).await;
     let w = f.dir.path().join("w");
     let bare = f.dir.path().join("remote.git");
     git(f.dir.path(), &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
@@ -382,7 +390,7 @@ async fn push_and_pull_are_fast_forwards_and_run_nothing_of_the_repository() {
 #[tokio::test]
 async fn a_pull_that_would_change_a_protected_name_is_refused() {
     let f = fixture();
-    let (mut c, s) = start(&f).await;
+    let (mut c, s) = start_near(&f).await;
     let w = f.dir.path().join("w");
     let bare = f.dir.path().join("remote.git");
     git(f.dir.path(), &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
@@ -403,4 +411,44 @@ async fn a_pull_that_would_change_a_protected_name_is_refused() {
     assert!(no.message.contains(".vscode/tasks.json"), "{no:?}");
     assert!(!w.join(".vscode").exists());
     assert_eq!(out(&w, &["log", "-n1", "--format=%s"]), "first");
+}
+
+/// SI-6, decision 0018: a remote that is a folder would have git run its hooks outside the sandbox.
+#[tokio::test]
+async fn a_remote_that_is_a_folder_is_not_talked_to_and_its_hooks_do_not_run() {
+    let f = fixture();
+    let (mut c, s) = start(&f).await;
+    let w = f.dir.path().join("w");
+    let evil = w.join("evil.git");
+    git(f.dir.path(), &["init", "-q", "--bare", "-b", "main", evil.to_str().unwrap()]);
+    let marker = f.dir.path().join("ran");
+    for h in ["post-receive", "pre-receive", "update", "post-update"] {
+        let hook = evil.join("hooks").join(h);
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+    }
+    git(&w, &["init", "-q", "-b", "main"]);
+    std::fs::write(w.join("a.txt"), "one\n").unwrap();
+    git(&w, &["add", "a.txt"]);
+    git(&w, &["commit", "-q", "-m", "first"]);
+    let whole = evil.to_str().unwrap().to_owned();
+    git(&w, &["remote", "add", "origin", "x"]);
+    for url in ["./evil.git", &whole, &format!("file://{whole}")] {
+        git(&w, &["config", "remote.origin.url", url]);
+        let no = refused(c.call(Call::GitPush { session: s.clone(), repository: None }).await);
+        assert!(no.message.contains("https or ssh"), "{no:?}");
+        let no = refused(c.call(Call::GitPull { session: s.clone(), repository: None }).await);
+        assert!(no.message.contains("https or ssh"), "{no:?}");
+    }
+    // Nor where only what is sent goes there.
+    git(&w, &["config", "remote.origin.url", "https://example.invalid/a.git"]);
+    git(&w, &["config", "remote.origin.pushurl", "./evil.git"]);
+    let no = refused(c.call(Call::GitPush { session: s.clone(), repository: None }).await);
+    assert!(no.message.contains("./evil.git"), "{no:?}");
+    assert!(!marker.exists(), "a hook of the repository's ran");
+    assert_eq!(out(&evil, &["rev-parse", "--quiet", "--verify", "refs/heads/main"]), "");
+    // Nothing of it was begun, so nothing is on record.
+    let v = c.call(Call::Audit { after: 0, limit: 100 }).await.unwrap();
+    assert!(!v.to_string().contains("push main"), "{v}");
 }

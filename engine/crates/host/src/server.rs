@@ -80,6 +80,9 @@ pub struct Config {
     pub vault: Arc<dyn Vault>,
     /// The shell a person's terminals run; `None`: theirs, as `SHELL` says, if it is the system's.
     pub shell: Option<PathBuf>,
+    /// Git talks to remotes that are folders of this computer. For tests: such a remote's own hooks
+    /// run outside the sandbox (decision 0018).
+    pub folder_remotes: bool,
 }
 impl Config {
     pub fn new(paths: Paths) -> Self {
@@ -97,6 +100,7 @@ impl Config {
             bridge: None,
             vault: Arc::new(MemoryVault::default()),
             shell: None,
+            folder_remotes: false,
         }
     }
 }
@@ -1175,14 +1179,14 @@ fn processes(pids: &[u32]) -> Vec<ProcessInfo> {
 
 /// What git that talks to a remote for a person is started with: their home, so that their own
 /// configuration and keys are found, their agent's socket if they have one, and no question asked.
-async fn remote_env(st: &Arc<State>) -> Result<axiom_spawn::Env, WireError> {
+async fn remote_env(st: &Arc<State>) -> Result<changes::Outside, WireError> {
     let written = st.agents.written(&st.store).await?;
     let mut env = st.agents.editors(written)?.env()?;
     env.set("GIT_TERMINAL_PROMPT", "0").map_err(|e| agents::bad(e.to_string()))?;
     if let Ok(sock) = std::env::var("SSH_AUTH_SOCK") {
         env.set("SSH_AUTH_SOCK", &sock).map_err(|e| agents::bad(e.to_string()))?;
     }
-    Ok(env)
+    Ok(changes::Outside { env, file: st.cfg.folder_remotes })
 }
 
 /// Done off the runtime's threads.
@@ -2086,22 +2090,20 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
         }
         Call::GitPush { session, repository } => {
             let folder = workspace(st, &session).await?;
-            let what =
-                changes::remote_words(&st.agents, &session, folder.clone(), repository.clone())
-                    .await?;
+            let out = remote_env(st).await?;
+            let (f, r) = (folder.clone(), repository.clone());
+            let what = changes::remote_words(&st.agents, &session, f, r, &out).await?;
             person(st, &session, &folder, "git", format!("push {what}")).await?;
-            let env = remote_env(st).await?;
-            let said = changes::push(&st.agents, &session, folder, repository, env).await?;
+            let said = changes::push(&st.agents, &session, folder, repository, out).await?;
             Ok(json!({ "said": said }))
         }
         Call::GitPull { session, repository } => {
             let folder = workspace(st, &session).await?;
-            let what =
-                changes::remote_words(&st.agents, &session, folder.clone(), repository.clone())
-                    .await?;
+            let out = remote_env(st).await?;
+            let (f, r) = (folder.clone(), repository.clone());
+            let what = changes::remote_words(&st.agents, &session, f, r, &out).await?;
             person(st, &session, &folder, "git", format!("pull {what}")).await?;
-            let env = remote_env(st).await?;
-            let said = changes::pull(&st.agents, &session, folder, repository, env).await?;
+            let said = changes::pull(&st.agents, &session, folder, repository, out).await?;
             Ok(json!({ "said": said }))
         }
         Call::GitBranches { session, repository } => {
