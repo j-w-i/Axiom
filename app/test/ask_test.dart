@@ -364,6 +364,24 @@ void main() {
     expect(find.byWidgetPredicate(written), findsOneWidget);
   });
 
+  testWidgets('what hides in it does not get into what is written', (t) async {
+    const asked = Ask('1', 'Is it\u202E safe?', options: [AskOption('1', 'yes\u200B')]);
+    final s = await shell(t, const [
+      asking,
+      QuestionOpened('w', 'a', [asked], digest: 'd'),
+    ]);
+    await press(t, r'yes\u{200B}');
+    s.current!.apply(const [Event(90, 90, QuestionClosed('w', Put.expired))]);
+    await t.pump();
+    await t.pump();
+    const words =
+        r'Is it\u{202E} safe?'
+        '\n'
+        r'yes\u{200B}';
+    bool written(Widget w) => w is EditableText && w.controller.text == words;
+    expect(find.byWidgetPredicate(written), findsOneWidget);
+  });
+
   testWidgets('what the host refuses is said, and it can be answered again', (t) async {
     final s = await shell(t, const [
       asking,

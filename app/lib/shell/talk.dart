@@ -144,8 +144,17 @@ class _TalkState extends State<Talk> {
     ];
     _drafts.done(q.question);
     if (said.isEmpty) return;
+    // Its words become a person's here: what hides in them is spelled out, as it was on the card.
+    final asks = [
+      for (final a in q.asks)
+        Ask(
+          a.id,
+          literal(a.text),
+          options: [for (final o in a.options) AskOption(o.id, literal(o.label))],
+        ),
+    ];
     widget.draft
-      ..add(saidOf(q.asks, said))
+      ..add(saidOf(asks, said))
       ..problem.value =
           'It no longer waits for this answer. What you chose is below, to be sent as a message.';
   }
