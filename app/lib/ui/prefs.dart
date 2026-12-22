@@ -16,6 +16,7 @@ class Prefs {
     this.code = '',
     this.enterSends = true,
     this.afterTurn = false,
+    this.keepDrafts = true,
     this.harnesses = false,
     this.favourites = const [],
     this.hidden = const [],
@@ -45,6 +46,7 @@ class Prefs {
       density: of(AxDensity.values, j['density'], AxDensity.regular),
       code: j['code'] is String ? family(j['code'] as String) : '',
       enterSends: j['enterSends'] is bool ? j['enterSends'] as bool : true,
+      keepDrafts: j['keepDrafts'] is! bool || j['keepDrafts'] as bool,
       afterTurn: j['afterTurn'] is bool && j['afterTurn'] as bool,
       harnesses: j['harnesses'] is bool && j['harnesses'] as bool,
       favourites: names(j['favourites'], most),
@@ -83,6 +85,9 @@ class Prefs {
   /// What is said to an agent at work is told it after its turn, and not as soon as it can hear it.
   final bool afterTurn;
 
+  /// What is written and not sent outlives the window.
+  final bool keepDrafts;
+
   /// The harness is a choice of its own, beside the model.
   final bool harnesses;
 
@@ -114,6 +119,7 @@ class Prefs {
     String? code,
     bool? enterSends,
     bool? afterTurn,
+    bool? keepDrafts,
     bool? harnesses,
     List<String>? favourites,
     List<String>? hidden,
@@ -129,6 +135,7 @@ class Prefs {
     code: code ?? this.code,
     enterSends: enterSends ?? this.enterSends,
     afterTurn: afterTurn ?? this.afterTurn,
+    keepDrafts: keepDrafts ?? this.keepDrafts,
     harnesses: harnesses ?? this.harnesses,
     favourites: favourites ?? this.favourites,
     hidden: hidden ?? this.hidden,
@@ -152,6 +159,7 @@ class Prefs {
     'code': code,
     'enterSends': enterSends,
     'afterTurn': afterTurn,
+    'keepDrafts': keepDrafts,
     'harnesses': harnesses,
     'favourites': favourites,
     'hidden': hidden,
@@ -171,6 +179,7 @@ class Prefs {
       other.code == code &&
       other.enterSends == enterSends &&
       other.afterTurn == afterTurn &&
+      other.keepDrafts == keepDrafts &&
       other.harnesses == harnesses &&
       listEquals(other.favourites, favourites) &&
       listEquals(other.hidden, hidden) &&
@@ -187,6 +196,7 @@ class Prefs {
     code,
     enterSends,
     afterTurn,
+    keepDrafts,
     harnesses,
     Object.hashAll(favourites),
     Object.hashAll(hidden),

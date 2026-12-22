@@ -1090,6 +1090,7 @@ sealed class Body {
           j['name'] as String? ?? '',
           j['args'],
           argsCut: j['args_cut'] as int? ?? 0,
+          key: j['key'] as String?,
         ),
         'item.delta' => ItemDelta(j['item']! as String, j['text']! as String),
         'item.ended' => ItemEnded(
@@ -1241,7 +1242,11 @@ class ItemStarted extends Body {
     this.name,
     this.args, {
     this.argsCut = 0,
+    this.key,
   });
+
+  /// Of what a person said: the name their client gave it.
+  final String? key;
 
   /// How many bytes of arguments were too many to keep; then there are none.
   final int argsCut;

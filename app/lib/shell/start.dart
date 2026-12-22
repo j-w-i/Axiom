@@ -379,6 +379,14 @@ class StartDraft extends ChangeNotifier {
     tell();
   }
 
+  /// What was being written when the window closed last, and for which folder.
+  void restore(String words, String where) {
+    say.text = words;
+    _where = where;
+  }
+
+  String _where = '';
+
   bool _recalled = false;
 
   /// Begins as its person last worked: where, and with what. Once, and never over what they have set.
@@ -388,7 +396,9 @@ class StartDraft extends ChangeNotifier {
     if (_recalled || m == null && store.sessions.isEmpty) return;
     _recalled = true;
     if (into == null && folder.text.isEmpty) {
-      folder.text = m?.workspace ?? recentFolders(store.sessions, most: 1).firstOrNull ?? '';
+      folder.text = _where.isNotEmpty
+          ? _where
+          : m?.workspace ?? recentFolders(store.sessions, most: 1).firstOrNull ?? '';
     }
     final x = m?.agents.values.where((a) => a.access != null).firstOrNull?.execution;
     if (x == null || harness != chosenRunner || connection != null || model.text.isNotEmpty) {

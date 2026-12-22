@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/widgets.dart';
+
+import 'drafts_file.dart';
 
 /// What a person is writing to one agent, and what went wrong with it. It outlives the part of the
 /// window it is written in.
@@ -12,11 +15,18 @@ class Draft {
   final focus = FocusNode();
   String? _said, _key;
 
+  /// It was sent, and the window went before it was answered: whether it was heard is not known here.
+  bool _unsure = false;
+
+  /// Told when there is something else to keep.
+  VoidCallback? _changed;
+
   /// The name that saying [s] has: the same one if it is said again because nobody answered, so that
   /// it is heard once.
   String keyFor(String s) {
     if (s != _said) _key = freshKey();
     _said = s;
+    _changed?.call();
     return _key!;
   }
 
@@ -31,7 +41,41 @@ class Draft {
   }
 
   /// It was heard: the same words again are said again.
-  void heard() => _said = null;
+  void heard() {
+    _said = _key = null;
+    _unsure = false;
+    _changed?.call();
+  }
+
+  /// The agent has been told these, by name: what was put back for want of an answer goes.
+  void told(bool Function(String key) names) {
+    if (!_unsure || _key == null || !names(_key!)) return;
+    if (text.text == _said) text.clear();
+    heard();
+  }
+
+  bool get unsure => _unsure;
+
+  /// It is more than is kept when the window closes.
+  bool get tooLong =>
+      text.text.length > DraftsFile.each ~/ 3 && _as(('', '')).size > DraftsFile.each;
+
+  Kept _as((String, String) id) => Kept(
+    id.$1,
+    id.$2,
+    text.text,
+    DateTime.now().millisecondsSinceEpoch,
+    said: _said,
+    key: _said == null ? null : _key,
+  );
+
+  void _restore(Kept k) {
+    _said = k.said;
+    _key = k.key;
+    _unsure = k.said != null && k.key != null;
+    // While it was on its way it was not in the box.
+    text.text = k.text.trim().isEmpty ? k.said ?? '' : k.text;
+  }
 
   void dispose() {
     text.dispose();
@@ -46,31 +90,138 @@ String freshKey() {
   return [for (var i = 0; i < 16; i++) r.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
 }
 
-/// The drafts of all agents, as long as the window is open.
+/// The drafts of all agents: as long as the window is open, and beyond it where there is a file for
+/// them and their person wants that.
 class Drafts {
+  Drafts([this.file]);
+  final DraftsFile? file;
   final _all = <(String, String), Draft>{};
 
-  /// Empty ones are forgotten first.
-  static const most = 64, atAll = 256;
+  /// The words of all of them, also of those nobody has looked at for long.
+  final KeptDrafts _kept = {};
+  final _dirty = <(String, String)>{};
+  bool _keeps = false, _asked = false, _gone = false;
+  Timer? _soon;
+  DateTime? _since;
+  Future<void> _last = Future.value();
+
+  /// So many have a field of their own; the words of others wait to be looked at again.
+  static const most = 64;
+
+  /// Written so long after the last change, and at least so often while it goes on.
+  static const after = Duration(milliseconds: 500), atLeast = Duration(seconds: 5);
+
+  static const _start = ('', '');
+
+  /// What was written on the page a new session begins on.
+  (String text, String folder)? get start => switch (_kept[_start]) {
+    final k? => (k.text, k.folder),
+    null => null,
+  };
+  set start((String, String)? now) {
+    final (text, folder) = now ?? ('', '');
+    final k = _kept[_start];
+    if (k?.text == text && k?.folder == folder || k == null && text.trim().isEmpty) return;
+    _keep(Kept.start(text, folder, DateTime.now().millisecondsSinceEpoch));
+  }
+
+  /// Whether they outlive the window. The first yes reads what was kept; a no takes it away.
+  void keep(bool yes) {
+    if (yes == _keeps && _asked || file == null) return;
+    _keeps = yes;
+    _asked = true;
+    if (!yes) {
+      _soon?.cancel();
+      _since = null;
+      _dirty.clear();
+      // After what is being written now, or it would come back.
+      _last = _last.then((_) => _keeps ? null : file!.remove());
+      return;
+    }
+    // What has been written here meanwhile is newer.
+    _dirty.addAll(_kept.keys);
+    for (final MapEntry(:key, :value) in file!.read().entries) {
+      _kept.putIfAbsent(key, () => value);
+    }
+    _later();
+  }
 
   Draft of(String session, String agent) {
-    final d = _all.remove((session, agent)) ?? Draft();
-    _all[(session, agent)] = d;
+    final id = (session, agent);
+    final d = _all.remove(id) ?? _made(id);
+    _all[id] = d;
     if (_all.length > most) {
       final old = _all.entries.take(_all.length - 1);
-      final drop =
-          old.where((e) => e.value.text.text.isEmpty).firstOrNull ??
-          (_all.length > atAll ? old.first : null);
-      if (drop != null) {
-        _all.remove(drop.key);
-        // It may be on the screen for this frame still.
-        WidgetsBinding.instance.addPostFrameCallback((_) => drop.value.dispose());
-      }
+      final drop = old.where((e) => e.value.text.text.isEmpty).firstOrNull ?? old.first;
+      _all.remove(drop.key);
+      drop.value._changed = null;
+      // It may be on the screen for this frame still.
+      WidgetsBinding.instance.addPostFrameCallback((_) => drop.value.dispose());
     }
     return d;
   }
 
+  Draft _made((String, String) id) {
+    final d = Draft();
+    if (_kept[id] case final k?) d._restore(k);
+    var was = d.text.text;
+    d._changed = () {
+      was = d.text.text;
+      _keep(d._as(id));
+    };
+    d.text.addListener(() {
+      // The caret has only moved.
+      if (d.text.text != was) d._changed?.call();
+    });
+    d.focus.addListener(() {
+      if (!d.focus.hasFocus) unawaited(flush());
+    });
+    return d;
+  }
+
+  void _keep(Kept k) {
+    if (_gone) return;
+    k.empty ? _kept.remove(k.id) : _kept[k.id] = k;
+    if (!_keeps) return;
+    _dirty.add(k.id);
+    _later();
+  }
+
+  void _later() {
+    if (_dirty.isEmpty) return;
+    final since = _since ??= DateTime.now();
+    if (_soon != null && DateTime.now().difference(since) >= atLeast) return;
+    _soon?.cancel();
+    _soon = Timer(after, () => unawaited(flush()));
+  }
+
+  /// What is to be written; one that is empty now goes from the file.
+  List<Kept> _take() {
+    _soon?.cancel();
+    _soon = _since = null;
+    final at = DateTime.now().millisecondsSinceEpoch;
+    final all = [for (final id in _dirty) _kept[id] ?? Kept(id.$1, id.$2, '', at)];
+    _dirty.clear();
+    return all;
+  }
+
+  /// Writes what has changed, one time after another.
+  Future<void> flush() {
+    if (!_keeps || _dirty.isEmpty) return _last;
+    final all = _take();
+    return _last = _last.then((_) => _keeps ? file!.putLater(all) : null);
+  }
+
+  /// The same before this returns: the window is about to go. What is on its way there already is
+  /// older, and does not count against it.
+  void flushNow() {
+    if (_keeps && _dirty.isNotEmpty) file!.put(_take());
+  }
+
   void dispose() {
+    flushNow();
+    _gone = true;
+    _soon?.cancel();
     for (final d in _all.values) {
       d.dispose();
     }

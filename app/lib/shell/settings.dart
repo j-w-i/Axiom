@@ -155,6 +155,16 @@ class SettingsPage extends StatelessWidget {
             (v) => set(p.copyWith(afterTurn: v)),
           ),
         ),
+        row(
+          'Keep unsent words',
+          'What you are writing is there again after the window has closed. It is kept on this '
+              'computer, readable by you alone, for 30 days.',
+          AxSwitch(
+            label: 'Keep unsent words',
+            value: p.keepDrafts,
+            onChanged: (v) => set(p.copyWith(keepDrafts: v)),
+          ),
+        ),
       ]),
       if (harnesses.where((h) => h.runsAccounts).toList() case final runs
           when runs.isNotEmpty || texts != null) ...[

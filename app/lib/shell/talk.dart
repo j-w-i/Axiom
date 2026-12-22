@@ -237,6 +237,12 @@ class _TalkState extends State<Talk> {
       for (final r in asked)
         if (!mine.contains(r)) r.agent,
     };
+    // Put back because nobody had answered when the window closed, and said all the same.
+    if (widget.draft.unsure) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.draft.told(a.named.contains);
+      });
+    }
     final works = atWork(a);
     // Where there is no choice, none is offered.
     final chooses = works && a.hears != Hears.after;
@@ -322,6 +328,19 @@ class _TalkState extends State<Talk> {
                     ],
                   ),
                 ),
+              ),
+            if (PrefsScope.of(context).keepDrafts)
+              ListenableBuilder(
+                listenable: widget.draft.text,
+                builder: (context, _) => !widget.draft.tooLong
+                    ? const SizedBox.shrink()
+                    : Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(
+                          'This is too long to be kept when the window closes.',
+                          style: t.type.label.ink(c.ink3),
+                        ),
+                      ),
               ),
             Composer(
               key: ValueKey(a.id),

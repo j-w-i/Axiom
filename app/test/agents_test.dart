@@ -2996,7 +2996,9 @@ void main() {
       d.of('t', '$i').text.text = 'x';
     }
     await t.pumpWidget(const SizedBox());
-    expect(d.of('s', 'a').text.text, isEmpty);
+    // However many there are, what was written is not thrown away.
+    expect(d.of('s', 'a').text.text, 'one');
+    expect(d.of('t', '3').text.text, 'x');
     d.dispose();
   });
 

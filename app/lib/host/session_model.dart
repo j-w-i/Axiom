@@ -135,6 +135,13 @@ class AgentModel extends ChangeNotifier {
   /// What was taken back: ↑ brings it again.
   final List<String> _taken = [];
 
+  /// The names of what was said to it last, as those who said it gave them.
+  final Set<String> named = {};
+  void _name(String key) {
+    named.add(key);
+    if (named.length > 64) named.remove(named.first);
+  }
+
   /// Whether its program hears words while it works; unknown until it has said so.
   Hears hears = Hears.unknown;
 
@@ -337,6 +344,7 @@ class SessionModel extends ChangeNotifier {
         :final name,
         :final args,
         :final argsCut,
+        :final key,
       ):
         final a = agents[agent];
         if (a == null) {
@@ -346,6 +354,7 @@ class SessionModel extends ChangeNotifier {
         final i = ItemModel(item, agent, run, kind, name, args, argsCut: argsCut);
         _open[item] = i;
         _fresh.add(item);
+        if (key != null) a._name(key);
         a.items.add(i);
         a.last = i;
         touched.add(a);

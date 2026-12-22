@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -30,6 +31,7 @@ import '../ui/zoom.dart';
 import 'browser.dart';
 import 'changes.dart';
 import 'drafts.dart';
+import 'drafts_file.dart';
 import 'drop.dart';
 import 'find.dart';
 import 'folder.dart';
@@ -44,8 +46,11 @@ import 'window.dart';
 
 /// The application's window, on what the host says. Nothing here is specimen data.
 class Shell extends StatefulWidget {
-  const Shell(this.store, {super.key, this.titleInset = 0, this.drags});
+  const Shell(this.store, {super.key, this.titleInset = 0, this.drags, this.kept});
   final HostStore store;
+
+  /// Where what is being written outlives the window; without it nothing of it does.
+  final DraftsFile? kept;
 
   /// Folders that are dropped on the window.
   final Drags? drags;
@@ -111,7 +116,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   }
 
   static const _roomy = 1180.0;
-  final _drafts = Drafts();
+  late final _drafts = Drafts(widget.kept);
   late final _start = StartDraft(widget.store);
 
   /// Another agent for a session, while it is set up.
@@ -414,9 +419,37 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     );
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _drafts.keep(PrefsScope.of(context).keepDrafts);
+    if (_restored) return;
+    _restored = true;
+    if (_drafts.start case (final words, final folder)) _start.restore(words, folder);
+    _start.addListener(() => _drafts.start = (_start.say.text, _start.folder.text));
+  }
+
+  bool _restored = false;
+
+  /// The system asks whether the window may go.
+  @override
+  Future<AppExitResponse> didRequestAppExit() async {
+    _drafts.flushNow();
+    return AppExitResponse.exit;
+  }
+
   /// What came meanwhile is before its person now.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.resumed:
+        break;
+      case AppLifecycleState.inactive:
+        unawaited(_drafts.flush());
+      // It may never be heard of again.
+      case AppLifecycleState.hidden || AppLifecycleState.paused || AppLifecycleState.detached:
+        _drafts.flushNow();
+    }
     if (state == AppLifecycleState.resumed && mounted) setState(() {});
   }
 
