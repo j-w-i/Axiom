@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import '../host/filled.dart';
 import '../host/host_store.dart';
 import '../host/proto.dart';
+import '../host/search.dart';
 import '../host/schedule.dart';
 import '../host/session_model.dart';
 import '../patterns/agent_bar.dart';
@@ -41,6 +42,7 @@ import 'drafts_file.dart';
 import 'drop.dart';
 import 'find.dart';
 import 'goes_on.dart';
+import 'goes_to.dart';
 import 'folder.dart';
 import 'link_area.dart';
 import 'terminal.dart';
@@ -88,19 +90,36 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   /// Where it is asked is where it is answered.
   void _answer(Waits w) {
-    setState(() {
-      _view = _View.work;
-      // Where the panel would be in front of it.
-      if (MediaQuery.sizeOf(context).width < 900) _changing = false;
-      if (widget.store.current?.id == w.session) {
-        _agent = w.agent;
-      } else {
-        _wanted = (w.session, w.agent);
-      }
-    });
+    _toAgent(w.session, w.agent);
     if (widget.store.current?.id != w.session) {
       _do('The session could not be opened', () => widget.store.open(w.session));
     }
+  }
+
+  /// Shows an agent, in a session that is open or will be.
+  void _toAgent(String session, String agent) => setState(() {
+    _view = _View.work;
+    // Where the panel would be in front of it.
+    if (MediaQuery.sizeOf(context).width < 900) _changing = false;
+    if (widget.store.current?.id == session) {
+      _agent = agent;
+    } else {
+      _wanted = (session, agent);
+    }
+  });
+
+  late final _goes = GoesTo(widget.store);
+
+  /// Goes to what the host found: a session, or the place in it.
+  void _toFound(FoundSession h) {
+    final p = h.said;
+    if (p == null) return _open(h.session);
+    _toAgent(h.session, p.agent);
+    _do('The session could not be opened', () async {
+      if (widget.store.current?.id != h.session) await widget.store.open(h.session);
+      if (!mounted) return;
+      if (!await _goes(h.session, p)) _say('The place that was found is not there any more');
+    });
   }
 
   _View _view = _View.work;
@@ -719,6 +738,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     _changes?.dispose();
     _look?.dispose();
     _forget?.cancel();
+    _goes.leave();
     _desk.dispose();
     _drafts.dispose();
     _start.dispose();
@@ -1043,6 +1063,11 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                         among: _prompts == null
                             ? 'Search sessions and actions'
                             : 'Search the prompts of this conversation',
+                        search: _prompts == null && s.phase == HostPhase.connected
+                            ? s.search
+                            : null,
+                        known: {for (final x in s.sessions) x.id},
+                        onSession: _toFound,
                         onClose: () => setState(_found),
                       ),
                     ),

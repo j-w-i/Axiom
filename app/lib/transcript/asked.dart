@@ -41,3 +41,6 @@ void showsIn(AgentModel a, TranscriptViewState? v, {TranscriptViewState? was}) {
 
 /// Goes to one of them where its agent is shown.
 void goToPrompt(AgentModel a, ItemModel i) => _shown[a]?.goTo(i);
+
+/// Goes to a part of something that was said, where its agent is shown. False: it is not shown there.
+bool goToPart(AgentModel a, ItemModel i, int part) => _shown[a]?.goToPart(i, part) ?? false;

@@ -440,6 +440,15 @@ class TranscriptViewState extends State<TranscriptView> {
     if (at >= 0) _goTo(all, at);
   }
 
+  /// Goes to a part of what was said and points to it for a moment. False: it has no place here.
+  bool goToPart(ItemModel i, int part) {
+    if (!_rows.rows.any((r) => identical(r.item, i))) return false;
+    mark(i, part);
+    setState(() => _said = 'What was found');
+    _unmark = Timer(AxMotion.pointed, () => mark(null, 0));
+    return true;
+  }
+
   void _goTo(List<(ItemModel, TranscriptRow)> all, int at) {
     final i = all[at].$1;
     mark(i, 0);
