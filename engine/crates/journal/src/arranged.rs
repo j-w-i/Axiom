@@ -1,6 +1,7 @@
 //! How a person has arranged their sessions. It is no event, and moves neither a session's last
 //! number nor when it was last worked in. A row is there once something was said of its session, and
-//! stays: its number is how a change that came between two others is seen.
+//! stays: its number is how a change that came between two others is seen, and `kept` when its person
+//! last had it in hand, so that no rule puts away what they have just brought back.
 
 use axiom_proto::{Arrange, Arranged, Before, MOST_PINNED, SessionId, limits};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -11,7 +12,8 @@ pub(crate) const TABLE: &str = "create table arranged(
        session text not null primary key references session(id) on delete cascade,
        pinned integer not null default 0, place text,
        aside integer, aside_why text, snoozed_at integer, snoozed_until integer,
-       titled_by text, revision integer not null default 0) without rowid;
+       titled_by text, revision integer not null default 0,
+       kept integer not null default 0) without rowid;
      create index arranged_pinned on arranged(place) where pinned;";
 
 /// Its columns, for a query that has joined them.
@@ -52,10 +54,10 @@ fn one(db: &Connection, id: &SessionId) -> Result<(Arranged, u64)> {
         .ok_or_else(|| Error::NoSession(id.clone()))
 }
 
-fn put(db: &Connection, id: &SessionId, a: &Arranged, revision: u64) -> Result<()> {
+fn put(db: &Connection, id: &SessionId, a: &Arranged, revision: u64, at: u64) -> Result<()> {
     db.prepare_cached(
         "insert or replace into arranged(session, pinned, place, aside, aside_why, snoozed_at,
-           snoozed_until, titled_by, revision) values(?,?,?,?,?,?,?,?,?)",
+           snoozed_until, titled_by, revision, kept) values(?,?,?,?,?,?,?,?,?,?)",
     )?
     .execute(params![
         id.0,
@@ -66,18 +68,19 @@ fn put(db: &Connection, id: &SessionId, a: &Arranged, revision: u64) -> Result<(
         a.snoozed_at.map(as_i64),
         a.snoozed_until.map(as_i64),
         a.titled_by,
-        as_i64(revision)
+        as_i64(revision),
+        as_i64(at)
     ])?;
     Ok(())
 }
 
 /// Who named a session. It goes with the title's event, and is no change of how it is arranged.
-pub(crate) fn titled(db: &Connection, id: &SessionId, by: Option<&str>) -> Result<()> {
+pub(crate) fn titled(db: &Connection, id: &SessionId, by: Option<&str>, at: u64) -> Result<()> {
     db.prepare_cached(
-        "insert into arranged(session, titled_by) values(?1, ?2)
-         on conflict(session) do update set titled_by=?2",
+        "insert into arranged(session, titled_by, kept) values(?1, ?2, ?3)
+         on conflict(session) do update set titled_by=?2, kept=max(kept, ?3)",
     )?
-    .execute(params![id.0, by])?;
+    .execute(params![id.0, by, as_i64(if by.is_some() { at } else { 0 })])?;
     Ok(())
 }
 
@@ -157,14 +160,28 @@ impl Journal {
         self.commit(Durability::Intent, |j| {
             let db = &j.db;
             if let Arrange::Restore { before } = act {
-                return before.iter().map(|b| restore(db, b)).collect();
+                return before.iter().map(|b| restore(db, b, at)).collect();
             }
-            ids.iter().map(|id| arrange(db, id, act, at)).collect()
+            ids.iter().map(|id| arrange(db, id, act, None, at)).collect()
+        })
+    }
+
+    /// Sets them aside, all or none, and keeps what did it.
+    pub fn aside_by(&mut self, ids: &[SessionId], why: &str, at: u64) -> Result<Vec<Before>> {
+        self.commit(Durability::Stream, |j| {
+            let act = Arrange::Aside {};
+            ids.iter().map(|id| arrange(&j.db, id, &act, Some(why), at)).collect()
         })
     }
 }
 
-fn arrange(db: &Connection, id: &SessionId, act: &Arrange, at: u64) -> Result<Before> {
+fn arrange(
+    db: &Connection,
+    id: &SessionId,
+    act: &Arrange,
+    why: Option<&str>,
+    at: u64,
+) -> Result<Before> {
     let (was, revision) = one(db, id)?;
     let mut now = was.clone();
     let back = |a: &mut Arranged| {
@@ -197,7 +214,7 @@ fn arrange(db: &Connection, id: &SessionId, act: &Arrange, at: u64) -> Result<Be
         }
         Arrange::Aside {} => {
             back(&mut now);
-            now.aside = Some(was.aside.unwrap_or(at));
+            (now.aside, now.aside_why) = (Some(was.aside.unwrap_or(at)), why.map(Into::into));
         }
         Arrange::Snooze { until } => {
             back(&mut now);
@@ -209,12 +226,12 @@ fn arrange(db: &Connection, id: &SessionId, act: &Arrange, at: u64) -> Result<Be
     // The same again is no change that somebody else would have to know of.
     let revision = if now == was { revision } else { revision + 1 };
     if now != was {
-        put(db, id, &now, revision)?;
+        put(db, id, &now, revision, at)?;
     }
     Ok(Before { session: id.clone(), revision, was })
 }
 
-fn restore(db: &Connection, b: &Before) -> Result<Before> {
+fn restore(db: &Connection, b: &Before, at: u64) -> Result<Before> {
     let (was, revision) = one(db, &b.session)?;
     if revision != b.revision {
         return Err(Error::Refused("it has been arranged otherwise since".into()));
@@ -224,7 +241,7 @@ fn restore(db: &Connection, b: &Before) -> Result<Before> {
     }
     // What it is called is not undone with where it was.
     let now = Arranged { titled_by: was.titled_by.clone(), ..b.was.clone() };
-    put(db, &b.session, &now, revision + 1)?;
+    put(db, &b.session, &now, revision + 1, at)?;
     Ok(Before { session: b.session.clone(), revision: revision + 1, was })
 }
 
@@ -235,6 +252,23 @@ pub(crate) fn away(db: &Connection) -> Result<Vec<(SessionId, Arranged)>> {
          where a.aside is not null or a.snoozed_at is not null"
     ))?;
     let rows = q.query_map([], |r| Ok((SessionId(r.get(7)?), from_row(r, 0)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Sessions nobody has worked in or had in hand since then, the oldest first: not one that is pinned
+/// or away already, and none in which something runs, asks, waits to be heard or was not seen.
+pub(crate) fn old(db: &Connection, since: u64) -> Result<Vec<SessionId>> {
+    let mut q = db.prepare_cached(
+        "select s.id from session s left join arranged a on a.session=s.id
+         where s.updated<?1 and coalesce(a.kept, 0)<?1 and not coalesce(a.pinned, 0)
+           and a.aside is null and a.snoozed_at is null
+           and not exists(select 1 from open where session=s.id)
+           and not exists(select 1 from unseen where session=s.id)
+           and not exists(select 1 from pending where session=s.id)
+           and not exists(select 1 from owed where session=s.id)
+         order by s.updated, s.id",
+    )?;
+    let rows = q.query_map([as_i64(since)], |r| r.get(0).map(SessionId))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 

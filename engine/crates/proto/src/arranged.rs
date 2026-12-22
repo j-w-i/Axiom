@@ -73,3 +73,12 @@ pub struct Before {
     pub revision: u64,
     pub was: Arranged,
 }
+
+/// Sessions are set aside by themselves after so many days without a word; absent: they are not.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsideRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<u32>,
+}
+/// Most days of an [`AsideRule`].
+pub const MOST_DAYS: u32 = 365;

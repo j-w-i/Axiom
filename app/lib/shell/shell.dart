@@ -613,6 +613,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                     unawaited(widget.store.chooseHarness(id).catchError((Object _) {})),
                 onLook: () => unawaited(widget.store.loadHarnesses().catchError((Object _) {})),
                 texts: TextsChoice(widget.store),
+                sessions: AsideChoice(widget.store),
               ),
               _ when _view == _View.accounts => AccountsPage(
                 s,

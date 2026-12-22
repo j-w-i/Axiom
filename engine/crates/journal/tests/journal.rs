@@ -813,3 +813,43 @@ fn places_are_given_out_anew_and_there_are_so_many() {
     assert_eq!(all.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), want);
     assert!(all.iter().all(|s| s.arranged.place.as_ref().is_some_and(|p| p.len() <= 64)));
 }
+
+#[test]
+fn what_is_old_is_at_rest_and_in_nobodys_hand() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("j");
+    let mut j = Journal::open(&p).unwrap();
+    let a = AgentId("a".into());
+    let s = |n: &str| SessionId(n.into());
+    let names = [
+        "old", "older", "new", "pinned", "away", "runs", "unseen", "owes", "says", "back", "named",
+    ];
+    for n in names {
+        let at = if n == "new" {
+            90
+        } else if n == "older" {
+            9
+        } else {
+            10
+        };
+        j.create(&s(n), "t", None, at).unwrap();
+    }
+    j.arrange(&[s("pinned")], &Arrange::Pin {}, 11).unwrap();
+    j.aside_by(&[s("away")], "after 7 days", 11).unwrap();
+    assert_eq!(arranged(&j, &s("away")).aside_why.as_deref(), Some("after 7 days"));
+    let run = Body::RunStarted { run: RunId("r".into()), agent: a.clone() };
+    j.append(&s("runs"), &[Event { seq: 2, at: 11, body: run }]).unwrap();
+    j.put_unseen(&s("unseen"), &a, "failed", "x", 11).unwrap();
+    j.put_owed(&s("owes"), &a, &RunId("r".into()), &a).unwrap();
+    j.put_pending(&s("says"), &a, &ItemId("i".into()), "x").unwrap();
+    // Its person has just had these in hand.
+    j.aside_by(&[s("back")], "after 7 days", 11).unwrap();
+    j.arrange(&[s("back")], &Arrange::Back {}, 80).unwrap();
+    assert_eq!(arranged(&j, &s("back")), Arranged::default());
+    let named = Body::SessionTitled { title: "n".into(), person: true };
+    j.append(&s("named"), &[Event { seq: 2, at: 80, body: named }]).unwrap();
+    let r = Reader::open(&p).unwrap();
+    assert_eq!(r.old(50).unwrap(), [s("older"), s("old")]);
+    assert_eq!(r.old(85).unwrap().len(), 4);
+    assert!(r.old(5).unwrap().is_empty());
+}

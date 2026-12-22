@@ -369,6 +369,57 @@ async fn a_new_question_or_a_failure_wakes_it() {
     t.waits_for(Need::Failed).await;
     t.back(&s).await;
 }
+/// Off until it is said. What is old is set aside with why, but not what is at work, failed and was
+/// not seen, or is pinned; and what its person brings back stays back.
+#[tokio::test]
+async fn sessions_are_set_aside_by_a_rule() {
+    let mut t = T::new().await;
+    let (old, pinned) = (t.session("old").await, t.session("pinned").await);
+    let copy = t.session("copy").await;
+    t.arrange(&pinned, Arrange::Pin {}).await;
+    assert_eq!(t.c.call(Call::SessionRule {}).await.unwrap(), json!({}));
+    t.ahead.store(8 * 24 * HOUR, Relaxed);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(t.info(&old).await.arranged.aside, None, "nobody has asked for it");
+    for days in [0, 366] {
+        assert!(t.c.call(Call::SessionRuleSet { days: Some(days) }).await.is_err());
+    }
+    // An agent of it has worked in a copy of the folder.
+    let a = t.agent(&copy, &[]).await;
+    let db = rusqlite::Connection::open(t.f.paths.journal()).unwrap();
+    let made = "update agent set setup=json_set(setup, '$.apart', json('{\"folder\":\"/x\",\"made\":true}'))
+        where id=?";
+    assert_eq!(db.execute(made, [&a.0]).unwrap(), 1);
+    t.c.call(Call::SessionRuleSet { days: Some(7) }).await.unwrap();
+    for _ in 0..200 {
+        if t.info(&old).await.arranged.aside.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let is = t.info(&old).await.arranged;
+    assert_eq!(is.aside_why.as_deref(), Some("after 7 days"));
+    assert_eq!(t.info(&pinned).await.arranged.aside, None);
+    assert_eq!(t.info(&copy).await.arranged.aside, None);
+    t.arrange(&old, Arrange::Back {}).await;
+    // It is kept, and another host looks at once.
+    t.restart().await;
+    assert_eq!(t.c.call(Call::SessionRule {}).await.unwrap(), json!({"days": 7}));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(t.info(&old).await.arranged.aside, None, "its person has had it in hand");
+    // After as long again it is old again, within the hour.
+    t.ahead.store(16 * 24 * HOUR, Relaxed);
+    for _ in 0..200 {
+        if t.info(&old).await.arranged.aside.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(t.info(&old).await.arranged.aside.is_some());
+    t.c.call(Call::SessionRuleSet { days: None }).await.unwrap();
+    assert_eq!(t.c.call(Call::SessionRule {}).await.unwrap(), json!({}));
+}
+
 /// What its person has seen waits for them again, since when it ended, until they see it again or it
 /// is at work.
 #[tokio::test]

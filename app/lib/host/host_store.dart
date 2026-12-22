@@ -269,6 +269,11 @@ class HostStore extends ChangeNotifier {
     return before;
   }
 
+  /// After how many days without a word sessions are set aside by themselves; null: they are not.
+  Future<int?> asideAfter() async => ((await _live.call('session.rule'))! as Json)['days'] as int?;
+
+  Future<void> setAsideAfter(int? days) => _live.call('session.rule.set', {'days': ?days});
+
   /// Names a session; with no words, it has the name again that it was made with.
   Future<void> rename(String session, String title) async {
     await _live.call('session.title', {'session': session, 'title': title});

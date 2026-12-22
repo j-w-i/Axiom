@@ -511,7 +511,13 @@ class _SessionMenuState extends State<SessionMenu> {
               const AxMenuItem(_Do.woken, 'Until I wake it'),
             ]
           : [
-              if (a.aside != null) const AxMenuItem(_Do.back, 'Back to the list'),
+              if (a.aside != null)
+                AxMenuItem(
+                  _Do.back,
+                  'Back to the list',
+                  // What put it there, if that was no person.
+                  detail: a.why == null ? null : oneLine(literal(a.why!), 40),
+                ),
               if (a.snoozed) const AxMenuItem(_Do.wake, 'Wake now'),
               AxMenuItem(_Do.rename, 'Rename…', detail: Command.rename.keys),
               if (!a.away) ...[
@@ -714,6 +720,85 @@ class PinnedPlace extends StatelessWidget {
             child: child,
           ),
   );
+}
+
+/// After how long sessions are set aside by themselves, in Settings.
+class AsideChoice extends StatefulWidget {
+  const AsideChoice(this.store, {super.key});
+  final HostStore store;
+  @override
+  State<AsideChoice> createState() => _AsideChoiceState();
+}
+
+class _AsideChoiceState extends State<AsideChoice> {
+  /// 0: never; null: the host has not said.
+  int? _days;
+  String? _problem;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_does(() async => (await widget.store.asideAfter()) ?? 0));
+  }
+
+  Future<void> _does(Future<int> Function() f) async {
+    try {
+      final days = await f();
+      if (mounted) {
+        setState(() {
+          _days = days;
+          _problem = null;
+        });
+      }
+    } on Object catch (e) {
+      if (mounted) setState(() => _problem = wordsOf(e));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Ax.of(context), c = t.colors, days = _days;
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Set old sessions aside', style: t.type.uiMedium),
+              Text(
+                'Without a word in all that time. Not what is pinned, at work, not seen, or has a '
+                'copy of its folder.',
+                style: t.type.label.ink(c.ink3),
+              ),
+              if (_problem case final p?)
+                Semantics(
+                  liveRegion: true,
+                  child: Text(visible(p), style: t.type.label.ink(c.faultText)),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 16),
+        if (days != null)
+          AxSelect<int>(
+            label: 'Set old sessions aside',
+            named: false,
+            items: [
+              const AxMenuItem(0, 'Never'),
+              for (final d in {7, 14, 30, if (days > 0) days}.toList()..sort())
+                AxMenuItem(d, d == 1 ? 'After a day' : 'After $d days'),
+            ],
+            value: days,
+            onChanged: (v) => unawaited(
+              _does(() async {
+                await widget.store.setAsideAfter(v == 0 ? null : v);
+                return v;
+              }),
+            ),
+          ),
+      ],
+    );
+  }
 }
 
 /// What was done last, and the key that undoes it, for a while. It covers nothing.

@@ -557,6 +557,7 @@ fn main() -> Result<(), serde_json::Error> {
                 },
             }])?,
         },
+        Message::Ok { id: 29, result: serde_json::to_value(AsideRule { days: Some(14) })? },
         Message::Ok {
             id: 28,
             result: serde_json::to_value([Waits {

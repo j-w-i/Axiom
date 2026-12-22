@@ -24,7 +24,11 @@ class SettingsPage extends StatelessWidget {
     this.onChoose,
     this.onLook,
     this.texts,
+    this.sessions,
   });
+
+  /// When sessions are set aside by themselves; null without a host.
+  final Widget? sessions;
 
   /// Which model writes short texts; null without a host.
   final Widget? texts;
@@ -160,6 +164,12 @@ class SettingsPage extends StatelessWidget {
             _Install(h, onLook),
           ?texts,
         ]),
+      ],
+      if (sessions case final s?) ...[
+        const SizedBox(height: 24),
+        Semantics(header: true, child: Text('Sessions', style: t.type.title)),
+        const SizedBox(height: 12),
+        Card([s]),
       ],
       const SizedBox(height: 24),
       Semantics(header: true, child: Text('Advanced', style: t.type.title)),

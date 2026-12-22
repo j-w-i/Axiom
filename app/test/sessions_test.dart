@@ -25,6 +25,18 @@ class Hosted extends HostStore {
   final acts = <Json>[];
   final opened = <String>[];
 
+  int? days;
+  @override
+  Future<int?> asideAfter() async => days;
+  @override
+  Future<void> setAsideAfter(int? days) async {
+    if (no case final words?) {
+      no = null;
+      throw Failed(0, 'internal', words);
+    }
+    this.days = days;
+  }
+
   /// Refuses the next one with this.
   String? no;
 
@@ -554,6 +566,43 @@ void main() {
     await t.pumpAndSettle();
     expect(t.takeException(), isNull);
     await snap(t, 'sessions-light-large');
+    s.dispose();
+  });
+
+  testWidgets('a rule sets old sessions aside, and the row says that it did', (t) async {
+    final s = some()..current = opened('c', 'Write the guide');
+    s.rows['d']!.addAll({'aside': 3, 'aside_why': 'after 14 days'});
+    s.show();
+    await window(t, s);
+    await ctrl(t, LogicalKeyboardKey.keyB);
+    await ctrl(t, LogicalKeyboardKey.keyB);
+    await t.tap(find.bySemanticsLabel('Settings'));
+    await t.pumpAndSettle();
+    final choice = find.byType(AsideChoice);
+    await t.ensureVisible(choice);
+    await t.pumpAndSettle();
+    expect(find.descendant(of: choice, matching: find.text('Never')), findsOneWidget);
+    Future<void> say(String was, String now) async {
+      await t.tap(find.descendant(of: choice, matching: find.text(was)));
+      await t.pumpAndSettle();
+      await t.tap(find.text(now).last);
+      await t.pumpAndSettle();
+    }
+
+    await say('Never', 'After 14 days');
+    expect(s.days, 14);
+    await snap(t, 'sessions-rule');
+    s.no = 'no room';
+    await say('After 14 days', 'After 30 days');
+    expect(find.text('no room'), findsOneWidget);
+    expect(find.descendant(of: choice, matching: find.text('After 14 days')), findsOneWidget);
+    await say('After 14 days', 'Never');
+    expect(s.days, null);
+    await t.tap(find.bySemanticsLabel('Set aside, 1'));
+    await t.pumpAndSettle();
+    await t.tap(row('Token'), buttons: kSecondaryButton);
+    await t.pumpAndSettle();
+    expect(find.text('after 14 days'), findsOneWidget);
     s.dispose();
   });
 

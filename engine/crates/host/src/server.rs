@@ -331,9 +331,17 @@ impl Host {
         );
         let store = Store::start(journal, &p.journal())?;
         let (clock, look) = (cfg.clock.clone(), cfg.snooze_look);
+        let rule = arranged::Rule::open(&p.data.join("arranged.json"))?;
         let st = Arc::new(State {
             agents: Arc::new(agents),
-            arranging: Arc::new(Arranging::new(store.clone(), waiting.clone(), clock, look, away)),
+            arranging: Arc::new(Arranging::new(
+                store.clone(),
+                waiting.clone(),
+                clock,
+                look,
+                away,
+                rule,
+            )),
             store,
             token,
             faults: Arc::new(faults),
@@ -1811,6 +1819,12 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             let titled = arranged::titled(&st.store, &session, title).await?;
             said(st, &session, vec![Say::Event(titled)]).await?;
             st.arranging.told();
+            Ok(json!({}))
+        }
+        Call::SessionRule {} => value(st.arranging.rule()),
+        Call::SessionRuleSet { days } => {
+            let a = st.arranging.clone();
+            blocking(move || a.set_rule(AsideRule { days })).await??;
             Ok(json!({}))
         }
         Call::SessionArrange { sessions, act } => {

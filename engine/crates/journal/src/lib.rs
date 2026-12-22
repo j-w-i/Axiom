@@ -334,7 +334,7 @@ impl Journal {
                     Body::SessionTitled { title, person } => {
                         tx.prepare_cached("update session set title=? where id=?")?
                             .execute(params![title, id.0])?;
-                        arranged::titled(&tx, id, person.then_some(axiom_proto::PERSON))?;
+                        arranged::titled(&tx, id, person.then_some(axiom_proto::PERSON), e.at)?;
                     }
                     _ => {}
                 }
@@ -751,6 +751,10 @@ impl Reader {
             }
         }
         Ok(None)
+    }
+    /// Sessions at rest that nobody has worked in or had in hand since then, the oldest first.
+    pub fn old(&self, since: u64) -> Result<Vec<SessionId>> {
+        arranged::old(&self.db, since)
     }
     /// The audit record after `after`, at most `most` entries.
     pub fn audit(&self, after: u64, most: u32) -> Result<Vec<String>> {

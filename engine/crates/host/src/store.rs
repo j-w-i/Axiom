@@ -231,6 +231,12 @@ impl Store {
     pub async fn finished(&self, id: SessionId, agent: AgentId) -> Result<Option<String>> {
         self.read_with(move |r| r.finished(&id, &agent)).await
     }
+    pub async fn old(&self, since: u64) -> Result<Vec<SessionId>> {
+        self.read_with(move |r| r.old(since)).await
+    }
+    pub async fn aside_by(&self, ids: Vec<SessionId>, why: String, at: u64) -> Result<Vec<Before>> {
+        self.write(move |j| j.aside_by(&ids, &why, at)).await
+    }
     pub async fn all_finished(&self, id: SessionId) -> Result<Vec<(AgentId, String)>> {
         self.read_with(move |r| r.all_finished(&id)).await
     }

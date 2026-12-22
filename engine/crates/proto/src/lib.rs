@@ -1179,6 +1179,15 @@ pub enum Call {
         sessions: Vec<SessionId>,
         act: Arrange,
     },
+    /// After how many days without a word a session is set aside by itself: an [`AsideRule`].
+    #[serde(rename = "session.rule")]
+    SessionRule {},
+    /// Says it; without `days`, none is. Begins at once.
+    #[serde(rename = "session.rule.set")]
+    SessionRuleSet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        days: Option<u32>,
+    },
     /// Sends the events after `after`, then follows.
     #[serde(rename = "session.follow")]
     Follow {

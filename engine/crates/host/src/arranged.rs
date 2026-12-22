@@ -1,20 +1,23 @@
 //! How a person has arranged their sessions: pinned, set aside, put off, named. What is kept is the
 //! journal's; here is who may change it when, and what brings a session back by itself: its time, a
-//! question, a failure, or a person's word in it.
+//! question, a failure, or a person's word in it. And the one rule by which sessions are set aside.
 
 use std::{
     collections::{HashMap, HashSet},
+    io,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use axiom_journal::Error;
 use axiom_proto::{
-    Arrange, Arranged, Before, Body, ErrorCode, MOST_ARRANGED, SessionId, WireError, limits,
+    Arrange, Arranged, AsideRule, Before, Body, ErrorCode, MOST_ARRANGED, MOST_DAYS, SessionId,
+    WireError, limits,
 };
 use tokio::sync::{Notify, watch};
 
-use crate::{log, store::Store, waiting::Waiting};
+use crate::{agents::Setup, log, paths::private_file, store::Store, waiting::Waiting};
 
 /// The time, in milliseconds since 1970. Another one in tests.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -22,11 +25,39 @@ pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 /// Of what a client gives back to be restored: longer is none of ours.
 const TEXT: usize = 200;
 
+/// How often it looks whether something has become old. It is a matter of days.
+const SWEEP: u64 = 3_600_000;
+const DAY: u64 = 86_400_000;
+
+/// The rule as it is kept.
+pub struct Rule {
+    file: PathBuf,
+    now: Mutex<AsideRule>,
+}
+impl Rule {
+    /// A file that cannot be read is an error: nothing is written over it.
+    pub fn open(file: &Path) -> io::Result<Self> {
+        let now = match std::fs::read_to_string(file) {
+            Ok(t) => serde_json::from_str(&t)
+                .map_err(|e| io::Error::other(format!("{}: {e}", file.display())))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => AsideRule::default(),
+            Err(e) => return Err(e),
+        };
+        Ok(Self { file: file.into(), now: Mutex::new(now) })
+    }
+    fn lock(&self) -> MutexGuard<'_, AsideRule> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 pub struct Arranging {
+    rule: Rule,
+    /// When it last looked for what has become old.
+    swept: Mutex<Option<u64>>,
     store: Store,
     waiting: Arc<Waiting>,
     clock: Clock,
-    /// At least this often it looks at the clock while something is to come back: a timer does not
+    /// At least this often it looks at the clock while something is to come: a timer does not
     /// run while the machine sleeps, and the clock may be set.
     look: Duration,
     /// What is set aside or snoozed, as the journal has it.
@@ -45,8 +76,11 @@ impl Arranging {
         clock: Clock,
         look: Duration,
         away: Vec<(SessionId, Arranged)>,
+        rule: Rule,
     ) -> Self {
         Self {
+            rule,
+            swept: Mutex::default(),
             store,
             waiting,
             clock,
@@ -71,6 +105,70 @@ impl Arranging {
     }
     pub fn snoozed(&self, id: &SessionId) -> bool {
         self.away().get(id).is_some_and(|a| a.snoozed_at.is_some())
+    }
+
+    pub fn rule(&self) -> AsideRule {
+        *self.rule.lock()
+    }
+
+    /// From now on. Off the runtime's threads.
+    pub fn set_rule(&self, rule: AsideRule) -> Result<(), WireError> {
+        if rule.days.is_some_and(|d| d == 0 || d > MOST_DAYS) {
+            return Err(WireError::new(ErrorCode::BadRequest, "between 1 and 365 days"));
+        }
+        let wrong = |e: String| WireError::new(ErrorCode::Internal, e);
+        let text = serde_json::to_string_pretty(&rule).map_err(|e| wrong(e.to_string()))?;
+        {
+            let mut now = self.rule.lock();
+            private_file(&self.rule.file, &text).map_err(|e| wrong(e.to_string()))?;
+            *now = rule;
+        }
+        *self.swept.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.moved.notify_one();
+        Ok(())
+    }
+
+    /// Sets aside what has become old, some at a time. True if it is done with all of it for now.
+    async fn sweep(&self) -> Result<bool, Error> {
+        let Some(days) = self.rule().days else { return Ok(true) };
+        let now = (self.clock)();
+        {
+            let mut swept = self.swept.lock().unwrap_or_else(PoisonError::into_inner);
+            // Also when the clock has been set back.
+            if swept.is_some_and(|t| t <= now && now < t + SWEEP) {
+                return Ok(true);
+            }
+            *swept = Some(now);
+        }
+        let _one = self.gate.lock().await;
+        let old = self.store.old(now.saturating_sub(u64::from(days) * DAY)).await?;
+        let mut ids = Vec::new();
+        for id in old {
+            if ids.len() == MOST_ARRANGED {
+                break;
+            }
+            // What an agent has made in a copy of its own may be nowhere else.
+            let made = |s: &(_, String)| {
+                serde_json::from_str::<Setup>(&s.1)
+                    .map_or(true, |s| s.apart.is_some_and(|a| a.made))
+            };
+            if !self.store.agents(id.clone()).await?.iter().any(made) {
+                ids.push(id);
+            }
+        }
+        if ids.is_empty() {
+            return Ok(true);
+        }
+        let more = ids.len() == MOST_ARRANGED;
+        let why = if days == 1 { "after a day".into() } else { format!("after {days} days") };
+        self.store.aside_by(ids.clone(), why.clone(), now).await?;
+        let row = Arranged { aside: Some(now), aside_why: Some(why), ..Arranged::default() };
+        self.away().extend(ids.into_iter().map(|id| (id, row.clone())));
+        self.told();
+        if more {
+            *self.swept.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
+        Ok(!more)
     }
 
     /// Does it with all of them, or none. `live` says whether something runs in a session.
@@ -163,6 +261,14 @@ impl Arranging {
         let mut waiting = self.waiting.watch();
         loop {
             let done = self.look_through().await;
+            let swept = self.sweep().await;
+            if let Err(e) = &swept {
+                log::note(format!("setting old sessions aside: {e}"));
+            }
+            if matches!(swept, Ok(false)) {
+                tokio::task::yield_now().await;
+                continue;
+            }
             let next = self.away().values().filter_map(|a| a.snoozed_until).min();
             let pause = match next {
                 _ if !done => Some(self.look),
@@ -170,7 +276,7 @@ impl Arranging {
                     let left = Duration::from_millis(t.saturating_sub((self.clock)()));
                     Some(left.min(self.look))
                 }
-                None => None,
+                None => self.rule().days.map(|_| self.look),
             };
             let time = async {
                 match pause {

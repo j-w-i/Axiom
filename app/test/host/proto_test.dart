@@ -36,6 +36,7 @@ void main() {
     expect(Arranged.decode(before.was).aside, 5);
     expect(Arranged.decode(before.was).why, 'after 14 days');
     expect(before.encode(), (answer(27)! as List<Object?>).single);
+    expect((answer(29)! as Json)['days'], 14);
     final waits = Waits.decode((answer(28)! as List<Object?>).single! as Json);
     expect([waits.snoozed, waits.need, waits.session], [true, Need.asks, 's_3']);
   });
