@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:axiom/host/git.dart';
@@ -639,6 +640,23 @@ void main() {
       await snap(t, 'remarks-listed-${size.width.round()}');
     });
   }
+
+  testWidgets('what is written while git commits is there still', (t) async {
+    final s = await changed(t, cache);
+    await t.enterText(field('Commit message'), 'First');
+    await t.enterText(field('New branch'), 'topic');
+    await settled(t);
+    final gate = s.gate = Completer<void>();
+    s.failsAt = 'commit';
+    await press(t, find.text('Commit 1 file'));
+    await t.enterText(field('Commit message'), 'The next one');
+    gate.complete();
+    s.gate = null;
+    await settled(t);
+    expect(s.calls.where((c) => c.first == 'commit').single, contains('First'));
+    String said(String l) => t.widget<EditableText>(field(l)).controller.text;
+    expect((said('Commit message'), said('New branch')), ('The next one', ''));
+  });
 
   testWidgets('a folder that only holds a repository: all is done in the one shown', (t) async {
     final s = await changed(

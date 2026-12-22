@@ -370,21 +370,25 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView>, _
     final who = _who && _name.text.trim().isNotEmpty
         ? (_name.text.trim(), _email.text.trim())
         : null;
+    final message = _message.text, named = _branch.text;
     await _git('Nothing was committed', () async {
       final done = await _now.store.commit(
         _now.session.id,
         [for (final f in chosen) (f.path, f.digest)],
-        _message.text,
+        message,
         repository: _now.shown,
         branch: branch.isEmpty ? null : branch,
         ontoDefault: onDefault,
         author: who,
       );
-      _message.clear();
-      _suggested = null;
-      _branch.clear();
-      _onto = false;
-      _left.clear();
+      if (mounted) {
+        // What was written meanwhile is for the next one.
+        if (_message.text == message) _message.clear();
+        if (_branch.text == named) _branch.clear();
+        _suggested = null;
+        _onto = false;
+        _left.clear();
+      }
       return [
         'Committed ${done.commit.id.substring(0, done.commit.id.length.clamp(0, 8))}'
             '${done.branch == null ? '' : ' on ${done.branch}'}.',
