@@ -217,6 +217,8 @@ void main() {
           for (final s in ['main+c', 'main+x', 'main+v', 'main+z', 'main+a', 'main+shift+z']) {
             expect(no(s), contains('Writing'), reason: s);
           }
+          // Undo comes with one of them, and may have it back.
+          expect(no('main+z', Command.undo), isNull);
           for (final s in ['main+j', 'main+alt+k', 'f5', 'shift+f5', 'alt+k', 'control+tab']) {
             expect(no(s), isNull, reason: s);
           }
@@ -254,7 +256,13 @@ void main() {
     });
 
     test('every command stands in the list', () {
-      expect(Command.values.map(keyGroupOf).toSet(), {'Going', 'Conversation', 'Agents', 'View'});
+      expect(Command.values.map(keyGroupOf).toSet(), {
+        'Going',
+        'Conversation',
+        'Agents',
+        'Terminal',
+        'View',
+      });
     });
   });
 

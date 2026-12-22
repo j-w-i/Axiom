@@ -13,6 +13,7 @@ import '../patterns/models.dart';
 import '../patterns/session_panel.dart';
 import '../transcript/safe_text.dart';
 import '../ui/commands.dart';
+import '../ui/keymap.dart';
 import '../ui/controls.dart';
 import '../ui/icons.dart';
 import '../ui/overlay.dart';
@@ -564,7 +565,7 @@ class _SessionMenuState extends State<SessionMenu> {
                   detail: a.why == null ? null : oneLine(literal(a.why!), 40),
                 ),
               if (a.snoozed) const AxMenuItem(_Do.wake, 'Wake now'),
-              AxMenuItem(_Do.rename, 'Rename…', detail: Command.rename.keys),
+              AxMenuItem(_Do.rename, 'Rename…', detail: Keymap.of(context).labelOf(Command.rename)),
               if (!a.away) ...[
                 a.pinned
                     ? const AxMenuItem(_Do.unpin, 'Unpin')
@@ -879,7 +880,7 @@ class UndoLine extends StatelessWidget {
               const SizedBox(width: 8),
               AxButton(
                 label: 'Undo',
-                shortcut: Command.undo.keys,
+                shortcut: Keymap.of(context).labelOf(Command.undo),
                 // Its word is not cut, however large it is.
                 size: math.max(28, MediaQuery.textScalerOf(context).scale(13) * 1.5),
                 onPressed: () => unawaited(desk.undo()),

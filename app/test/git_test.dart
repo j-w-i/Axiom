@@ -245,7 +245,7 @@ void main() {
       await t.sendKeyEvent(LogicalKeyboardKey.escape);
       await settled(t);
       s.calls.clear();
-      await press(t, find.bySemanticsLabel('Queue'));
+      await press(t, find.bySemanticsLabel('Send'));
       expect(
         s.calls.single.last,
         [
@@ -384,7 +384,7 @@ void main() {
       await settled(t);
       final gate = s.gate = Completer<void>();
       s.calls.clear();
-      await press(t, find.bySemanticsLabel('Queue'));
+      await press(t, find.bySemanticsLabel('Send'));
       expect(s.calls.single.last, startsWith('Look at this.\n\nOn lib/cache.dart, line 41'));
       draft.text.text = 'And another thing';
       gate.complete();

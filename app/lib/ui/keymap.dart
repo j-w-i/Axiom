@@ -109,6 +109,8 @@ class KeyChord {
     'right': LogicalKeyboardKey.arrowRight,
     'pageup': LogicalKeyboardKey.pageUp,
     'pagedown': LogicalKeyboardKey.pageDown,
+    'home': LogicalKeyboardKey.home,
+    'end': LogicalKeyboardKey.end,
     'insert': LogicalKeyboardKey.insert,
     'numadd': LogicalKeyboardKey.numpadAdd,
     'numsubtract': LogicalKeyboardKey.numpadSubtract,
@@ -282,7 +284,24 @@ class Keymap {
       return 'An answer takes two of ${Command.isMac ? '⌘, ⌃, ⌥ and ⇧' : 'Ctrl, Alt and Shift'}, '
           'or one with a function key.';
     }
-    return _usual.values.any((all) => _has(all, k)) ? null : elsewhere(k);
+    if (_has(_usual[c]!, k)) return null;
+    // One that a command came with is free for another, but not where writing has it too.
+    final free = _usual.values.any((all) => _has(all, k)) && !_writes(k);
+    return free ? null : elsewhere(k);
+  }
+
+  static bool _one(KeyChord k, String letters) =>
+      k.key.keyId > 0x20 &&
+      k.key.keyId < 0x7F &&
+      letters.contains(String.fromCharCode(k.key.keyId));
+
+  /// Whoever writes has it: to copy, paste, select or undo.
+  static bool _writes(KeyChord k) {
+    final mac = Command.isMac, h = k._here;
+    return h.main &&
+        !h.control &&
+        !h.alt &&
+        (h.shift ? _one(k, mac ? 'z' : 'zcv') : _one(k, mac ? 'cxvza' : 'cxvzya'));
   }
 
   /// What has [k] where it is no command's; null: it is free.
@@ -299,20 +318,12 @@ class Keymap {
           ? 'It runs a command of the folder, by its place.'
           : 'It goes to a session, by its place in the list.';
     }
-    bool one(String letters) =>
-        k.key.keyId > 0x20 &&
-        k.key.keyId < 0x7F &&
-        letters.contains(String.fromCharCode(k.key.keyId));
+    bool one(String letters) => _one(k, letters);
     final system = mac
         ? h.main && !h.control && (one('qwhm`') || k.key == LogicalKeyboardKey.space)
         : h.alt && !h.main && (k.key == LogicalKeyboardKey.f4 || k.key == LogicalKeyboardKey.space);
     if (system) return 'The system has it.';
-    final writes =
-        h.main &&
-        !h.control &&
-        !h.alt &&
-        (h.shift ? one(mac ? 'z' : 'zcv') : one(mac ? 'cxvza' : 'cxvzya'));
-    if (writes) return 'Writing has it: to copy, paste, select or undo.';
+    if (_writes(k)) return 'Writing has it: to copy, paste, select or undo.';
     return k.known ? null : 'This key has no name here. Take another.';
   }
 
