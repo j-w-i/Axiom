@@ -413,3 +413,15 @@ fn a_time_there_is_not_never_comes() {
     assert_eq!(t.all.list()[0].next, None);
     assert!(t.all.due().unwrap().is_empty());
 }
+
+/// What is said in it is its person's: nobody else on the computer reads it.
+#[cfg(unix)]
+#[test]
+fn the_file_is_its_persons_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = T::new("2026-12-22T08:00");
+    let k = t.set(daily(9, 0, &[]));
+    t.end(&t.all.now(&k.id).unwrap(), Outcome::Completed);
+    let of = std::fs::metadata(t.dir.path().join("schedules.json")).unwrap();
+    assert_eq!(of.permissions().mode() & 0o777, 0o600);
+}
