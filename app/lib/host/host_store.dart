@@ -120,6 +120,7 @@ class HostStore extends ChangeNotifier {
 
   /// Lets go of the connection, whatever state it is in.
   void _drop() {
+    needsKnown = false;
     _list?.cancel();
     unawaited(_sub?.cancel());
     _sub = null;
@@ -255,6 +256,9 @@ class HostStore extends ChangeNotifier {
 
   /// What waits for a person, in all sessions, the longest first.
   List<Waits> needs = const [];
+
+  /// [needs] is what the host says now, and not what one said that has gone.
+  bool needsKnown = false;
   bool _asksNeeds = false, _needsAgain = false;
 
   Future<void> loadNeeds() async {
@@ -269,6 +273,7 @@ class HostStore extends ChangeNotifier {
         final r = await _live.call('host.waiting');
         if (_disposed) return;
         needs = [for (final j in r! as List<Object?>) Waits.decode(j! as Json)];
+        needsKnown = true;
         notifyListeners();
       } while (_needsAgain);
     } on Object {
@@ -822,6 +827,25 @@ class HostStore extends ChangeNotifier {
         'key': ?key,
         // A copy of the folder may have to be made first.
       }, _long);
+
+  /// Has an agent go on whose run was cut short by the end of the host. [anew]: its program cannot take
+  /// up what was said, and begins again with what its person said last.
+  Future<Continued> goOn(
+    String session,
+    String agent,
+    String run, {
+    required String key,
+    bool anew = false,
+  }) async {
+    final r = await _live.call('agent.continue', {
+      'session': session,
+      'agent': agent,
+      'run': run,
+      'key': key,
+      if (anew) 'anew': true,
+    }, _long);
+    return Continued.decode(r! as Json);
+  }
 
   /// [words]: with a no, why.
   Future<void> answer(String session, RequestOpened r, Answer a, {String? words}) =>

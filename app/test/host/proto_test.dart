@@ -21,6 +21,30 @@ void main() {
     expect(events.where((e) => e.body is UnknownBody), isEmpty);
   });
 
+  test('why a run began, what was cut short, and what comes of going on', () {
+    // By what they are, wherever they stand.
+    final results = [for (final m in messages.whereType<Answered>()) m.result];
+    final cut = Waits.decode(
+      results
+              .whereType<List<Object?>>()
+              .expand((l) => l)
+              .firstWhere((j) => j is Json && j['need'] == 'cut')!
+          as Json,
+    );
+    expect([cut.need, cut.run, cut.name, cut.snoozed], [Need.cut, 'r_1', 'Lead', false]);
+    Continued of(Object? Function(Json) f, Object v) =>
+        Continued.decode(results.whereType<Json>().firstWhere((j) => f(j) == v));
+    final went = of((j) => j['run'], 'r_3'), forgot = of((j) => j['anew'], true);
+    expect([went.run, went.anew, forgot.run, forgot.anew], ['r_3', false, null, true]);
+    final began = [
+      for (final m in messages.whereType<Events>())
+        for (final e in m.events)
+          if (e.body case RunStarted(:final why?)) why,
+    ];
+    expect(began, [Why.itself, Why.continued]);
+    expect((Why.decode(null), Why.decode('newer')), (null, Why.unknown));
+  });
+
   test('every field arrives', () {
     final b = {for (final e in (messages[0] as Events).events) e.body.runtimeType: e.body};
     final added = b[AgentAdded]! as AgentAdded;
@@ -75,7 +99,7 @@ void main() {
     expect([s.id, s.lastSeq, s.running], ['s_1', 3, true]);
     expect((messages[3] as Failed).code, 'not_found');
     expect((messages[4] as Fault).words, 'cannot be read');
-    expect((messages.last as FolderOpened).path, '/w');
+    expect((messages.whereType<FolderOpened>().single).path, '/w');
     final status = (messages[5] as Answered).result! as Json;
     expect([status['damaged'], (status['faults']! as List<Object?>).length], ['why', 1]);
     final cut = (messages[6] as Events).events;

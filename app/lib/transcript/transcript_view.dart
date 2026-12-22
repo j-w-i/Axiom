@@ -165,8 +165,18 @@ class TranscriptRows {
 /// block being written rebuilds alone, at most once per frame. What is being read stays where it is;
 /// at the end, the view follows.
 class TranscriptView extends StatefulWidget {
-  const TranscriptView(this.agent, {super.key, this.onLink, this.onQuote, this.takes = false});
+  const TranscriptView(
+    this.agent, {
+    super.key,
+    this.onLink,
+    this.onQuote,
+    this.takes = false,
+    this.after,
+  });
   final AgentModel agent;
+
+  /// Stands under how its last run ended.
+  final Widget? after;
 
   /// What was said can be copied whole, and quoted if somebody takes it.
   final bool takes;
@@ -568,7 +578,10 @@ class TranscriptViewState extends State<TranscriptView> {
                         sliver: SliverToBoxAdapter(
                           child: ListenableBuilder(
                             listenable: a,
-                            builder: (context, _) => _Ending(a),
+                            builder: (context, _) => Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [_Ending(a), ?widget.after],
+                            ),
                           ),
                         ),
                       ),

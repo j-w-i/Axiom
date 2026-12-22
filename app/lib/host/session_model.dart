@@ -97,8 +97,12 @@ class AgentModel extends ChangeNotifier {
   /// cannot be spoken to, changed or told by another.
   bool get loop => execution.harness == 'axiom';
 
-  /// The run it is in.
-  String? run;
+  /// The run it is in, and the last it was in.
+  String? run, lastRun;
+
+  /// Its last run was cut short by the end of the host, and can be gone on with.
+  bool get cutShort =>
+      run == null && ended == Outcome.interrupted && lastRun != null && access != null && !loop;
   final String? parent;
   final int since;
   AgentPhase phase = AgentPhase.waiting;
@@ -234,16 +238,26 @@ class SessionModel extends ChangeNotifier {
           touched.add(a);
           return true;
         }
-      case RunStarted(:final run, :final agent):
+      case RunStarted(:final run, :final agent, :final why):
         _runs[run] = agent;
         if (agents[agent] case final a?) {
+          // Nobody said anything: that it goes on is said here.
+          if (why == Why.itself) {
+            a.last = ItemModel('$run why', agent, run, ItemKind.notice, '', null)
+              ..outcome = Outcome.completed
+              .._ended = 'Went on by itself';
+            a.items.add(a.last!);
+          }
           a
             ..run = run
+            ..lastRun = run
             ..ended = null
             ..error = null;
           touched.add(a);
         }
         return true;
+      case RunStopping():
+        break;
       case RunEnded(:final run, :final outcome, :final error):
         if (agents[_runs.remove(run)] case final a?) {
           a

@@ -128,11 +128,6 @@ fn main() -> Result<(), serde_json::Error> {
             ],
             text: Some("# P".into()),
         },
-        Body::RunStarted {
-            run: RunId("r_2".into()),
-            agent: AgentId("a_1".into()),
-            why: Some(Why::Itself),
-        },
         Body::RunStopping { run: RunId("r_2".into()) },
     ];
     let cut = vec![
@@ -538,6 +533,22 @@ fn main() -> Result<(), serde_json::Error> {
             })?,
         },
         Message::Ok { id: 28, result: serde_json::to_value(Continued { run: None, anew: true })? },
+        Message::Events {
+            session: SessionId("s_1".into()),
+            events: [Why::Itself, Why::Continued]
+                .into_iter()
+                .zip(20..)
+                .map(|(why, seq)| Event {
+                    seq,
+                    at: 1000 + seq,
+                    body: Body::RunStarted {
+                        run: RunId(format!("r_{seq}")),
+                        agent: AgentId("a_1".into()),
+                        why: Some(why),
+                    },
+                })
+                .collect(),
+        },
     ] {
         println!("{}", serde_json::to_string(&m)?);
     }

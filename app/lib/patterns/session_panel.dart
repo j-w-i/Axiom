@@ -611,14 +611,18 @@ class NeedsRow extends StatelessWidget {
     required this.onOpen,
     super.key,
     this.state = AgentState.asking,
+    this.act,
   });
+
+  /// What can be done about it from here.
+  final Widget? act;
   final AgentState state;
   final String agent, what, subject, session, age;
   final VoidCallback onOpen;
   @override
   Widget build(BuildContext context) {
     final t = Ax.of(context), c = t.colors;
-    return Pressable(
+    final row = Pressable(
       label: subject.isEmpty ? '$agent $what, in $session' : '$agent $what: $subject, in $session',
       hint: age,
       onPressed: onOpen,
@@ -674,6 +678,18 @@ class NeedsRow extends StatelessWidget {
           ),
         ),
       ),
+    );
+    if (act == null) return row;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        row,
+        // On the line of its words.
+        Padding(
+          padding: const EdgeInsets.fromLTRB(36, 2, 10, 6),
+          child: Align(alignment: Alignment.centerLeft, child: act),
+        ),
+      ],
     );
   }
 }
