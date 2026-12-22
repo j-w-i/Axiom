@@ -299,10 +299,11 @@ class PlanKeys extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
       child: EachMinute(
-        (context, now) => Row(
+        // Beside each other while there is room: a figure that is cut off is none.
+        (context, now) => Wrap(
           children: [
             for (final MapEntry(key: id, value: all) in by.entries)
-              Flexible(child: UsageKey(_service(id, all, now), onLink: onAccounts)),
+              UsageKey(_service(id, all, now), onLink: onAccounts),
           ],
         ),
       ),

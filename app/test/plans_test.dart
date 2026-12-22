@@ -10,6 +10,7 @@ import 'package:axiom/shell/start.dart';
 import 'package:axiom/ui/prefs.dart';
 import 'package:axiom/ui/status.dart';
 import 'package:axiom/ui/tokens.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -303,6 +304,37 @@ void main() {
     ];
     await of('codex', null);
     expect(find.textContaining('plan'), findsNothing);
+  });
+
+  testWidgets('with letters twice as large each service still says its figure', (t) async {
+    final s = store([
+      ...plans,
+      AccountLimits('codex', null, [hours(null, reached: true)]),
+    ]);
+    addTearDown(s.dispose);
+    await page(t, Shell(s), size: const Size(1100, 700), text: 2);
+    expect(t.takeException(), isNull);
+    await snap(t, 'plans-keys-200');
+    for (final words in ['62%', 'reached']) {
+      final at = find.descendant(of: find.byType(UsageKey), matching: find.text(words));
+      final line = t.renderObject<RenderParagraph>(
+        find.descendant(of: at, matching: find.byType(RichText)),
+      );
+      expect(line.didExceedMaxLines, isFalse, reason: words);
+      expect(line.size.width, closeTo(line.getMaxIntrinsicWidth(double.infinity), 1));
+    }
+    expect(find.byType(AxRing), findsOneWidget, reason: 'the level of what has one');
+  });
+
+  testWidgets('in the smallest window they are on the page of the accounts', (t) async {
+    final s = store(plans);
+    addTearDown(s.dispose);
+    await page(t, Shell(s), size: const Size(760, 520), text: 2);
+    await t.tap(find.bySemanticsLabel('Accounts'));
+    await settled(t);
+    expect(t.takeException(), isNull);
+    await snap(t, 'plans-accounts-760-200');
+    expect(find.byType(PlanWindows), findsWidgets);
   });
 
   testWidgets('a new session on a nearly spent account says so', (t) async {
