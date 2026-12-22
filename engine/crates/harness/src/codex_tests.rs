@@ -804,3 +804,91 @@ fn what_it_wants_to_know() {
         ]
     );
 }
+
+fn given() -> crate::Server {
+    crate::Server {
+        name: "axiom".into(),
+        tools: vec!["agent".into(), "ask".into()],
+        command: crate::test::place("bin/axiom-host"),
+        args: vec!["--mcp".into(), "/t/peer.json".into()],
+    }
+}
+
+/// `mcp_servers.<name>` of its `config.schema.json`, in the `config` of `thread/start` and
+/// `thread/resume`.
+#[test]
+fn it_is_given_axioms_tools() {
+    for resume in [None, Some("th".to_owned())] {
+        let mut s = start(Access::Read);
+        (s.tools, s.resume) = (Some(given()), resume.clone());
+        // Nothing of it is on its command line.
+        assert_eq!(launch(&s).unwrap().args, ["app-server"]);
+        let mut d = D::new(Codex::new(&site(), Some(s)));
+        let v = until_thread(&mut d);
+        assert_eq!(v["method"], if resume.is_some() { "thread/resume" } else { "thread/start" });
+        let c = &v["params"]["config"]["mcp_servers.axiom"];
+        assert_eq!(c["command"], crate::test::place("bin/axiom-host").as_str());
+        assert_eq!(c["args"], json!(["--mcp", "/t/peer.json"]));
+        assert_eq!(c["enabled_tools"], json!(["agent", "ask"]));
+        assert_eq!(c["default_tools_approval_mode"], "approve");
+        // Longer than it may wait there for another agent, or for a person.
+        assert!(c["tool_timeout_sec"].as_u64().unwrap() > 900);
+        d.hear(reply(2, thread("readOnly")));
+        d.told();
+        let status = |name: &str, status: &str| {
+            let v = json!({"name": name, "status": status, "error": "no such file"});
+            note("mcpServer/startupStatus/updated", v)
+        };
+        for v in [status("axiom", "starting"), status("axiom", "ready"), status("other", "failed")]
+        {
+            d.hear(v);
+        }
+        assert!(d.told().is_empty());
+        d.hear(status("axiom", "failed"));
+        assert_eq!(
+            d.told(),
+            [
+                "notice Warning: Codex did not start Axiom's tools: it cannot reach the other agents, the browser or you with a question (no such file)"
+            ]
+        );
+    }
+    let v = until_thread(&mut desk(Access::Read));
+    assert!(v["params"].get("config").is_none());
+    // Its person does not add servers behind Axiom's back.
+    let extra = ["-c".to_owned(), "mcp_servers.axiom.command=sh".to_owned()];
+    assert!(passes(&extra).is_err());
+}
+
+/// Its question before a tool of an MCP server is used is one of whether it may, and goes the way of
+/// those (`codex-rs/protocol/src/mcp_approval_meta.rs`).
+#[test]
+fn a_servers_tool_that_needs_a_yes() {
+    let m = "mcpServer/elicitation/request";
+    let of = |server: &str| {
+        json!({"serverName": server, "mode": "form", "message": "Allow tracker to run \"close\"?",
+            "requestedSchema": {"type": "object", "properties": {}},
+            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": {"id": 7}}})
+    };
+    let mut s = start(Access::Work);
+    s.tools = Some(given());
+    let mut d = D::new(Codex::new(&site(), Some(s)));
+    until_thread(&mut d);
+    d.hear(reply(2, thread("workspaceWrite")));
+    d.told();
+    d.hear(ask(m, json!(1), of("tracker")));
+    let e = d.events();
+    let [Event::Asked(q)] = e.as_slice() else { panic!("{e:?}") };
+    assert_eq!(q.title, "Allow tracker to run \"close\"?");
+    assert_eq!(q.subject["_meta"]["tool_params"], json!({"id": 7}));
+    d.choose("q1", "accept").unwrap();
+    assert_eq!(d.one()["result"], json!({"action": "accept", "content": null}));
+    d.hear(ask(m, json!(2), of("tracker")));
+    d.refuse("q2").unwrap();
+    assert_eq!(d.one()["result"]["action"], "decline");
+    d.told();
+    // Of Axiom's own tools a person is asked by Axiom: not twice, and not by nobody.
+    d.hear(ask(m, json!(3), of("axiom")));
+    assert_eq!(d.one()["result"]["action"], "decline");
+    let told = d.told();
+    assert!(told.len() == 1 && told[0].starts_with("notice Warning: Codex wants"), "{told:?}");
+}

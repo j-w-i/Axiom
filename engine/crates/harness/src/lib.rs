@@ -191,11 +191,9 @@ impl Harness {
     /// Whether it can be given a server of Axiom's own, by what it documents, started with `given`.
     pub fn takes_tools(&self, given: &given::Given) -> bool {
         match self {
-            // The form of what it takes at a thread's start is nowhere documented.
-            Harness::Codex => false,
             // By a file of its folder, which is Axiom's only where Axiom gave it one.
             Harness::Pi => given.tools.is_some(),
-            Harness::Acp(_) | Harness::Claude(_) => true,
+            Harness::Acp(_) | Harness::Claude(_) | Harness::Codex => true,
         }
     }
 

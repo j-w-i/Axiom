@@ -69,6 +69,11 @@ fn main() {
                 if let Some(m) = v["params"]["mcpServers"].as_array().and_then(|m| m.first()) {
                     given = m.clone();
                 }
+                // As Codex is, with its thread.
+                let of = &v["params"]["config"]["mcp_servers.axiom"];
+                if of.is_object() {
+                    given = json!({"command": of["command"], "args": of["args"], "env": []});
+                }
                 if fits(p, &v) {
                     known.insert(name.clone(), v);
                     break;

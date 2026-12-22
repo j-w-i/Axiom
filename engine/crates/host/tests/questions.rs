@@ -186,6 +186,23 @@ async fn what_is_put_away_and_what_is_not_asked() {
     assert_eq!(t.questions(), 1);
 }
 
+/// What its person says meanwhile is said, and the question stays.
+#[tokio::test]
+async fn what_is_said_meanwhile_does_not_answer_it() {
+    let mut t = T::new().await;
+    // One that hears what is said while it works.
+    let a = t.codex(&[store(), json!({"hear": {"method": "turn/steer"}, "as": "q"})]).await;
+    let run = t.prompt(&a, "go").await;
+    let q = t.wondered().await;
+    assert_eq!(t.prompt(&a, "Take your time.").await, run);
+    t.hear_for(Duration::from_millis(400)).await;
+    assert!(t.closed(&q).is_empty());
+    t.says_to(&q, both()).await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    assert!(a.last().contains("- Postgres"), "{}", a.last());
+    assert_eq!(a.told("Take your time."), 1);
+}
+
 impl T {
     /// Agents wait for their person for that long, in the hosts that follow.
     async fn patience(&mut self, ms: u64) {
@@ -391,4 +408,37 @@ async fn what_codex_wants_to_know() {
     assert_eq!(t.questions(), 1);
     let why = "Codex wanted to ask something and was not let: its head has 300 bytes; more than 200 cannot be shown whole";
     assert!(t.log.iter().any(|b| matches!(b, Body::ItemEnded { text, .. } if text == why)));
+}
+
+/// Codex has Axiom's tools: it is told who else is here, and reaches them and its person.
+#[tokio::test]
+async fn codex_reaches_the_others_and_its_person() {
+    let mut t = T::new().await;
+    t.agent("Looker", &acp(&turn(&[words("It says hello.")]))).await;
+    let a = t.codex(&[uses(json!({"do": "list"})), tell("Looker", "Look."), wait(), store()]).await;
+    let run = t.prompt(&a, "go").await;
+    let q = t.wondered().await;
+    t.says_to(&q, both()).await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let used = a.used();
+    assert!(used[0].0.contains("Looker ("), "{used:?}");
+    assert!(used[2].0.contains("It says hello."), "{used:?}");
+    assert!(used[3].0.contains("- Postgres"), "{used:?}");
+    assert_eq!(
+        a.told("You are Codex, one of the agents of this session. The others now: Looker."),
+        1
+    );
+    // The key itself is nowhere in what it was told, and its command line says nothing of it.
+    let heard = a.heard();
+    let start = heard.lines().find(|l| l.contains("thread/start")).unwrap();
+    let v: Value = serde_json::from_str(start).unwrap();
+    let args = &v["params"]["config"]["mcp_servers.axiom"]["args"];
+    assert!(args[1].as_str().is_some_and(|f| f.ends_with(".json")), "{args}");
+    assert!(!heard.contains("\"grant\""));
+    // Of what it told another, a person was asked once.
+    let asked = t
+        .log
+        .iter()
+        .filter(|b| matches!(b, Body::RequestOpened { subject, .. } if subject == "Looker: Look."));
+    assert_eq!(asked.count(), 1);
 }

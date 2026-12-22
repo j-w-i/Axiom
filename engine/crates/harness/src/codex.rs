@@ -324,6 +324,20 @@ impl Codex {
         if let Some(m) = &s.model {
             params["model"] = json!(m);
         }
+        if let Some(t) = &s.tools {
+            // Only the way to its key: an argument is seen by everybody on the computer (SI-3).
+            params["config"] = json!({format!("mcp_servers.{}", t.name): {
+                "command": t.command.as_str(),
+                "args": t.args,
+                "enabled_tools": t.tools,
+                "startup_timeout_sec": 30,
+                // A person is asked in some of them, and may take their time.
+                "tool_timeout_sec": 1200,
+                // It does not ask about them itself: Axiom does, where one does something, and a
+                // person is not asked twice about the same.
+                "default_tools_approval_mode": "approve",
+            }});
+        }
         let method = match &s.resume {
             Some(t) => {
                 params["threadId"] = json!(t);
@@ -459,6 +473,20 @@ impl Codex {
             }
             "thread/tokenUsage/updated" if ours => usage(p, o),
             "account/rateLimits/updated" => limits(p, o),
+            "mcpServer/startupStatus/updated" if ours => {
+                let given = self.start.as_ref().and_then(|s| s.tools.as_ref());
+                let failed = matches!(text(p, "/status"), Some("failed" | "cancelled"));
+                if failed && given.is_some_and(|t| text(p, "/name") == Some(&t.name)) {
+                    let why = text(p, "/error").unwrap_or("it did not say why");
+                    o.notice(
+                        Level::Warning,
+                        format!(
+                            "Codex did not start Axiom's tools: it cannot reach the other agents, \
+                             the browser or you with a question ({why})"
+                        ),
+                    );
+                }
+            }
             "serverRequest/resolved" => {
                 let rpc = p.pointer("/requestId");
                 let id = self.wonders.iter().find(|a| Some(&a.1.0) == rpc).map(|a| a.0.clone());
