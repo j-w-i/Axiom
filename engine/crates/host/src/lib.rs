@@ -35,6 +35,7 @@ mod prompts;
 mod questions;
 mod quota;
 mod replay;
+mod report;
 mod repos;
 mod said;
 mod schedules;

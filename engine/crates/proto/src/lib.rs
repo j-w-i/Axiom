@@ -15,6 +15,7 @@ pub mod limits;
 mod prompts;
 pub mod questions;
 mod quota;
+mod report;
 mod schedules;
 pub mod script;
 pub mod terminal;
@@ -26,6 +27,7 @@ pub use filled::{Filled, PROMPT};
 pub use import::*;
 pub use prompts::{Hears, Moment};
 pub use quota::{AccountLimits, LimitStop, PlanWindow, WindowKind};
+pub use report::{JournalStand, Logged, Report, Runner};
 pub use schedules::*;
 pub use told::{Continued, Why};
 pub use usage::{USAGE_COSTS, USAGE_ROWS, UsageBy, UsageCost, UsageRow, UsageSum};
@@ -1598,6 +1600,9 @@ pub enum Call {
     AwakeLook {},
     #[serde(rename = "awake.set")]
     AwakeSet { stay: StayAwake },
+    /// How the host is, for its person to read. Answers with [`Report`].
+    #[serde(rename = "host.report")]
+    HostReport {},
     /// What was used from `from` on and before `to` (milliseconds), and what it cost, as programs
     /// and providers said. Answers with [`UsageSum`].
     #[serde(rename = "usage.sum")]

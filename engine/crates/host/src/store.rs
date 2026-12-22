@@ -306,6 +306,10 @@ impl Store {
     pub async fn audit(&self, after: u64, most: u32) -> Result<Vec<String>> {
         self.read_with(move |r| r.audit(after, most)).await
     }
+    /// How many sessions there are, and the schema.
+    pub async fn stand(&self) -> Result<(u64, i64)> {
+        self.read_with(|r| r.stand()).await
+    }
     pub async fn used(&self, from: u64, to: u64, by: UsageBy, offset: i32) -> Result<UsageSum> {
         self.read_with(move |r| r.used(from, to, by, offset)).await
     }

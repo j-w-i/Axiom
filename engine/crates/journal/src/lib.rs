@@ -911,6 +911,11 @@ impl Reader {
             self.db.prepare_cached("select body from finished where session=? and agent=?")?;
         Ok(q.query_row(params![id.0, agent.0], |r| r.get(0)).optional()?)
     }
+    /// How many sessions there are, and the schema.
+    pub fn stand(&self) -> Result<(u64, i64)> {
+        let one = |q| self.db.query_row(q, [], |r| r.get::<_, i64>(0));
+        Ok((as_u64(one("select count(*) from session")?), one("pragma user_version")?))
+    }
     /// What was used from `from` on and before `to`, and what it cost; a day begins at midnight
     /// `offset` minutes from UTC.
     pub fn used(&self, from: u64, to: u64, by: UsageBy, offset: i32) -> Result<UsageSum> {

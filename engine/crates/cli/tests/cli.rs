@@ -243,6 +243,40 @@ async fn what_was_cut_short_and_staying_awake_are_asked_for() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn how_the_host_is_and_what_was_used() {
+    let f = fixture();
+    let s = f.session("Not-to-be-told").await;
+    let out = f.run(&["doctor"]);
+    let text = clean(&out.stdout);
+    // Which programs this computer has is its own.
+    assert!(matches!(out.status.code(), Some(0 | 2)), "{out:?}");
+    assert!(text.contains("1 session, schema") && !text.contains("Not-to-be-told"), "{text}");
+    let v: serde_json::Value =
+        serde_json::from_slice(&f.run(&["--json", "doctor"]).stdout).unwrap();
+    assert_eq!(v["journal"]["sessions"], 1);
+    assert!(clean(&f.run(&["usage"]).stdout).contains("Nothing was used"));
+    let script = f.script(
+        "{\"do\":\"agent\",\"name\":\"L\",\"model\":\"m\"}\n{\"do\":\"finish\",\"outcome\":\"completed\"}",
+    );
+    assert!(f.run(&["replay", &s.0, &script, "0"]).status.success());
+    let by = |by: &str| clean(&f.run(&["usage", "--by", by, "--since", "2026-01-01"]).stdout);
+    for _ in 0..100 {
+        if by("session").contains("Not-to-be-told") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(by("session").contains("Nobody said how much 1 of 1 runs used."), "{}", by("session"));
+    assert!(!f.run(&["usage", "--by", "colour"]).status.success());
+    // Where there is none.
+    let none = tempfile::tempdir().unwrap();
+    let mut c = f.command(&["doctor"]);
+    let out = c.env("AXIOM_DATA", none.path().join("d")).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(clean(&out.stdout).contains("its journal: not there"), "{out:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_limits_are_told_in_words_and_as_json() {
     let f = fixture();
     let told = f.client().await.call(Call::Limits {}).await.unwrap();

@@ -15,6 +15,7 @@ mod peers;
 mod prompts;
 mod questions;
 mod quota;
+mod report;
 mod repos;
 mod schedules;
 mod sessions;

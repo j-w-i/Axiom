@@ -17,6 +17,7 @@ use plain::{block, json, line};
 use serde_json::Value;
 
 mod bring;
+mod doctor;
 mod plain;
 mod plans;
 mod schedule;
@@ -76,6 +77,9 @@ const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for eac
   axiom usage [--since DAY] [--by day|model|account|session]
                                                 what was used and what it cost, as programs and
                                                 providers said, since 2026-12-01 or in 30 days
+  axiom doctor                                  how the host is, also if none answers: ends with
+                                                0 all is well, 2 something is wrong. Nothing of
+                                                what was said is in it, and nothing is sent
   axiom audit [AFTER]
   axiom stop [--force]";
 
@@ -171,6 +175,9 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
     if let ["bring", rest @ ..] = &args[..] {
         let what = bring::read(rest)?;
         return bring::run(&mut connect().await?, what, compact).await;
+    }
+    if args[..] == ["doctor"] {
+        return doctor::run(compact).await;
     }
     let call = match args[..] {
         ["status"] => Call::Status {},
