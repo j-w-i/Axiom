@@ -25,7 +25,13 @@ Put together, streams that did not know of each other had to be joined by hand; 
 
 Verified on Linux (as root, offscreen), on the merged whole before the last round below: `cargo test --workspace` 1 008 passed, none failed, 4 ignored; clippy with `-D warnings` for Linux, and for Windows and macOS too, where nothing was linked or run (macOS with a stand-in for the C compiler, so of Rust only); `cargo deny`; `flutter test` 747 passed, and one failed that fails only as root (`drop_test`, "what is neither is no folder"); the analyzer; `flutter build linux --release`. The new Swift and Win32 code of the runners has been compiled by nobody.
 
-LAST_ROUND
+**The last round of that day**, four streams, each looked over only by who built it:
+- **Search** over titles and all that was said (⌘K), to the place; never tools, reasoning or requests (journal schema 7, FTS5). **Deleting** a session (0036): one commit, then its copies, profiles, folders and what was attached; what would be lost is asked about first.
+- **What was used and what it cost** (0037), by day, model, account or session: unknown is said, paid and "the API would have charged" stand apart, no prices of our own. **Diagnostics** in Settings and `axiom doctor`.
+- **Attachments** (0038): pictures, files, long pastes, given to every harness as a copy it can read. Not in the message itself, not from the clipboard.
+- **Another agent checks the work** (0039, invented here): it only reads, and its remarks stand at their lines and go into the draft by a press. **Pull requests** by the person's own `gh` (0040): open one, see checks and comments. No watching.
+
+Verified after it, on Linux: 1 055 Rust tests pass, 5 ignored; 830 of the app's pass, with the one that fails as root; the fifteen goldens as before; clippy for the three systems; `cargo deny`; the Linux release build. A journal made by the host of `main` (schema 5) was opened by this one: its session was there and what was said in it was found. That is one way: the host of before then refuses it, in words. Copy the data folder before trying this branch on a real one.
 
 To look at: `app/build/shots/` after `flutter test` (`sessions-*`, `waiting*`, `ask*`, `plans-*`, `cut-short*`, `branches*`, `remark*`, `schedules*`, `keys*`, `earlier-*`, `texts-*`, `allowed`, `afterwards`, `languages`). None of these screens has the owner's verdict. The accepted goldens are untouched: rendered on Linux before and after, all fifteen are the same.
 

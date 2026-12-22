@@ -14,3 +14,5 @@
 **Alternatives.** Hiding it, and removing it after some days: a bin for something that must not be there. Deleting single messages: a history with holes, whose agent has heard them all the same.
 
 **Risk.** It is pressed by mistake: the dialogue names the session, the keyboard is on Cancel, and what is only in a copy is asked again. **Look again** if people ask for single messages to go.
+
+**With 0038** (2026-12-22). What a person attached knows the sessions it was said in, and goes with the last of them, the agents' copies too; if the host ends on the way, the next one does it. What was used stays as figures without the session's name (0037).

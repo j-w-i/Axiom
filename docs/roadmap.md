@@ -60,7 +60,8 @@ Order: policy+spawn → Anthropic Messages codec → Chat codec (local servers) 
 - worktree per writer; conflict forecast; gated merge; needs-you queue; score; task graph with gates
 - 10 agents on four harnesses for one hour: budgets met, no lost request
 - [x] rows 1, 3 to 5, 8 and 12, with pin and order (W-7), remarks on several lines (W-13), how one is told and its setting (W-15), set aside by rule (W-33) (2026-12-22)
-- rows 6 (going on at the reset), 7, 9 to 11 and 13; nothing to do for you (W-34)
+- [x] rows 13 (search) and 14 (attachments, decision 0038); a check by another agent (0039); pull requests, opened and looked at (D-8, 0040)
+- rows 6 (going on at the reset), 7 and 9 to 11; nothing to do for you (W-34)
 - [x] agents know who else is in their session, and are told who joins, also while they work; an agent starts another with `agent` (decision 0024, the owner 2026-11-30; a person allows each start)
 - [x] who gave work sees its state and stops it (W-25, decision 0030); schedules (D-9, decision 0027)
 - agents ask for agents (W-24: a cost limit with K49), answers of a shape (W-26), runs that resume (W-53), ask beside (W-55), sessions in sessions (W-56), Axiom for other agents (W-57, D-7), compact while idle (W-58)
@@ -68,12 +69,14 @@ Order: policy+spawn → Anthropic Messages codec → Chat codec (local servers) 
 ## M6 Usage, routing, extensions ← M5
 - provenance on every figure; budgets; routing with explanations; import of other harnesses' files; extensions with capabilities and signed identity
 - [x] limits of plans, over Accounts (W-28, decision 0029); bring in earlier conversations (W-31, D-4, decision 0026)
-- cost over time (W-27), titles (W-32)
+- [x] cost over time (W-27, decision 0037), without prices of our own
+- titles (W-32)
 
 ## M7 Hardening ← all
 - external-style security audit, 8 h soak, crash matrix, three-OS visual audit, accessibility audit, signed releases and updates
 - [x] keys a person can change (W-41)
-- throw a session away (W-35, D-2), bounds on memory (W-39), first start (W-40), upkeep (W-59)
+- [x] throw a session away (W-35, D-2, decision 0036)
+- bounds on memory (W-39), first start (W-40), upkeep (W-59)
 
 ## Dependency graph
 ```

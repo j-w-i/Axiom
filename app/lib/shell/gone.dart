@@ -147,7 +147,7 @@ class _DeleteSessionState extends State<DeleteSession> {
                                   ),
                                   const SizedBox(height: 8),
                                   Text(
-                                    'What was said in it goes for good, with its agents’ copies of the '
+                                    'What was said and attached in it goes for good, with its agents’ copies of the '
                                     'folder and the data of their browsers. It cannot be undone.',
                                     style: t.type.ui.ink(c.ink2),
                                   ),

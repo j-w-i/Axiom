@@ -65,3 +65,8 @@
 | K67 | The client lists the last 1 000 sessions by when they were worked in: one that is pinned or snoozed and older is not in the sidebar | M6 |
 | K68 | If the host dies between taking a row from `pending` and writing `prompt.heard`, the row says that it goes with the next message, and it goes only by "Say it now" or Edit | M7 |
 | K69 | Comments on lines are kept with the draft while the window is open, and not in `drafts.json`; a commit message is lost when the panel shows something else | M6 |
+| K70 | Schema 7 is one-way, as 2 to 6 were: a host from before refuses the journal. Text deleted by an Axiom from before 0036 may still stand in free pages of the file | accepted before 1.0 |
+| K71 | Searching: words of one or two characters find titles only; how much the index makes the journal grow was not measured | M7 |
+| K72 | What was used: a program that began anew above its last total is counted too low; for Codex what came from its cache is taken out of what it read, by its source and not by a document; 100 000 rows take 70 to 90 ms where 50 were meant | M6 |
+| K73 | Attachments: no real program has been given one; Claude Code probably asks before it reads the copy, which is outside its folder. The copies in an agent's own folder go only with the session. A draft does not keep its files over the window | K40 |
+| K74 | Pull requests: neither the real `gh` nor GitHub has been spoken to; the names of `gh`'s fields are from knowledge of it, and a renamed one would show nothing and no error. None from a fork into its parent. A reviewer of an agent's copy reads the folder and gets the copy's diff | the owner tries it once |
