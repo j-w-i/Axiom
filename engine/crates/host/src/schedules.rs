@@ -183,7 +183,7 @@ struct Kept {
 }
 impl Kept {
     fn at_work(&self) -> bool {
-        self.info.past.iter().any(|t| t.came == Came::Started && t.outcome.is_none())
+        self.info.past.iter().any(open)
     }
 
     fn turned(&mut self, t: Turn) {
@@ -195,7 +195,20 @@ impl Kept {
             }
             _ => past.insert(0, t),
         }
-        past.truncate(PAST);
+        // What is at work is not among those that go: it would be started again beside itself.
+        while past.len() > PAST {
+            past.remove(past.iter().rposition(|t| !open(t)).unwrap_or(PAST));
+        }
+    }
+
+    /// What comes after this is to be dealt with. One for a single time is off once that has come,
+    /// so while it is on it has not, also if it is earlier now than it was when it was set: the
+    /// computer went east.
+    fn since(&self) -> u64 {
+        match self.info.what.when {
+            When::Once { .. } => 0,
+            _ => self.after,
+        }
     }
 
     /// From now on.
@@ -228,6 +241,11 @@ pub struct Due {
 }
 
 pub struct Schedules {
+/// Whether what it started is at work, or waits.
+fn open(t: &Turn) -> bool {
+    t.came == Came::Started && t.outcome.is_none()
+}
+
     file: PathBuf,
     clock: Arc<dyn Clock>,
     all: Mutex<Vec<Kept>>,
@@ -247,7 +265,7 @@ impl Schedules {
         };
         // What was at work ended with the host that ran it.
         for t in all.iter_mut().flat_map(|k| &mut k.info.past) {
-            if t.came == Came::Started && t.outcome.is_none() {
+            if open(t) {
                 t.outcome = Some(Outcome::Interrupted);
             }
         }

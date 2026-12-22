@@ -329,3 +329,24 @@ fn what_cannot_be_written_down_is_not_begun() {
     std::fs::remove_dir(&new).unwrap();
     assert_eq!(t.all.due().unwrap().len(), 1, "it is still to come");
 }
+
+/// A computer that is shut every day leaves a line for each: what waits is not pushed out by them.
+#[test]
+fn what_is_at_work_is_not_forgotten() {
+    let t = T::new("2026-12-01T08:00");
+    let k = t.set(daily(9, 0, &[]));
+    t.clock.to("2026-12-01T09:00");
+    let first = t.all.due().unwrap().remove(0);
+    for day in 2..20 {
+        t.clock.to(&format!("2026-12-{day:02}T20:00"));
+        assert!(t.all.due().unwrap().is_empty());
+    }
+    t.clock.to("2026-12-20T09:00");
+    assert!(t.all.due().unwrap().is_empty(), "not beside itself");
+    assert_eq!(t.all.now(&k.id).unwrap_err().code, ErrorCode::Busy);
+    let past = t.past();
+    assert_eq!((past.len(), past[PAST - 1]), (PAST, (Came::Started, None, 0)));
+    // It is at its place still for what comes of it.
+    t.end(&first, Outcome::Completed);
+    assert_eq!(t.all.now(&k.id).unwrap().at, utc("2026-12-20T09:00"));
+}
