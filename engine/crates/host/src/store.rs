@@ -140,6 +140,18 @@ impl Store {
     pub async fn agents(&self, id: SessionId) -> Result<Vec<(AgentId, String)>> {
         self.read_with(move |r| r.agents(&id)).await
     }
+    /// What `pick` makes of how agents are set up, in all sessions.
+    pub async fn setups<T: Send + 'static>(
+        &self,
+        pick: impl Fn(&str) -> Option<T> + Send + 'static,
+    ) -> Result<Vec<(T, SessionId)>> {
+        self.read_with(move |r| {
+            let mut out = Vec::new();
+            r.setups(|id, setup| out.extend(pick(setup).map(|t| (t, id))))?;
+            Ok(out)
+        })
+        .await
+    }
     pub async fn remove_agent(&self, id: SessionId, agent: AgentId) -> Result<()> {
         self.write(move |j| j.remove_agent(&id, &agent)).await
     }

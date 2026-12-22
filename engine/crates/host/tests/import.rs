@@ -366,6 +366,45 @@ async fn it_goes_on_and_says_if_it_went_on_elsewhere() {
     assert_eq!(t.original(&s).await, None);
 }
 
+/// A program writes down what it was started for here as well: that is no earlier conversation, and a
+/// second session of it would be a second that writes to it.
+#[tokio::test]
+async fn one_that_goes_on_here_is_not_brought_in_beside_itself() {
+    let mut t = T::new().await;
+    let w = t.folder();
+    t.write(ONE, &talk(&w));
+    let s = t.bring("claude", &[ONE]).await[0].session.clone().unwrap();
+    // It goes on under another name, and that is what its agent holds from then on.
+    let script = [
+        json!({"hear": {"type": "control_request", "request": {"subtype": "initialize"}}}),
+        json!({"say": {"type": "control_response", "response": {"subtype": "success", "request_id": "axiom-1", "response": {}}}}),
+        json!({"hear": {"type": "user"}}),
+        json!({"say": {"type": "result", "subtype": "success", "is_error": false, "session_id": TWO}}),
+    ];
+    let text: String = script.iter().map(|v| format!("{v}\n")).collect();
+    std::fs::write(t.at("bin/script.jsonl"), text).unwrap();
+    let all = history(&t.f, &s);
+    let agent = all
+        .iter()
+        .find_map(|b| match b {
+            Body::AgentAdded { agent, .. } => Some(agent.clone()),
+            _ => None,
+        })
+        .unwrap();
+    t.c.call(Call::Follow { session: s.clone(), after: all.len() as u64 }).await.unwrap();
+    let say = Call::Prompt { session: s.clone(), agent, text: "Go on".into(), key: None };
+    t.c.call(say).await.unwrap();
+    assert_eq!(until_ended(&mut t, &s).await.2.0, Outcome::Completed);
+    quiet(&mut t.c).await;
+    t.write(TWO, &talk(&w));
+    let l = t.look("claude").await;
+    assert_eq!(l.conversations.len(), 2);
+    assert!(l.conversations.iter().all(|c| c.session.as_ref() == Some(&s)), "{l:?}");
+    let got = t.bring("claude", &[TWO]).await;
+    assert_eq!((got[0].session.as_ref(), got[0].before), (Some(&s), true), "{got:?}");
+    assert_eq!(t.sessions().await.len(), 1);
+}
+
 /// A program that does not have it any more: that is said, and the next begins anew.
 #[tokio::test]
 async fn one_the_program_has_lost_begins_anew() {
