@@ -213,6 +213,7 @@ impl Journal {
         db.pragma_update(None, "fullfsync", true)?;
         db.pragma_update(None, "foreign_keys", true)?;
         if v < SCHEMA {
+            let figures = usage::readable(&db, v);
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             if v == 0 {
                 tx.execute_batch(
@@ -246,7 +247,9 @@ impl Journal {
             }
             if v < 7 {
                 tx.execute_batch(usage::TABLES)?;
-                usage::fill(&tx)?;
+                if figures {
+                    usage::fill(&tx)?;
+                }
             }
             tx.pragma_update(None, "user_version", SCHEMA)?;
             tx.commit()?;

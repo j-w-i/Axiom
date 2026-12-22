@@ -37,7 +37,7 @@ pub(crate) const TABLES: &str = "create table usage(
        session text not null references session(id) on delete cascade,
        agent text not null, model text not null,
        input integer, cache_read integer, cache_write integer, output integer, reasoning integer,
-       cost real,
+       cost real, connection text,
        primary key(session, agent, model)) without rowid;
      create table usage_brought(
        session text not null primary key references session(id) on delete cascade,
@@ -154,6 +154,12 @@ impl To<'_> {
         // A session that began elsewhere: its first total has what was used there. What this turn
         // took is known, and what it cost is not.
         let first = brought(self.db, self.id)?.is_some() && !self.counted()?;
+        // On another account its program began anew, whatever it says now.
+        self.db
+            .prepare_cached(
+                "delete from usage_total where session=? and agent=? and connection is not ?",
+            )?
+            .execute(params![self.id.0, self.agent.0, self.on.connection])?;
         let adds = |c: Covers| matches!(c, Covers::Answer | Covers::Turn);
         let whole;
         let totals = match totals {
@@ -246,8 +252,19 @@ impl To<'_> {
         let (more, now) = now.since(last);
         let [a, b, c, d, e] = now.tokens;
         self.db
-            .prepare_cached("insert or replace into usage_total values(?,?,?,?,?,?,?,?,?)")?
-            .execute(params![self.id.0, self.agent.0, model, a, b, c, d, e, now.cost])?;
+            .prepare_cached("insert or replace into usage_total values(?,?,?,?,?,?,?,?,?,?)")?
+            .execute(params![
+            self.id.0,
+            self.agent.0,
+            model,
+            a,
+            b,
+            c,
+            d,
+            e,
+            now.cost,
+            self.on.connection
+        ])?;
         Ok(more)
     }
 
@@ -321,13 +338,27 @@ fn from_word<T: DeserializeOwned>(s: String) -> Option<T> {
     serde_json::from_value(Value::String(s)).ok()
 }
 
+/// The events that say something of it.
+const SAYING: &str = r#"select session, seq, at, body from event where delta_of is null and
+     (body glob '{"type":"usage"*' or body glob '{"type":"run.started"*'
+      or body glob '{"type":"session.brought"*') order by session, seq"#;
+
+/// Whether a journal of before can be read as far as the figures are made from it. One that is
+/// damaged there opens without them: what can be read of it is worth more than they are.
+pub(crate) fn readable(db: &Connection, schema: i64) -> bool {
+    let all = || -> Result<()> {
+        let mut q = db.prepare(SAYING)?;
+        let mut rows = q.query([])?;
+        while rows.next()?.is_some() {}
+        Ok(())
+    };
+    // What passes is said by whoever fills it.
+    schema == 0 || all().map_or_else(|e| e.transient(), |()| true)
+}
+
 /// All of it again, from the events.
 pub(crate) fn fill(tx: &Transaction<'_>) -> Result<()> {
-    let mut q = tx.prepare(
-        r#"select session, seq, at, body from event where delta_of is null and
-             (body glob '{"type":"usage"*' or body glob '{"type":"run.started"*'
-              or body glob '{"type":"session.brought"*') order by session, seq"#,
-    )?;
+    let mut q = tx.prepare(SAYING)?;
     let mut rows = q.query([])?;
     while let Some(r) = rows.next()? {
         // A damaged one says nothing here; reading it later is what reports it.

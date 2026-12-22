@@ -233,6 +233,49 @@ fn a_session_that_was_brought_in_counts_from_here_on() {
     assert_eq!((all.input, all.costs[0].amount, all.runs), (Some(13), 0.5, 1));
 }
 
+/// On another account nothing is gone on with, and what is told there is all new, also if it is more.
+#[test]
+fn another_account_begins_anew() {
+    let mut t = J::new();
+    for (account, n) in [("a", 100), ("b", 150), ("b", 160), ("a", 170)] {
+        let on = on("claude", Some(account), "opus", Lane::Program);
+        let totals = vec![total(Some("opus"), took(n, 0), None)];
+        t.say(said(on, Covers::Turn, took(1, 0), None, totals));
+    }
+    let a = t.by(UsageBy::Account);
+    let of = |k: &str| a.rows.iter().find(|r| r.key.as_deref() == Some(k)).unwrap().input;
+    assert_eq!((of("a"), of("b")), (Some(270), Some(160)));
+}
+
+/// The figures of before are not worth more than what was said.
+#[test]
+fn a_damaged_journal_of_before_still_opens() {
+    let mut t = J::new();
+    for i in 0..300 {
+        let mark = format!("zz-{i}-{}", "x".repeat(400));
+        t.say(Body::SessionTitled { title: mark, person: false });
+    }
+    let J { dir, j, s, .. } = t;
+    let p = dir.path().join("j");
+    drop(j);
+    let c = rusqlite::Connection::open(&p).unwrap();
+    c.execute_batch(
+        "drop table usage; drop table usage_run; drop table usage_total;
+         drop table usage_brought; pragma user_version=6;",
+    )
+    .unwrap();
+    drop(c);
+    let mut all = std::fs::read(&p).unwrap();
+    let at = all.windows(7).position(|w| w == b"zz-150-").unwrap() / 4096 * 4096;
+    all[at..at + 64].fill(0xEE);
+    std::fs::write(&p, all).unwrap();
+    let j = Journal::open(&p).unwrap();
+    assert!(j.session(&s).unwrap().is_some());
+    assert!(j.read(&s, 0, 1000).is_ok(), "what is whole can be read");
+    assert!(Reader::open(&p).unwrap().check().is_err());
+    assert_eq!(by_of(&p, UsageBy::Day), UsageSum::default());
+}
+
 /// What a program says is not believed without end: no sum runs over.
 #[test]
 fn absurd_figures_break_nothing() {
