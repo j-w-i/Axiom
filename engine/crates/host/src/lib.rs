@@ -26,6 +26,7 @@ pub mod paths;
 mod peers;
 pub mod programs;
 mod replay;
+mod repos;
 mod said;
 mod server;
 mod session;

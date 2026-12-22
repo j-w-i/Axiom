@@ -739,6 +739,12 @@ impl Attempt {
         if let Some((others, _)) = &others {
             text.insert(0, others);
         }
+        // What changed under it since it was last told something (decision 0018).
+        let slot = self.floor.agents.slot(&self.floor.session.id, &self.floor.agent);
+        let note = slot.note(None);
+        if let Some(note) = &note {
+            text.insert(0, note);
+        }
         let text = text.join("\n\n");
         // Whatever another agent has a part in is not a person's own words.
         let by =
@@ -752,6 +758,9 @@ impl Attempt {
                 Ok(Given::Taken(took == Took::Began))
             }
             Err(e) => {
+                if note.is_some() {
+                    slot.note(note);
+                }
                 for (item, text) in words.iter() {
                     self.floor.wait(item, text).await?;
                 }

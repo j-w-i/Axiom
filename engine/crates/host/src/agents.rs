@@ -141,6 +141,8 @@ pub struct Slot {
     pub stays: watch::Sender<usize>,
     /// Its program that was started last: what it runs, as `job.list` shows it.
     program: Mutex<Option<Program>>,
+    /// What Axiom has to tell it before the next thing it is told; the last of it.
+    note: Mutex<Option<String>>,
 }
 
 /// A program, as it was started.
@@ -269,12 +271,23 @@ impl Slot {
         self.browser.theirs(std::sync::Arc::new(move || p.now()));
     }
 
+    /// What Axiom has to tell it, or that it has been told.
+    pub fn note(&self, text: Option<String>) -> Option<String> {
+        std::mem::replace(&mut *self.note.lock().unwrap_or_else(PoisonError::into_inner), text)
+    }
+
+    /// Whether it is in a run, or one is about to begin.
+    pub fn working(&self) -> bool {
+        self.live.try_lock().map_or(true, |l| l.as_ref().is_some_and(|n| !n.tx.is_closed()))
+    }
+
     /// Nobody uses it, or is about to, and nothing runs in it.
     fn idle(self: &Arc<Self>) -> bool {
         Arc::strong_count(self) == 1
             && self.live.try_lock().is_ok_and(|l| l.is_none())
             && !self.browser.open()
             && self.owed.lock().is_ok_and(|o| o.is_empty())
+            && self.note.lock().is_ok_and(|n| n.is_none())
             && self.attempt.try_lock().is_ok_and(|a| a.as_ref().is_none_or(|a| a.is_closed()))
     }
 }
@@ -315,6 +328,8 @@ pub struct Agents {
     pub catalogue: Catalogue,
     rules: PathBuf,
     pub copies: Copies,
+    /// Repositories a person has git at work in (decision 0018).
+    pub repositories: crate::repos::Locks,
 }
 
 pub fn bad(words: impl Into<String>) -> WireError {
@@ -352,6 +367,7 @@ impl Agents {
             programs,
             catalogue: Catalogue::open(&paths.data.join("models.json")),
             rules: paths.data.join("policy.toml"),
+            repositories: Default::default(),
         }
     }
 
@@ -393,15 +409,20 @@ impl Agents {
         slot
     }
 
+    /// The agents this host has had to do with, in every session.
+    pub fn known(&self) -> Vec<(SessionId, AgentId, Arc<Slot>)> {
+        let all = self.parties();
+        let of = |(s, p): (&SessionId, &Party)| {
+            let s = s.clone();
+            let one = |(a, slot): (&AgentId, &Arc<Slot>)| (s.clone(), a.clone(), slot.clone());
+            p.agents.iter().map(one).collect::<Vec<_>>()
+        };
+        all.iter().flat_map(of).collect()
+    }
+
     /// The browsers agents have open, in every session this host has open.
     pub async fn browsers(&self) -> Vec<axiom_proto::BrowserInfo> {
-        let all: Vec<(SessionId, AgentId, Arc<Slot>)> = self
-            .parties()
-            .iter()
-            .flat_map(|(s, p)| {
-                p.agents.iter().map(|(a, slot)| (s.clone(), a.clone(), slot.clone()))
-            })
-            .collect();
+        let all = self.known();
         #[cfg(unix)]
         {
             let mut out = Vec::new();

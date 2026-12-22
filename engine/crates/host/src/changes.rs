@@ -318,6 +318,39 @@ async fn looking_at(
     Ok(Some(Git { program, site }))
 }
 
+/// Which repository is meant, and where it is.
+pub async fn place(
+    agents: &std::sync::Arc<Agents>,
+    session: &SessionId,
+    workspace: String,
+    repository: Option<String>,
+) -> Result<(String, Place), WireError> {
+    let a = agents.clone();
+    let id = AgentId(format!("git_{}", session.0));
+    tokio::task::spawn_blocking(move || {
+        let top = a.looking(&workspace, &id)?.workspace;
+        let r = which(&top, repository.as_deref())?;
+        let r = r.ok_or_else(|| bad("the folder is not a git repository"))?;
+        let at = if r.is_empty() { top } else { top.join(&r).map_err(|e| bad(e.to_string()))? };
+        Ok((r, at))
+    })
+    .await
+    .map_err(|e| bad(e.to_string()))?
+}
+
+/// The branch that is out.
+pub async fn branch_out(
+    agents: &std::sync::Arc<Agents>,
+    session: &SessionId,
+    workspace: &str,
+    repository: &Option<String>,
+) -> Result<Option<String>, WireError> {
+    match looking_at(agents, session, workspace.to_owned(), repository.clone()).await? {
+        Some(git) => Ok(out(&git).await?.branch),
+        None => Ok(None),
+    }
+}
+
 /// What there is to say of the folder; `repository` is false if git has nothing to do with it.
 pub async fn changes(
     agents: &std::sync::Arc<Agents>,
