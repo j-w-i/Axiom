@@ -80,10 +80,17 @@ pub enum PersonsOwn {
     Editor,
     /// The system's file manager shows one (0019).
     Reveal,
+    /// Their browser opens a link they were shown and pressed.
+    Link,
     /// Git talks to a remote with their credentials (0018).
     Remote,
+    /// GitHub's own program asks after a pull request, or opens one, as they are signed in to it (0040).
+    GitHub,
     /// Their own shell, in a terminal of theirs (0022).
     Terminal,
+    /// The system's own program that keeps the computer awake, with fixed words, while agents work: once
+    /// they have turned that on (0031).
+    Awake,
 }
 
 impl Unsandboxed {

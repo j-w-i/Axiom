@@ -1,9 +1,11 @@
 import 'package:axiom/host/host_store.dart';
 import 'package:axiom/host/proto.dart';
+import 'package:axiom/host/search.dart';
 import 'package:axiom/host/session_model.dart';
 import 'package:axiom/patterns/session_panel.dart';
 import 'package:axiom/shell/find.dart';
 import 'package:axiom/shell/new_session.dart';
+import 'package:axiom/shell/sessions.dart';
 import 'package:axiom/shell/shell.dart';
 import 'package:axiom/shell/start.dart';
 import 'package:axiom/shell/window.dart';
@@ -45,6 +47,8 @@ class Opens extends HostStore {
   final List<String> opened;
   @override
   Future<void> open(String id) async => opened.add(id);
+  @override
+  Future<Searched> search(String words) async => const Searched([]);
 }
 
 class Keeps extends HostStore {
@@ -533,6 +537,9 @@ void main() {
     await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
     await keys(t, LogicalKeyboardKey.comma);
     await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    // Under what else there is to set, in a window as low as this.
+    await t.ensureVisible(find.text('Limits'));
+    await t.pump();
     await t.tap(find.text('Limits'));
     await t.pump();
     await t.pump();
@@ -578,6 +585,9 @@ void main() {
     expect(opened, ['q', 'n2']);
     await keys(t, LogicalKeyboardKey.keyK);
     await t.enterText(field, 'no such thing');
+    await t.pump();
+    expect(find.text('Searching'), findsOneWidget);
+    await t.pump(SearchBox.rest);
     await t.pump();
     expect(find.text('No results'), findsOneWidget);
     await t.sendKeyEvent(LogicalKeyboardKey.enter);

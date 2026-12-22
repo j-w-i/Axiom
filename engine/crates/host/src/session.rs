@@ -46,6 +46,7 @@ enum Cmd {
     Say(Vec<Say>),
     Join(Follower, u64, oneshot::Sender<Joined>),
     Sync(oneshot::Sender<u64>),
+    Leave(oneshot::Sender<Vec<Follower>>),
 }
 
 /// The session takes nothing more: its journal failed. [`Faults`] has the words.
@@ -117,6 +118,12 @@ impl Session {
     pub async fn sync(&self) -> Result<u64, Closed> {
         let (tx, rx) = oneshot::channel();
         self.tx.send(Cmd::Sync(tx)).await.map_err(|_| Closed)?;
+        rx.await.map_err(|_| Closed)
+    }
+    /// It takes nothing more: who follows it, to be told why.
+    pub async fn leave(&self) -> Result<Vec<Follower>, Closed> {
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(Cmd::Leave(tx)).await.map_err(|_| Closed)?;
         rx.await.map_err(|_| Closed)
     }
     /// Resolves when the session takes nothing more.
@@ -271,6 +278,11 @@ impl Actor {
                     self.flush(Vec::new()).await?;
                     let _ = tx.send(self.seq);
                 }
+                Cmd::Leave(tx) => {
+                    self.flush(Vec::new()).await?;
+                    let _ = tx.send(std::mem::take(&mut self.followers));
+                    return Err(Closed);
+                }
             }
         }
         Ok(())
@@ -385,7 +397,13 @@ impl Actor {
             };
             // Nothing is sent before it is in the journal.
             let asked = |e: &&Event| {
-                matches!(e.body, Body::RequestOpened { .. } | Body::RequestClosed { .. })
+                matches!(
+                    e.body,
+                    Body::RequestOpened { .. }
+                        | Body::RequestClosed { .. }
+                        | Body::QuestionOpened { .. }
+                        | Body::QuestionClosed { .. }
+                )
             };
             let waits: Vec<Event> = events.iter().filter(asked).cloned().collect();
             self.store.append(self.id.clone(), events).await?;
@@ -491,6 +509,8 @@ mod tests {
             name: String::new(),
             args: None,
             args_cut: 0,
+            key: None,
+            with: Vec::new(),
         })
     }
     fn text(i: &str, t: impl Into<String>) -> Say {
@@ -639,7 +659,8 @@ mod tests {
     async fn a_session_the_journal_refuses_ends_and_says_why() {
         let b = Bench::new(1 << 20).await;
         // Another writer takes the next number.
-        let e = Event { seq: 2, at: 1, body: Body::SessionTitled { title: "u".into() } };
+        let e =
+            Event { seq: 2, at: 1, body: Body::SessionTitled { title: "u".into(), person: false } };
         Journal::open(&b.path).unwrap().append(&b.a.id, &[e]).unwrap();
         let faults = b.a.faults.clone();
         let (tx, rx) = mpsc::channel(4);

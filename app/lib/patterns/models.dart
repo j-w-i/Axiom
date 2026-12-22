@@ -94,10 +94,28 @@ class AccountView {
 }
 
 class UsageWindow {
-  const UsageWindow(this.name, this.used, this.text, this.provenance, {this.resets});
+  const UsageWindow(
+    this.name,
+    this.used,
+    this.text,
+    this.provenance, {
+    this.resets,
+    this.reached = false,
+    this.ahead,
+    this.note,
+  });
   final String name, text;
   final double? used;
   final String? resets;
+
+  /// Nothing more is done until it resets.
+  final bool reached;
+
+  /// How much will be used when it resets, 0 to 1, if it goes on so: an estimate, drawn as one.
+  final double? ahead;
+
+  /// How old the figure is, and what the estimate comes to.
+  final String? note;
   final Provenance provenance;
 }
 
@@ -154,7 +172,17 @@ class SessionView {
     this.agents = const [],
     this.tasks = const [],
     this.working = false,
+    this.state,
+    this.said = '',
+    this.detail = '',
   });
+
+  /// How it stands, if there is something to be seen of it, and in words.
+  final AgentState? state;
+  final String said;
+
+  /// Where it is, beside its name.
+  final String detail;
 
   /// Something of it runs. Who, is known of the one that is open only.
   final bool working;

@@ -8,13 +8,22 @@
 //! ([`Prompts::Stdio`]), and without it there is no `Ask`.
 //!
 //! Left out: plan mode and its hand-over to another mode, remembered permissions (they would be
-//! written into the workspace), its own questions (`AskUserQuestion` is taken away), hooks, SDK
-//! servers, rewinding, and what replaces an earlier message (`supersedes`).
+//! written into the workspace), hooks, SDK servers, rewinding, and what replaces an earlier message
+//! (`supersedes`).
+//!
+//! What it wants to know (`AskUserQuestion`) comes the way its other questions do and is answered
+//! with its own input and the `answers` beside it: code.claude.com/docs/en/agent-sdk/user-input, read
+//! 2026-12-22. Where nobody can be asked (`--permission-prompts none`), and in `dontAsk`, it is
+//! refused without a word to the client (agent-sdk/permissions, the same day), so there it is taken
+//! away. Axiom's own tool `ask` is there in every mode.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use axiom_policy::{Access, audit::Containment};
-use axiom_proto::{Cost, Covers, ModelTotal, Outcome, Provenance, Usage, limits};
+use axiom_proto::{
+    Ask, AskOption, Cost, Covers, ModelTotal, Outcome, Provenance, Usage, WindowKind, limits,
+    questions,
+};
 use serde_json::{Value, json};
 
 use crate::{
@@ -38,6 +47,9 @@ pub enum Prompts {
 }
 
 pub(crate) const PROTOCOL: &str = "claude stream-json";
+
+/// Its tool for what it wants to know from its person.
+const WONDERS: &str = "AskUserQuestion";
 
 /// What it is told beside its flags. `contained`: commands run in its own sandbox or not at all; what
 /// runs there is not asked about.
@@ -95,14 +107,14 @@ pub(crate) fn launch(p: Prompts, s: &Start) -> Result<Launch, Error> {
         // another agent asks a person first (SI-23), and the browser reaches only what the agent
         // itself serves, which one that only looks has not started.
         Access::Read => {
-            add(&["--tools", "Read,Glob,Grep", "--disallowedTools", "AskUserQuestion"]);
+            add(&["--tools", "Read,Glob,Grep", "--disallowedTools", WONDERS]);
             add(&["--strict-mcp-config"]);
         }
-        Access::Ask => add(&["--disallowedTools", "AskUserQuestion"]),
-        Access::Work => {
-            add(&["--disallowedTools", "AskUserQuestion"]);
-            containment = Containment::Harness;
-        }
+        Access::Ask => {}
+        Access::Work => containment = Containment::Harness,
+    }
+    if s.access != Access::Read && p == Prompts::Refused {
+        add(&["--disallowedTools", WONDERS]);
     }
     if let Some(all) = settings(s.access == Access::Work, s)? {
         add(&["--settings", &all]);
@@ -200,6 +212,15 @@ struct Asked {
     input: Value,
 }
 
+/// What it wants to know, as it asked.
+#[derive(Debug)]
+struct Wonder {
+    request: String,
+    /// Given back unchanged with the answers.
+    questions: Value,
+    asks: Vec<Ask>,
+}
+
 #[derive(Debug)]
 pub(crate) struct Claude {
     prompts: Prompts,
@@ -211,6 +232,7 @@ pub(crate) struct Claude {
     made: u64,
     wants: BTreeMap<String, Want>,
     asks: BTreeMap<String, Asked>,
+    wonders: BTreeMap<String, Wonder>,
     busy: bool,
     /// Prompts whose result has not come, by the id they were sent with.
     unanswered: BTreeSet<String>,
@@ -223,6 +245,15 @@ pub(crate) struct Claude {
     blocks: BTreeMap<String, u64>,
     error: Option<String>,
     tasks: Tasks,
+    /// The windows of its plan that let nothing through when they were last told of: name and reset,
+    /// by id.
+    rejected: BTreeMap<String, (String, Option<u64>)>,
+    /// Tokens in the context at its last answer, and the model that gave it.
+    filled: Option<(u64, String)>,
+    /// How large each model's context is: told with a turn's result.
+    contexts: BTreeMap<String, u64>,
+    /// What was told of the context last.
+    told: Option<Filled>,
 }
 
 const MESSAGES: usize = 64;
@@ -241,6 +272,7 @@ impl Claude {
             made: 0,
             wants: BTreeMap::new(),
             asks: BTreeMap::new(),
+            wonders: BTreeMap::new(),
             busy: false,
             unanswered: BTreeSet::new(),
             interrupted: false,
@@ -249,6 +281,10 @@ impl Claude {
             blocks: BTreeMap::new(),
             error: None,
             tasks: Tasks::default(),
+            rejected: BTreeMap::new(),
+            filled: None,
+            contexts: BTreeMap::new(),
+            told: None,
         }
     }
 
@@ -279,13 +315,18 @@ impl Talk for Claude {
                     self.asks.remove(&id);
                     o.event(Event::AskClosed { id, how: Settled::Withdrawn });
                 }
+                let id = self.wonders.iter().find(|a| Some(a.1.request.as_str()) == r);
+                if let Some(id) = id.map(|a| a.0.clone()) {
+                    self.wonders.remove(&id);
+                    o.event(Event::WonderClosed { id, how: Settled::Withdrawn });
+                }
             }
             Some("system") => self.system(&v, o),
             Some("stream_event") => self.streamed(&v, o),
             Some("assistant") => self.assistant(&v, o),
             Some("user") => self.results(&v, o),
             Some("result") => self.result(&v, o),
-            Some("rate_limit_event") => limit(&v, o),
+            Some("rate_limit_event") => self.limit(&v, o),
             Some("tool_progress" | "tool_use_summary" | "keep_alive" | "auth_status") => {}
             Some(t) => o.unknown(t, &v),
             None => o.bad = true,
@@ -340,6 +381,31 @@ impl Talk for Claude {
         let answer = match allow {
             true => json!({"behavior": "allow", "updatedInput": q.input}),
             false => json!({"behavior": "deny", "message": "This was not allowed."}),
+        };
+        respond(&q.request, json!({"subtype": "success", "response": answer}), o);
+        Ok(())
+    }
+
+    fn reply(&mut self, id: &str, r: &Reply, o: &mut Out) -> Result<(), Refused> {
+        let q = self.wonders.remove(id).ok_or(Refused::NotAsked)?;
+        let deny = |why: &str| json!({"behavior": "deny", "message": why});
+        let answer = match r {
+            Reply::Said(picks) => {
+                let mut answers = serde_json::Map::new();
+                for a in &q.asks {
+                    let Some(p) = picks.iter().find(|p| p.id == a.id) else { continue };
+                    let mut said = questions::labels(a, p);
+                    let said = match (a.many, said.pop()) {
+                        (false, Some(one)) => json!(one),
+                        (_, last) => json!(said.into_iter().chain(last).collect::<Vec<_>>()),
+                    };
+                    answers.insert(a.text.clone(), said);
+                }
+                let input = json!({"questions": q.questions, "answers": answers});
+                json!({"behavior": "allow", "updatedInput": input})
+            }
+            Reply::Dismissed => deny(UNANSWERED),
+            Reply::Refused(why) => deny(&format!("It was not asked: {why}.")),
         };
         respond(&q.request, json!({"subtype": "success", "response": answer}), o);
         Ok(())
@@ -447,7 +513,12 @@ impl Claude {
                     }
                 }
             }
-            Some("compact_boundary") => o.notice(Level::Info, "The agent shortened its context"),
+            Some("compact_boundary") => {
+                // How much is left of it, its next answer says.
+                self.filled = None;
+                self.context(o);
+                o.notice(Level::Info, "The agent shortened its context");
+            }
             Some("informational") => {
                 let level = match text(v, "/level") {
                     Some("warning") => Level::Warning,
@@ -520,6 +591,13 @@ impl Claude {
             if parent.is_none() {
                 self.error = Some(e.to_owned());
             }
+        }
+        if parent.is_none() {
+            // It tried again, and an answer came: what fails after that is something else.
+            if !has(v, "/error") {
+                self.error = None;
+            }
+            self.answered(v, o);
         }
         let Some(m) = id(v, "/message/id") else { return o.unknown("a message without an id", v) };
         for b in list(v, "/message/content") {
@@ -604,8 +682,115 @@ impl Claude {
         }
     }
 
+    /// What was in the context for this answer: all that was sent, from a cache or not, and the
+    /// answer.
+    fn answered(&mut self, v: &Value, o: &mut Out) {
+        let n = |k: &str| v.pointer(&format!("/message/usage/{k}")).and_then(Value::as_u64);
+        let parts = [
+            n("input_tokens"),
+            n("cache_read_input_tokens"),
+            n("cache_creation_input_tokens"),
+            n("output_tokens"),
+        ];
+        let all = parts.iter().flatten().fold(0u64, |a, n| a.saturating_add(*n));
+        // One that failed has all of them as nothing.
+        if all > 0 {
+            self.filled = Some((all, owned(v, "/message/model").unwrap_or_default()));
+            self.context(o);
+        }
+    }
+
+    /// Of the model `m`, which its result may name with what it was chosen by: `opus[1m]`.
+    fn window(&self, m: &str) -> Option<u64> {
+        if let Some(n) = self.contexts.get(m) {
+            return Some(*n);
+        }
+        let mut same = self.contexts.iter().filter(|(k, _)| k.split('[').next() == Some(m));
+        match (same.next(), same.next()) {
+            (Some((_, n)), None) => Some(*n),
+            _ => None,
+        }
+    }
+
+    fn context(&mut self, o: &mut Out) {
+        let used = self.filled.as_ref().map(|f| f.0);
+        let window = self.filled.as_ref().and_then(|f| self.window(&f.1));
+        let now = Filled { used, window, provenance: Provenance::Reported };
+        // One that was never known is not told to be unknown.
+        if self.told != Some(now) && (used.is_some() || self.told.is_some()) {
+            self.told = Some(now);
+            o.event(Event::Context(now));
+        }
+    }
+
+    /// Seen in its stream: `five_hour`, `seven_day` and others that begin so (research note of
+    /// 2026-11-26). Without a type it is one window all the same.
+    fn limit(&mut self, v: &Value, o: &mut Out) {
+        let Some(status) = text(v, "/rate_limit_info/status") else {
+            return o.unknown("limit", v);
+        };
+        let kind = id(v, "/rate_limit_info/rateLimitType");
+        let (id, name, kind, minutes) = match kind.as_deref() {
+            None => ("plan".to_owned(), "plan".to_owned(), WindowKind::Other, None),
+            Some("five_hour") => {
+                ("five_hour".into(), "5 hours".into(), WindowKind::Session, Some(300))
+            }
+            Some("seven_day") => {
+                ("seven_day".into(), "week".into(), WindowKind::Week, Some(10_080))
+            }
+            Some(k) => match k.strip_prefix("seven_day_") {
+                Some(of) => {
+                    let name = format!("week, {}", of.replace('_', " "));
+                    (k.to_owned(), name, WindowKind::Week, Some(10_080))
+                }
+                None => (k.to_owned(), k.replace('_', " "), WindowKind::Other, None),
+            },
+        };
+        let resets_at = v.pointer("/rate_limit_info/resetsAt").and_then(Value::as_u64);
+        let reached = status == "rejected";
+        if !reached {
+            self.rejected.remove(&id);
+        } else if self.rejected.len() < 16 || self.rejected.contains_key(&id) {
+            self.rejected.insert(id.clone(), (name.clone(), resets_at));
+        }
+        o.event(Event::Limit(Limit {
+            id,
+            name,
+            kind,
+            used: v.pointer("/rate_limit_info/utilization").and_then(Value::as_f64),
+            resets_at,
+            minutes,
+            reached: Some(reached),
+        }));
+    }
+
+    /// Why a turn failed, by the kinds of error its messages name.
+    fn why(&self) -> Stopped {
+        match self.error.as_deref() {
+            Some("billing_error") => Stopped::Billing,
+            Some("authentication_failed") => Stopped::SignedOut,
+            // Requests that come too fast are called the same. It is the plan's only where the plan
+            // said so; of several, the last to reset is what it waits for.
+            Some("rate_limit") => match self.rejected.values().max_by_key(|r| r.1) {
+                Some((name, resets_at)) => {
+                    Stopped::Limit { window: Some(name.clone()), resets_at: *resets_at }
+                }
+                None => Stopped::Other,
+            },
+            _ => Stopped::Other,
+        }
+    }
+
     fn result(&mut self, v: &Value, o: &mut Out) {
         usage(v, o);
+        let models = v.pointer("/modelUsage").and_then(Value::as_object);
+        for (m, of) in models.into_iter().flatten().take(limits::TOTALS) {
+            let n = of.get("contextWindow").and_then(Value::as_u64).filter(|n| *n > 0);
+            if let Some(n) = n.filter(|_| m.len() <= 256 && self.contexts.len() < 64) {
+                self.contexts.insert(m.clone(), n);
+            }
+        }
+        self.context(o);
         if let Some(s) = id(v, "/session_id").filter(|s| *s != self.session) {
             self.session.clone_from(&s);
             o.event(Event::Session(s));
@@ -631,6 +816,7 @@ impl Claude {
         }
         let subtype = text(v, "/subtype").unwrap_or_default();
         let failed = subtype != "success" || v.pointer("/is_error") == Some(&json!(true));
+        let why = failed.then(|| self.why());
         let error = failed.then(|| {
             let all: Vec<&str> = list(v, "/errors").iter().filter_map(Value::as_str).collect();
             match (all.is_empty(), text(v, "/result"), self.error.take()) {
@@ -652,13 +838,13 @@ impl Claude {
         }
         (self.busy, self.streaming) = (false, None);
         self.blocks.clear();
-        let (outcome, error) = match error {
-            _ if std::mem::take(&mut self.interrupted) => (Outcome::Cancelled, None),
-            Some(e) => (Outcome::Failed, Some(e)),
-            None => (Outcome::Completed, None),
+        let (outcome, error, why) = match error {
+            _ if std::mem::take(&mut self.interrupted) => (Outcome::Cancelled, None, None),
+            Some(e) => (Outcome::Failed, Some(e), why),
+            None => (Outcome::Completed, None, None),
         };
         let stop = text(v, "/terminal_reason").unwrap_or(subtype).to_owned();
-        o.say.push(Word::Done(Done { outcome, stop, error }, Keep::Nothing));
+        o.say.push(Word::Done(Done { outcome, stop, error, why }, Keep::Nothing));
     }
 
     fn asked(&mut self, v: &Value, o: &mut Out) {
@@ -671,7 +857,9 @@ impl Claude {
             return o.unknown("control_request", v);
         }
         // Told again after a gap: the one that is open stands.
-        if self.asks.values().any(|a| a.request == request) {
+        if self.asks.values().any(|a| a.request == request)
+            || self.wonders.values().any(|a| a.request == request)
+        {
             return;
         }
         let name = text(v, "/request/tool_name").unwrap_or("a tool").to_owned();
@@ -683,6 +871,20 @@ impl Claude {
         }
         self.made += 1;
         let qid = format!("q{}", self.made);
+        if name == WONDERS {
+            let (asks, questions) = (wonders(&input), input["questions"].clone());
+            // The answers are named by the questions' texts.
+            let mut texts: Vec<&str> = asks.iter().map(|a| a.text.as_str()).collect();
+            texts.sort_unstable();
+            let twice = texts.windows(2).any(|w| w[0] == w[1]);
+            self.wonders.insert(qid.clone(), Wonder { request, questions, asks: asks.clone() });
+            if twice {
+                let why = Reply::Refused("two of the questions have the same text".into());
+                let _ = self.reply(&qid, &why, o);
+                return;
+            }
+            return o.event(Event::Wondered(Box::new(Inquiry { id: qid, asks })));
+        }
         let choice = |id: &str, name: &str, kind| Choice { id: id.into(), name: name.into(), kind };
         let q = Question {
             id: qid.clone(),
@@ -699,6 +901,24 @@ impl Claude {
         self.asks.insert(qid, Asked { request, input });
         o.event(Event::Asked(Box::new(q)));
     }
+}
+
+/// The questions of `AskUserQuestion`. Its page has a client offer an answer in own words to each.
+fn wonders(input: &Value) -> Vec<Ask> {
+    let option = |(n, o): (usize, &Value)| AskOption {
+        id: n.to_string(),
+        label: owned(o, "/label").unwrap_or_default(),
+        detail: owned(o, "/description").unwrap_or_default(),
+    };
+    let ask = |(n, q): (usize, &Value)| Ask {
+        id: n.to_string(),
+        head: owned(q, "/header").unwrap_or_default(),
+        text: owned(q, "/question").unwrap_or_default(),
+        options: (1..).zip(list(q, "/options")).map(option).collect(),
+        many: q.pointer("/multiSelect") == Some(&json!(true)),
+        own: true,
+    };
+    (1..).zip(list(input, "/questions")).map(ask).collect()
 }
 
 /// Documented, and nothing for a transcript.
@@ -803,17 +1023,6 @@ fn dollars(v: &Value) -> Option<Cost> {
         provenance: Provenance::Estimated,
         of: Covers::Session,
     })
-}
-
-fn limit(v: &Value, o: &mut Out) {
-    let Some(status) = owned(v, "/rate_limit_info/status") else { return o.unknown("limit", v) };
-    o.event(Event::Limit(Limit {
-        name: "plan".into(),
-        used: v.pointer("/rate_limit_info/utilization").and_then(Value::as_f64),
-        resets_at: v.pointer("/rate_limit_info/resetsAt").and_then(Value::as_u64),
-        minutes: None,
-        status: Some(status),
-    }));
 }
 
 #[cfg(test)]

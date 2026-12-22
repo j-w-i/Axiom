@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -13,7 +14,15 @@ import '../ui/overlay.dart';
 import '../ui/prefs.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
+import 'keys_page.dart';
 import 'start.dart';
+import 'told.dart';
+
+/// What sends to an agent at work in the other of the two ways.
+String otherKeys(Prefs p) {
+  final shift = p.enterSends ? '' : (Command.isMac ? '⇧' : 'Shift+');
+  return Command.isMac ? '$shift⌘Enter' : 'Ctrl+${shift}Enter';
+}
 
 /// What a person chooses about the window.
 class SettingsPage extends StatelessWidget {
@@ -23,7 +32,39 @@ class SettingsPage extends StatelessWidget {
     this.harnesses = const [],
     this.onChoose,
     this.onLook,
+    this.texts,
+    this.onSchedules,
+    this.onUsage,
+    this.plans,
+    this.notices,
+    this.awake,
+    this.diagnostics,
+    this.sessions,
   });
+
+  /// Shows what starts at a time; null without a host.
+  final VoidCallback? onSchedules;
+
+  /// Shows what was used and what it cost; null without a host.
+  final VoidCallback? onUsage;
+
+  /// How much of accounts' plans is used; null without a host.
+  final Widget? plans;
+
+  /// Whether the computer is kept awake; null without a host.
+  final Widget? awake;
+
+  /// How the host is; null without one.
+  final Widget? diagnostics;
+
+  /// When sessions are set aside by themselves; null without a host.
+  final Widget? sessions;
+
+  /// What the system shows outside the window; null: nothing of this window's.
+  final Notices? notices;
+
+  /// Which model writes short texts; null without a host.
+  final Widget? texts;
 
   /// Asks the host for what it keeps everything to; null without a host.
   final Future<List<HostLimit>> Function()? limits;
@@ -77,7 +118,13 @@ class SettingsPage extends StatelessWidget {
         ),
         row(
           'Zoom',
-          'Everything in the window. ${Command.zoomIn.keys}, ${Command.zoomOut.keys}, ${Command.zoomReset.keys}',
+          [
+            'Everything in the window.',
+            [
+              for (final c in const [Command.zoomIn, Command.zoomOut, Command.zoomReset])
+                ?p.keys.labelOf(c),
+            ].join(', '),
+          ].join(' ').trimRight(),
           choose(
             'Zoom',
             [for (final x in Prefs.zooms) AxMenuItem(x, '${(x * 100).round()}%')],
@@ -134,27 +181,76 @@ class SettingsPage extends StatelessWidget {
             onChanged: (v) => set(p.copyWith(enterSends: v)),
           ),
         ),
+        row(
+          'While an agent works',
+          'When it hears what you send. ${otherKeys(p)} does the other. A harness that takes one '
+              'thing at a time hears it after its turn.',
+          choose(
+            'While an agent works',
+            const [AxMenuItem(false, 'Say it now'), AxMenuItem(true, 'After its turn')],
+            p.afterTurn,
+            (v) => set(p.copyWith(afterTurn: v)),
+          ),
+        ),
+        row(
+          'Keep unsent words',
+          'What you are writing is there again after the window has closed. It is kept for 30 '
+              'days, in a file of your own on this computer.',
+          AxSwitch(
+            label: 'Keep unsent words',
+            value: p.keepDrafts,
+            onChanged: (v) => set(p.copyWith(keepDrafts: v)),
+          ),
+        ),
       ]),
-      if (harnesses.where((h) => h.runsAccounts).toList() case final runs when runs.isNotEmpty) ...[
+      if (notices case final n?) ...[
+        const SizedBox(height: 24),
+        Semantics(header: true, child: Text('Notifications', style: t.type.title)),
+        const SizedBox(height: 12),
+        _Told(n, row: row),
+      ],
+      if (harnesses.where((h) => h.runsAccounts).toList() case final runs
+          when runs.isNotEmpty || texts != null) ...[
         const SizedBox(height: 24),
         Semantics(header: true, child: Text('Agents', style: t.type.title)),
         const SizedBox(height: 12),
         Card([
-          row(
-            'Runs the models of your accounts',
-            'Models of a key or of a server on this computer. Claude Code and Codex run their own.',
-            choose(
+          if (runs.isNotEmpty)
+            row(
               'Runs the models of your accounts',
-              [for (final h in runs) AxMenuItem(h.id, h.name)],
-              runs.firstWhere((h) => h.chosen, orElse: () => runs.first).id,
-              (v) => onChoose?.call(v),
+              'Models of a key or of a server on this computer. Claude Code and Codex run their own.',
+              choose(
+                'Runs the models of your accounts',
+                [for (final h in runs) AxMenuItem(h.id, h.name)],
+                runs.firstWhere((h) => h.chosen, orElse: () => runs.first).id,
+                (v) => onChoose?.call(v),
+              ),
             ),
-          ),
           if (runs.where((h) => h.chosen && h.program == null).firstOrNull case final h?)
             _Install(h, onLook),
+          ?texts,
+          if (onSchedules case final f?)
+            row(
+              'Schedules',
+              'The same task every morning, every few hours, or once at a time.',
+              AxButton(label: 'Open', onPressed: f),
+            ),
+          if (onUsage case final f?)
+            row(
+              'Usage',
+              'What agents have used and what it cost, by day, model, account and session.',
+              AxButton(label: 'Show usage', onPressed: f),
+            ),
         ]),
       ],
+      if (sessions case final s?) ...[
+        const SizedBox(height: 24),
+        Semantics(header: true, child: Text('Sessions', style: t.type.title)),
+        const SizedBox(height: 12),
+        Card([s]),
+      ],
       const SizedBox(height: 24),
+      ?plans,
       Semantics(header: true, child: Text('Advanced', style: t.type.title)),
       const SizedBox(height: 12),
       Card([
@@ -167,8 +263,12 @@ class SettingsPage extends StatelessWidget {
             onChanged: (v) => set(p.copyWith(harnesses: v)),
           ),
         ),
+        ?awake,
       ]),
+      if (diagnostics case final d?) ...[const SizedBox(height: 18), d],
       if (limits case final f?) ...[const SizedBox(height: 18), _Limits(f)],
+      const SizedBox(height: 18),
+      const KeysPart(),
     ]);
   }
 }
@@ -227,6 +327,109 @@ class _InstallState extends State<_Install> {
         ],
       ],
     );
+  }
+}
+
+/// What is told outside the window, and whether the system lets it be.
+class _Told extends StatefulWidget {
+  const _Told(this.notices, {required this.row});
+  final Notices notices;
+  final Widget Function(String name, String? words, Widget control) row;
+  @override
+  State<_Told> createState() => _ToldState();
+}
+
+class _ToldState extends State<_Told> {
+  Allowed? _allowed;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_find(widget.notices.allowed));
+  }
+
+  Future<void> _find(Future<Allowed> Function() f) async {
+    final a = await f();
+    if (mounted) setState(() => _allowed = a);
+  }
+
+  /// The system asks its person only once they have chosen to be told.
+  void _set(Prefs p, {required bool on}) {
+    PrefsScope.maybeOf(context)?.value = p;
+    if (on && _allowed == Allowed.unasked) unawaited(_find(widget.notices.ask));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Ax.of(context), c = t.colors;
+    final p = PrefsScope.of(context);
+    final flashes = _allowed == Allowed.flashes;
+    final items = [
+      const AxMenuItem(Tell.off, 'Off'),
+      AxMenuItem(Tell.quiet, flashes ? 'On' : 'Quiet'),
+      if (!flashes) const AxMenuItem(Tell.sound, 'With sound'),
+    ];
+    Widget choose(String label, Tell value, Prefs Function(Tell) f) => AxSelect<Tell>(
+      label: label,
+      named: false,
+      items: items,
+      value: flashes && value == Tell.sound ? Tell.quiet : value,
+      onChanged: (v) => _set(f(v), on: v != Tell.off),
+    );
+    final mac = defaultTargetPlatform == TargetPlatform.macOS;
+    final on = p.tellNeeds != Tell.off || p.tellDone != Tell.off;
+    final (words, act) = switch (_allowed) {
+      Allowed.no when on => (
+        'The system does not let Axiom show notifications.'
+            '${mac ? ' That is changed in System Settings, under Notifications.' : ''}',
+        ('Look again', widget.notices.allowed),
+      ),
+      Allowed.unasked when on => (
+        'Nothing is shown until macOS has asked you.',
+        ('Ask me now', widget.notices.ask),
+      ),
+      Allowed.flashes => (
+        'On Windows the taskbar flashes. Axiom shows no notifications there.',
+        null,
+      ),
+      Allowed.none when on => ('Nothing on this computer shows notifications.', null),
+      _ => (null, null),
+    };
+    return Card([
+      widget.row(
+        'When an agent needs you',
+        'It asks, failed, has reached a limit or was cut short.',
+        choose('When an agent needs you', p.tellNeeds, (v) => p.copyWith(tellNeeds: v)),
+      ),
+      widget.row(
+        'When an agent has finished',
+        null,
+        choose('When an agent has finished', p.tellDone, (v) => p.copyWith(tellDone: v)),
+      ),
+      if (!flashes)
+        widget.row(
+          'Name the session',
+          'By its title, which often begins with what you asked. Otherwise its folder is named.',
+          AxSwitch(
+            label: 'Name the session',
+            value: p.tellNames,
+            onChanged: (v) => _set(p.copyWith(tellNames: v), on: false),
+          ),
+        ),
+      if (words != null)
+        Semantics(
+          liveRegion: true,
+          child: Row(
+            children: [
+              Expanded(child: Text(words, style: t.type.label.ink(c.ink2))),
+              if (act case (final label, final f)) ...[
+                const SizedBox(width: 16),
+                AxButton(label: label, onPressed: () => unawaited(_find(f))),
+              ],
+            ],
+          ),
+        ),
+    ]);
   }
 }
 

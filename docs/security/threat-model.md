@@ -164,6 +164,8 @@ Columns: threat · STRIDE · mitigation · residual · **by** (milestone) · tes
 | T44 | Secrets in logs, crash dumps, transcripts, exports, process list | I | `Secret<T>` without Debug/Serialize; redaction at sink (structured keys + known-value + entropy); never in argv; core dumps off; crash upload opt-in and scrubbed; export preview | Novel secret formats in model text | M1 | Canary secret through every tool, error path and crash; grep all outputs |
 | T45 | Credential theft at rest / in child env (shared-machine, TS bearer) | I | OS store only (Keychain / Credential Manager / Secret Service), no plaintext fallback: without a store, memory-only; child env built from allow-list; sandbox denies keychain Mach services and `security`; proxy injects real credential for sentinel | Harnesses with their own plaintext files | M1 | `env`/`ps e`/`/proc/*/environ` probe from a child |
 | T46 | Insecure temp files (CVE-2026-46406 [CC20]) | T/I | Per-user 0700 dir, `O_EXCL\|O_NOFOLLOW` | — | M1 | Pre-planted symlink |
+| T46a | A secret pasted into words that are not sent yet, kept in the client's `drafts.json` | I | The person's own words in a file of theirs, mode 0600 in the data folder that nobody reads through the host and no agent in its sandbox (SI-12); never in the host, the journal, a log or the wire before it is sent; at most 30 days; gone when sent, emptied, or with Settings › Keep unsent words turned off | Whoever can read as this user reads it, as they do shell history; programs run outside the sandbox (SI-26) can | M2 | `file.read` and `file.search` refuse it; mode, limits and removal |
+| T46b | A file a person attaches: a key by mistake, a name that is a path or an order, a picture made to break who draws it, or so many that the drive fills | I/E/D | The client sends bytes, never a path; the host takes the last name only, without what cannot be seen, and the agent's copy is called by letters, digits and `.-_`; kind and size by the bytes, 40 million pixels at most, drawn small by the system's decoder and never as SVG; keys refused by how they begin and by name; limits in `host.limits`; 0600 in Axiom's folder (SI-12), the agent has a copy (decision 0038) |
 | T47 | Opening agent-made files executes them (Claude Desktop GHSA-v234 [CC21]) | E | "Open" uses an allow-list of inert types; preserve quarantine/provenance and Mark-of-the-Web | New OS file type | M2 | Type list per OS |
 | T48 | Audit tampering / repudiation | R | Append-only, hash-chained log outside writable roots; approvals record rendered text hash | Local user can delete | M2 | Chain verification test |
 | T49 | Plugin dialogs and TCC inheritance: agent commands inherit Axiom's macOS TCC grants (Cursor CVE-2024-45599) | E | Hardened runtime, no `allow-dyld`/JIT entitlements, no `disable-library-validation`; spawn tools with `responsibility_spawnattrs_setdisclaim` **[I: private API, verify]** | User grants Axiom Full Disk Access | M5 | `codesign -d --entitlements`; TCC probe |
@@ -239,6 +241,15 @@ lost, not as kept:
 - **Branching** (decision 0015) is gone until a harness documents a fork.
 
 Sessions of the loop stay readable, and their agents cannot be spoken to.
+
+## 7b. What decision 0026 opens
+
+The host reads files that Claude Code and Codex wrote (`import.look`, `import.bring`), which it never did before. Only on
+a person's word for one folder and one program, on record first (SI-23); by handle below the program's folder, no link
+out, plain files only (SI-9); a file is of the folder it says itself, not of the folder it lies in (T37). What is brought
+in is text from elsewhere: labelled in the commit that brings it (`session.brought`), no approval, no usage, and told to no
+model by Axiom (SI-17, SI-2). What tools were given and gave is not kept; what its person gave the program as secret, and
+the shapes of well-known keys, are taken out (T44). **Accepted:** a key without a known shape is kept, as the list says.
 
 ## 8. Out of scope and accepted
 

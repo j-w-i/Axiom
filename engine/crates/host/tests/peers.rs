@@ -6,42 +6,52 @@
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use axiom_host::{Config, client::Client, connections::MemoryVault};
+use axiom_host::{Config, Host, HostError, client::Client, connections::MemoryVault};
 use axiom_proto::*;
 use serde_json::{Value, json};
 
 use crate::common;
 use common::*;
 
-const FAKE: &str = env!("CARGO_BIN_EXE_host-fake-agent");
+pub(crate) const FAKE: &str = env!("CARGO_BIN_EXE_host-fake-agent");
 
-struct T {
-    f: Fixture,
-    c: Client,
-    s: SessionId,
-    log: Vec<Body>,
+pub(crate) struct T {
+    pub(crate) f: Fixture,
+    pub(crate) c: Client,
+    pub(crate) s: SessionId,
+    pub(crate) log: Vec<Body>,
     /// Whatever a person is asked, they allow, once; but what is asked of as this, they deny.
-    yes: bool,
-    no: Option<&'static str>,
-    programs: usize,
+    pub(crate) yes: bool,
+    pub(crate) no: Option<&'static str>,
+    pub(crate) programs: usize,
+    /// Ends the host as the system does.
+    pub(crate) stop: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 /// An agent, and the folder of its program: what it plays, what it heard, what it used.
-struct A {
-    id: AgentId,
-    dir: PathBuf,
+pub(crate) struct A {
+    pub(crate) id: AgentId,
+    pub(crate) dir: PathBuf,
 }
 
 impl T {
-    fn config(f: &Fixture) -> Config {
+    pub(crate) fn config(f: &Fixture) -> Config {
         let mut c = Config::new(f.paths.clone());
         c.home = Some(f.dir.path().join("home"));
         c.vault = Arc::new(MemoryVault::default());
         c.programs = Some(vec![f.dir.path().join("bin")]);
         c.bridge = Some(env!("CARGO_BIN_EXE_axiom-host").into());
+        // Where a test wants an agent not to wait long for its person.
+        if let Ok(ms) = std::fs::read_to_string(f.dir.path().join("patience")) {
+            c.patience = Duration::from_millis(ms.parse().unwrap());
+        }
+        // Or a host not to stay long with nobody there.
+        if let Ok(ms) = std::fs::read_to_string(f.dir.path().join("idle")) {
+            c.idle_exit = Some(Duration::from_millis(ms.parse().unwrap()));
+        }
         c
     }
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let f = fixture();
         for d in ["w", "home", "bin"] {
             std::fs::create_dir(f.dir.path().join(d)).unwrap();
@@ -53,12 +63,12 @@ impl T {
         let v = c.call(call).await.unwrap();
         let s = SessionId(v["session"].as_str().unwrap().into());
         c.call(Call::Follow { session: s.clone(), after: 0 }).await.unwrap();
-        Self { f, c, s, log: vec![], yes: true, no: None, programs: 0 }
+        Self { f, c, s, log: vec![], yes: true, no: None, programs: 0, stop: None }
     }
     /// An agent whose program, one of the person's own (0016), plays `script` the first time it is
     /// started. It asks before each change: that is all such a program may.
     /// A program of the person's own that plays `script`, and the harness it is known as.
-    async fn program(&mut self, script: &[Value]) -> (String, A) {
+    pub(crate) async fn program(&mut self, script: &[Value]) -> (String, A) {
         self.programs += 1;
         let dir = self.f.dir.path().join(format!("program{}", self.programs));
         std::fs::create_dir(&dir).unwrap();
@@ -78,7 +88,7 @@ impl T {
         let harness = self.c.call(call).await.unwrap()["harness"].as_str().unwrap().to_owned();
         (harness, a)
     }
-    async fn agent(&mut self, name: &str, script: &[Value]) -> A {
+    pub(crate) async fn agent(&mut self, name: &str, script: &[Value]) -> A {
         let (harness, a) = self.program(script).await;
         let execution = Execution { harness, ..Execution::default() };
         let call = Call::AgentAdd {
@@ -93,16 +103,23 @@ impl T {
         A { id: AgentId(v["agent"].as_str().unwrap().into()), ..a }
     }
     /// What its program plays the next time it is started; what it heard and used before is kept.
-    fn then(&self, a: &A, script: &[Value]) {
+    pub(crate) fn then(&self, a: &A, script: &[Value]) {
         let text: String = script.iter().map(|v| format!("{v}\n")).collect();
         std::fs::write(a.dir.join("script.jsonl"), text).unwrap();
     }
-    async fn prompt(&mut self, a: &A, text: &str) -> RunId {
+    pub(crate) async fn prompt(&mut self, a: &A, text: &str) -> RunId {
         let (session, agent) = (self.s.clone(), a.id.clone());
-        let call = Call::Prompt { session, agent, text: text.into(), key: None };
+        let call = Call::Prompt {
+            session,
+            agent,
+            text: text.into(),
+            key: None,
+            when: None,
+            with: Vec::new(),
+        };
         RunId(self.c.call(call).await.unwrap()["run"].as_str().unwrap().into())
     }
-    async fn take(&mut self, b: Body) {
+    pub(crate) async fn take(&mut self, b: Body) {
         if let Body::RequestOpened { request, digest, what, .. } = &b
             && self.yes
         {
@@ -111,7 +128,7 @@ impl T {
         }
         self.log.push(b);
     }
-    async fn until<R>(&mut self, mut f: impl FnMut(&Body) -> Option<R>) -> R {
+    pub(crate) async fn until<R>(&mut self, mut f: impl FnMut(&Body) -> Option<R>) -> R {
         loop {
             let m = self.c.next_within(Duration::from_secs(30)).await.unwrap();
             let Some(m) = m else { panic!("nothing more after {:#?}", self.log) };
@@ -127,7 +144,7 @@ impl T {
             }
         }
     }
-    async fn end_of(&mut self, run: &RunId) -> Outcome {
+    pub(crate) async fn end_of(&mut self, run: &RunId) -> Outcome {
         for b in &self.log {
             if let Body::RunEnded { run: r, outcome, .. } = b
                 && r == run
@@ -143,11 +160,11 @@ impl T {
         .await
     }
     /// The next run of an agent to end, after what has been seen.
-    async fn next_end(&mut self, a: &A) -> Outcome {
+    pub(crate) async fn next_end(&mut self, a: &A) -> Outcome {
         let mut mine: Option<RunId> = None;
         let id = a.id.clone();
         self.until(|b| match b {
-            Body::RunStarted { run, agent } if *agent == id => {
+            Body::RunStarted { run, agent, .. } if *agent == id => {
                 mine = Some(run.clone());
                 None
             }
@@ -156,7 +173,7 @@ impl T {
         })
         .await
     }
-    async fn question(&mut self) -> (RequestId, String, String, String) {
+    pub(crate) async fn question(&mut self) -> (RequestId, String, String, String) {
         self.until(|b| match b {
             Body::RequestOpened { request, digest, subject, scope, .. } => {
                 Some((request.clone(), digest.clone(), subject.clone(), scope.clone()))
@@ -165,12 +182,12 @@ impl T {
         })
         .await
     }
-    async fn answer(&mut self, request: RequestId, answer: Answer, digest: String) {
+    pub(crate) async fn answer(&mut self, request: RequestId, answer: Answer, digest: String) {
         let call = Call::Answer { session: self.s.clone(), request, answer, digest, words: None };
         self.c.call(call).await.unwrap();
     }
     /// What is said meanwhile, for a while.
-    async fn hear_for(&mut self, d: Duration) {
+    pub(crate) async fn hear_for(&mut self, d: Duration) {
         let until = tokio::time::Instant::now() + d;
         loop {
             let left = until.saturating_duration_since(tokio::time::Instant::now());
@@ -185,7 +202,7 @@ impl T {
         }
     }
     /// Nothing more begins by itself. What a person is asked meanwhile is answered.
-    async fn still(&mut self) {
+    pub(crate) async fn still(&mut self) {
         self.hear_for(Duration::from_millis(900)).await;
         let since = std::time::Instant::now();
         while self.c.call(Call::Status {}).await.unwrap()["runs"] != 0 {
@@ -194,12 +211,35 @@ impl T {
         }
         self.hear_for(Duration::from_millis(50)).await;
     }
-    async fn restart(&mut self) {
+    pub(crate) async fn restart(&mut self) {
         self.c.call(Call::Shutdown { force: true }).await.unwrap();
         self.again().await;
     }
+    /// A host that the system can end.
+    async fn restart_until(&mut self) {
+        self.c.call(Call::Shutdown { force: true }).await.unwrap();
+        while self.f.paths.token().exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let until = std::time::Instant::now() + LONG;
+        let host = loop {
+            match Host::start(Self::config(&self.f)) {
+                Err(HostError::AlreadyRunning) if std::time::Instant::now() < until => {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                h => break h.unwrap(),
+            }
+        };
+        tokio::spawn(host.serve_until(async {
+            let _ = stopped.await;
+        }));
+        self.stop = Some(stop);
+        self.c = self.f.client().await;
+        self.c.call(Call::Follow { session: self.s.clone(), after: 0 }).await.unwrap();
+    }
     /// After the host has gone.
-    async fn again(&mut self) {
+    pub(crate) async fn again(&mut self) {
         while self.f.paths.token().exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -210,26 +250,26 @@ impl T {
         self.c.call(Call::Follow { session: self.s.clone(), after }).await.unwrap();
     }
     /// Runs of an agent that have begun.
-    fn runs(&self, a: &A) -> usize {
+    pub(crate) fn runs(&self, a: &A) -> usize {
         let of = |b: &&Body| matches!(b, Body::RunStarted { agent, .. } if *agent == a.id);
         self.log.iter().filter(of).count()
     }
-    fn audit_of(v: Value) -> Vec<axiom_policy::audit::Entry> {
+    pub(crate) fn audit_of(v: Value) -> Vec<axiom_policy::audit::Entry> {
         serde_json::from_value(v).unwrap()
     }
 }
 
 impl A {
     /// All its program was told, over all its starts.
-    fn heard(&self) -> String {
+    pub(crate) fn heard(&self) -> String {
         std::fs::read_to_string(self.dir.join("heard.jsonl")).unwrap_or_default()
     }
     /// How often its program was told `what`.
-    fn told(&self, what: &str) -> usize {
+    pub(crate) fn told(&self, what: &str) -> usize {
         self.heard().matches(what).count()
     }
     /// What it was answered by Axiom's tool, in order.
-    fn used(&self) -> Vec<(String, bool)> {
+    pub(crate) fn used(&self) -> Vec<(String, bool)> {
         let all = std::fs::read_to_string(self.dir.join("used.jsonl")).unwrap_or_default();
         let one = |l: &str| {
             let v: Value = serde_json::from_str(l).unwrap();
@@ -238,17 +278,17 @@ impl A {
         all.lines().map(one).collect()
     }
     /// What it was answered last.
-    fn last(&self) -> String {
+    pub(crate) fn last(&self) -> String {
         self.used().pop().map(|u| u.0).unwrap_or_default()
     }
-    fn started(&self) -> bool {
+    pub(crate) fn started(&self) -> bool {
         self.dir.join("seen.json").exists()
     }
 }
 
 // What a program plays.
 
-fn acp(more: &[Value]) -> Vec<Value> {
+pub(crate) fn acp(more: &[Value]) -> Vec<Value> {
     let mut all = vec![
         json!({"hear": {"method": "initialize"}}),
         json!({"say": {"jsonrpc": "2.0", "id": 0, "result": {"protocolVersion": 1, "agentCapabilities": {}}}}),
@@ -259,55 +299,55 @@ fn acp(more: &[Value]) -> Vec<Value> {
     all
 }
 /// Its next prompt, which says exactly `text`.
-fn hear(text: &str) -> Value {
+pub(crate) fn hear(text: &str) -> Value {
     json!({"hear": {"method": "session/prompt", "params": {"prompt": [{"type": "text", "text": text}]}}, "as": "p"})
 }
 /// Its next prompt, whatever it says.
-fn prompted() -> Value {
+pub(crate) fn prompted() -> Value {
     json!({"hear": {"method": "session/prompt"}, "as": "p"})
 }
-fn words(t: &str) -> Value {
+pub(crate) fn words(t: &str) -> Value {
     json!({"say": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update":
         {"sessionUpdate": "agent_message_chunk", "messageId": t, "content": {"type": "text", "text": t}}}}})
 }
 /// The end of the turn it was prompted to.
-fn done() -> Value {
+pub(crate) fn done() -> Value {
     json!({"say": {"jsonrpc": "2.0", "id": "$p/id", "result": {"stopReason": "end_turn"}}})
 }
 /// A turn: whatever it is told, it does `steps`.
-fn turn(steps: &[Value]) -> Vec<Value> {
+pub(crate) fn turn(steps: &[Value]) -> Vec<Value> {
     let mut all = vec![prompted()];
     all.extend_from_slice(steps);
     all.push(done());
     all
 }
 /// It works until it is stopped, and then it is.
-fn stopped() -> [Value; 2] {
+pub(crate) fn stopped() -> [Value; 2] {
     [
         json!({"until": {"method": "session/cancel"}}),
         json!({"say": {"jsonrpc": "2.0", "id": "$p/id", "result": {"stopReason": "cancelled"}}}),
     ]
 }
 /// It answers its prompt with an error.
-fn fails(words: &str) -> Value {
+pub(crate) fn fails(words: &str) -> Value {
     json!({"say": {"jsonrpc": "2.0", "id": "$p/id", "error": {"code": -32603, "message": words}}})
 }
-fn sleep(ms: u64) -> Value {
+pub(crate) fn sleep(ms: u64) -> Value {
     json!({"sleep": ms})
 }
 /// Axiom's `agent` tool, through the server it was given.
-fn uses(args: Value) -> Value {
+pub(crate) fn uses(args: Value) -> Value {
     json!({"mcp": {"name": "agent", "arguments": args}})
 }
-fn tell(name: &str, text: &str) -> Value {
+pub(crate) fn tell(name: &str, text: &str) -> Value {
     uses(json!({"do": "tell", "name": name, "text": text}))
 }
-fn wait() -> Value {
+pub(crate) fn wait() -> Value {
     uses(json!({"do": "wait", "seconds": 20}))
 }
 
 /// The agents added to the session, by name: who started each, and whether it works apart.
-fn added(log: &[Body]) -> Vec<(String, Option<AgentId>, Option<Access>, bool)> {
+pub(crate) fn added(log: &[Body]) -> Vec<(String, Option<AgentId>, Option<Access>, bool)> {
     let of = |b: &Body| match b {
         Body::AgentAdded { name, parent, access, apart, .. } => {
             Some((name.clone(), parent.clone(), *access, *apart))
@@ -406,7 +446,7 @@ fn acp2(more: &[Value]) -> Vec<Value> {
 
 impl T {
     /// Until `a` says something in the run it is in.
-    async fn at_work(&mut self, a: &A) {
+    pub(crate) async fn at_work(&mut self, a: &A) {
         let id = a.id.clone();
         self.until(|b| match b {
             Body::ItemStarted { agent, kind: ItemKind::Prose, .. } if *agent == id => Some(()),
@@ -570,7 +610,9 @@ async fn one_gives_another_work_and_is_told_what_came_of_it() {
     assert!(shown);
     // On record, under whoever asked, before it was done: a person was asked (it runs outside
     // Axiom's sandbox), and whether the other's program may start.
-    let log = T::audit_of(t.c.call(Call::Audit { after: 0, limit: 10 }).await.unwrap());
+    let log = T::audit_of(
+        t.c.call(Call::Audit { after: 0, limit: 10, session: None, before: None }).await.unwrap(),
+    );
     let of: Vec<_> = log.iter().map(|e| (e.tool.as_str(), e.answered.is_some())).collect();
     assert_eq!(of.len(), 3, "{of:?}");
     assert!(of[0].0.starts_with("harness/") && of[2].0.starts_with("harness/"), "{of:?}");
@@ -608,7 +650,9 @@ async fn an_agent_of_the_loop_is_told_nothing() {
     assert!(results[0].0.contains("Planner (a_loop): Axiom's own loop, which is no more"));
     let (said, ok) = &results[1];
     assert!(!ok && said.contains("Planner ran in Axiom's own loop"), "{said}");
-    let log = T::audit_of(t.c.call(Call::Audit { after: 0, limit: 10 }).await.unwrap());
+    let log = T::audit_of(
+        t.c.call(Call::Audit { after: 0, limit: 10, session: None, before: None }).await.unwrap(),
+    );
     assert!(log.iter().all(|e| e.tool != "agent"), "{log:?}");
     let asked = t.log.iter().filter(|b| matches!(b, Body::RequestOpened { .. })).count();
     assert_eq!(asked, 1, "only whether Lead's program may start");
@@ -696,7 +740,9 @@ async fn what_one_that_works_is_told_is_on_record_under_who_told_it() {
     assert_eq!(t.end_of(&run).await, Outcome::Completed);
     assert!(since.elapsed() < Duration::from_secs(30));
     assert!(looker.heard().contains("Also this."), "{}", looker.heard());
-    let log = T::audit_of(t.c.call(Call::Audit { after: 0, limit: 20 }).await.unwrap());
+    let log = T::audit_of(
+        t.c.call(Call::Audit { after: 0, limit: 20, session: None, before: None }).await.unwrap(),
+    );
     let asked = log.iter().find(|e| e.subject.starts_with("Run it")).expect("on record");
     assert_eq!(asked.chain, [lead.id.clone(), looker.id.clone()]);
 }
@@ -1116,6 +1162,46 @@ async fn it_does_not_go_on_for_ever() {
     assert_eq!(t.next_end(&lead).await, Outcome::Completed);
 }
 
+/// The system ends the host while one works whose teller has finished: nobody else will hear of it, so
+/// its person does. While the teller works too, it is the teller's to hear of.
+#[tokio::test]
+async fn what_the_end_of_the_host_cut_short_is_said_once() {
+    for teller_works in [false, true] {
+        let mut t = T::new().await;
+        t.restart_until().await;
+        let [working, cancelled] = stopped();
+        let mut script = vec![prompted(), tell("Slow", "x")];
+        script.extend(match teller_works {
+            true => vec![words("so am I"), working.clone(), cancelled.clone()],
+            false => vec![words("told"), done()],
+        });
+        let lead = t.agent("Lead", &acp(&script)).await;
+        let slow = t.agent("Slow", &acp(&[prompted(), words("at work"), working, cancelled])).await;
+        let run = t.prompt(&lead, "go").await;
+        let (mut at_work, mut lead_there) = (false, false);
+        t.until(|b| {
+            match b {
+                Body::ItemDelta { text, .. } | Body::ItemEnded { text, .. } => {
+                    at_work |= text == "at work";
+                    lead_there |= teller_works && text == "so am I";
+                }
+                Body::RunEnded { run: r, .. } => lead_there |= *r == run,
+                _ => {}
+            }
+            (at_work && lead_there).then_some(())
+        })
+        .await;
+        t.stop.take().unwrap().send(()).unwrap();
+        t.again().await;
+        let needs: Vec<Waits> =
+            serde_json::from_value(t.c.call(Call::Waiting {}).await.unwrap()).unwrap();
+        let cut: Vec<_> =
+            needs.iter().filter(|w| w.need == Need::Cut).map(|w| w.agent.clone()).collect();
+        let who = if teller_works { lead.id } else { slow.id };
+        assert_eq!(cut, [who], "{needs:?}");
+    }
+}
+
 /// SI-24.
 #[tokio::test]
 async fn who_stops_an_agent_stops_what_it_began() {
@@ -1138,4 +1224,364 @@ async fn who_stops_an_agent_stops_what_it_began() {
     assert_eq!(t.end_of(&run).await, Outcome::Cancelled);
     assert_eq!(t.end_of(&child).await, Outcome::Cancelled);
     assert_eq!(slow.told("session/cancel"), 1);
+}
+
+/// SI-24 is about what an agent began. The run a person began is theirs, whoever else is owed its end:
+/// it goes on, and what the stopped one said and it has not heard is not told it any more.
+#[tokio::test]
+async fn who_stops_an_agent_leaves_what_a_person_gave_another() {
+    let mut t = T::new().await;
+    let [working, cancelled] = stopped();
+    let lead = t
+        .agent(
+            "Lead",
+            &acp(&[prompted(), tell("Builder", "Also this."), words("told"), working, cancelled]),
+        )
+        .await;
+    let builder = t
+        .agent(
+            "Builder",
+            &acp(&[hear("Work."), words("at it"), sleep(4000), words("built"), done(), prompted()]),
+        )
+        .await;
+    let own = t.prompt(&builder, "Work.").await;
+    t.at_work(&builder).await;
+    let run = t.prompt(&lead, "go").await;
+    t.at_work(&lead).await;
+    assert!(lead.last().contains("Builder has it"), "{}", lead.last());
+    t.c.call(Call::Cancel { session: t.s.clone(), run: run.clone() }).await.unwrap();
+    assert_eq!(t.end_of(&run).await, Outcome::Cancelled);
+    assert_eq!(t.end_of(&own).await, Outcome::Completed);
+    t.still().await;
+    assert_eq!(builder.told("session/cancel"), 0);
+    assert_eq!(builder.told("Also this."), 0, "{}", builder.heard());
+    assert_eq!(t.runs(&builder), 1);
+    // Who reads along sees that it was not heard.
+    let said = "Lead was stopped before this was heard: Also this.";
+    assert!(t.log.iter().any(|b| matches!(b, Body::ItemEnded { text, .. } if text == said)));
+}
+
+/// The state an agent was last said to be in.
+pub(crate) fn last_state(log: &[Body], a: &A) -> Option<AgentState> {
+    log.iter().rev().find_map(|b| match b {
+        Body::AgentState { agent, state } if *agent == a.id => Some(*state),
+        _ => None,
+    })
+}
+
+/// A program stays up after its turn, with its key. Outside a run nobody asked it for anything: it
+/// gives nobody work, and nobody is asked about it.
+#[tokio::test]
+async fn outside_a_run_nobody_is_told_anything() {
+    let mut t = T::new().await;
+    let start = json!({"do": "start", "name": "Helper", "text": "x"});
+    let lead = t
+        .agent(
+            "Lead",
+            &acp(&[
+                hear("go"),
+                done(),
+                sleep(300),
+                tell("Looker", "x"),
+                uses(start),
+                uses(json!({"do": "list"})),
+            ]),
+        )
+        .await;
+    let looker = t.agent("Looker", &acp(&turn(&[words("x")]))).await;
+    let run = t.prompt(&lead, "go").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    for _ in 0..200 {
+        if lead.used().len() == 3 {
+            break;
+        }
+        t.hear_for(Duration::from_millis(50)).await;
+    }
+    let used = lead.used();
+    assert_eq!(used.len(), 3, "{used:?}");
+    for (said, ok) in &used[..2] {
+        assert!(!ok && said.contains("you are in no turn"), "{said}");
+    }
+    assert!(used[2].1, "to look is allowed: {used:?}");
+    assert!(!looker.started());
+    assert_eq!(added(&t.log).len(), 2);
+    assert_eq!(last_state(&t.log, &lead), Some(AgentState::Done));
+}
+
+/// Stopped while a person is asked about what it wants: the question goes, and it is not shown as at
+/// work again.
+#[tokio::test]
+async fn one_that_is_stopped_while_it_asks_stays_stopped() {
+    let mut t = T::new().await;
+    let lead = t.agent("Lead", &acp(&[hear("go"), tell("Looker", "x")])).await;
+    t.agent("Looker", &acp(&turn(&[words("x")]))).await;
+    let run = t.prompt(&lead, "go").await;
+    t.yes = false;
+    let start = t.question().await;
+    t.answer(start.0, Answer::Once, start.1).await;
+    let (asked, _, subject, _) = t.question().await;
+    assert_eq!(subject, "Looker: x");
+    t.c.call(Call::Cancel { session: t.s.clone(), run: run.clone() }).await.unwrap();
+    assert_eq!(t.end_of(&run).await, Outcome::Cancelled);
+    t.hear_for(Duration::from_millis(1500)).await;
+    let closed = |b: &Body| matches!(b, Body::RequestClosed { request, .. } if *request == asked);
+    assert!(t.log.iter().any(closed));
+    assert_eq!(last_state(&t.log, &lead), Some(AgentState::Paused));
+}
+
+/// Added, and then not told its task: who started it knows that it is there.
+#[tokio::test]
+async fn one_that_was_added_and_not_told_can_be_told() {
+    let mut t = T::new().await;
+    let (helper, _) = t.program(&acp(&turn(&[words("done")]))).await;
+    let start = json!({"do": "start", "name": "Helper", "text": "x", "harness": helper});
+    let lead = t.agent("Lead", &acp(&turn(&[uses(start.clone()), uses(start)]))).await;
+    // Where copies would be made there is something else.
+    std::fs::write(t.f.dir.path().join("home/.axiom-work"), "").unwrap();
+    let run = t.prompt(&lead, "go").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let used = lead.used();
+    assert!(!used[0].1, "{used:?}");
+    assert!(used[0].0.contains("Helper is in this session now, and has no task"), "{used:?}");
+    assert!(used[0].0.contains("give it its task with tell"), "{used:?}");
+    assert!(used[1].0.contains("there is an agent named Helper: tell it"), "{used:?}");
+    assert_eq!(added(&t.log).len(), 2);
+}
+
+/// What one may tell another is as long as it says: longer than what a stranger may say to the host.
+#[tokio::test]
+async fn a_long_task_is_told_whole() {
+    let mut t = T::new().await;
+    let long = format!("{}the end", "word ".repeat(12_000));
+    let over = "x".repeat(65 * 1024);
+    let lead =
+        t.agent("Lead", &acp(&turn(&[tell("Looker", &long), wait(), tell("Looker", &over)]))).await;
+    let looker = t.agent("Looker", &acp(&turn(&[words("read")]))).await;
+    let run = t.prompt(&lead, "go").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let used = lead.used();
+    assert!(used[0].1, "{}", used[0].0);
+    assert_eq!(looker.told("word the end"), 1);
+    assert!(used[2].0.contains("the text is longer than 65536 bytes"), "{}", used[2].0);
+}
+
+/// ORC-3: who gave work sees what became of it, and can call it back without a person's yes. It takes
+/// away and gives nothing; it is on record, what the other began ends with it, and no report comes.
+#[tokio::test]
+async fn who_gave_work_sees_it_and_calls_it_back() {
+    let mut t = T::new().await;
+    let stop = |name: &str| uses(json!({"do": "stop", "name": name}));
+    let list = || uses(json!({"do": "list"}));
+    let lead = t
+        .agent(
+            "Lead",
+            &acp(&[
+                hear("go"),
+                list(),
+                tell("Builder", "Build it."),
+                sleep(2500),
+                list(),
+                stop("Builder"),
+                stop("Builder"),
+                stop("Helper"),
+                sleep(1500),
+                list(),
+                wait(),
+                done(),
+                prompted(),
+                done(),
+            ]),
+        )
+        .await;
+    let [working, cancelled] = stopped();
+    let builder = t
+        .agent(
+            "Builder",
+            &acp(&[prompted(), tell("Helper", "Look."), words("on"), working, cancelled]),
+        )
+        .await;
+    let [working, cancelled] = stopped();
+    let helper = t.agent("Helper", &acp(&[prompted(), words("looking"), working, cancelled])).await;
+    let run = t.prompt(&lead, "go").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let used = lead.used();
+    let line = |of: usize, name: &str| {
+        let l = used[of].0.lines().find(|l| l.starts_with(name)).map(str::to_owned);
+        l.unwrap_or_else(|| panic!("{used:?}"))
+    };
+    assert!(line(0, "Builder").ends_with("not at work: not spoken to yet"), "{}", used[0].0);
+    assert!(line(2, "Builder").ends_with(", at work, for less than a minute"), "{}", used[2].0);
+    assert!(line(2, "Helper").contains("at work"), "{}", used[2].0);
+    assert!(used[3].1 && used[3].0.contains("Builder is stopped"), "{used:?}");
+    assert!(!used[4].1 && used[4].0.contains("Builder does nothing that you gave it"), "{used:?}");
+    assert!(!used[5].1 && used[5].0.contains("Helper does nothing that you gave it"), "{used:?}");
+    for name in ["Builder", "Helper"] {
+        assert!(line(6, name).contains("not at work: was stopped"), "{}", used[6].0);
+    }
+    assert!(used[7].0.contains("nobody owes an answer"), "{used:?}");
+    assert_eq!((builder.told("session/cancel"), helper.told("session/cancel")), (1, 1));
+    // Who reads along sees who did it; nothing comes of it by itself.
+    assert!(
+        t.log
+            .iter()
+            .any(|b| matches!(b, Body::ItemEnded { text, .. } if text == "Lead stopped this."))
+    );
+    t.still().await;
+    assert_eq!((t.runs(&lead), lead.told("was stopped")), (1, 0));
+    let log = T::audit_of(
+        t.c.call(Call::Audit { after: 0, limit: 20, session: None, before: None }).await.unwrap(),
+    );
+    let e = log.iter().find(|e| e.subject == "stop Builder").expect("on record");
+    assert_eq!((e.tool.as_str(), e.answered.is_none()), ("agent", true));
+    assert_eq!(e.chain, std::slice::from_ref(&lead.id));
+    assert_eq!(log.iter().filter(|e| e.subject.starts_with("stop")).count(), 1);
+    // Nor from another host.
+    t.restart().await;
+    t.then(&lead, &acp(&[hear("and then"), done()]));
+    let run = t.prompt(&lead, "and then").await;
+    t.end_of(&run).await;
+    assert_eq!(lead.told("of this session, Builder"), 0);
+}
+
+/// What a person, or another agent, began is theirs: one that only said something there cannot end it.
+#[tokio::test]
+async fn nobody_stops_what_they_did_not_begin() {
+    let mut t = T::new().await;
+    let lead = t
+        .agent(
+            "Lead",
+            &acp(&turn(&[
+                tell("Builder", "Also this."),
+                uses(json!({"do": "stop", "name": "Builder"})),
+                uses(json!({"do": "stop", "name": "Nobody"})),
+            ])),
+        )
+        .await;
+    let builder = t
+        .agent(
+            "Builder",
+            &acp(&[hear("Work."), words("at it"), sleep(2500), done(), prompted(), done()]),
+        )
+        .await;
+    let own = t.prompt(&builder, "Work.").await;
+    t.at_work(&builder).await;
+    let run = t.prompt(&lead, "go").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let used = lead.used();
+    assert!(!used[1].1, "{used:?}");
+    assert!(used[1].0.contains("Builder works on something you did not begin"), "{used:?}");
+    assert!(!used[2].1, "{used:?}");
+    assert_eq!(t.end_of(&own).await, Outcome::Completed);
+    // It was not taken back either.
+    assert_eq!(builder.told("Also this."), 1);
+}
+
+/// Who waits for one that waits for a person hears that, once, and not what is asked: nobody answers
+/// in a person's place (SI-2).
+#[tokio::test]
+async fn who_waits_hears_that_a_person_is_waited_for() {
+    let mut t = T::new().await;
+    let ask =
+        json!({"mcp": {"name": "ask", "arguments": {"questions": [{"text": "Red or blue?"}]}}});
+    let brief = json!({"do": "wait", "seconds": 3});
+    let lead = t
+        .agent(
+            "Lead",
+            &acp(&turn(&[
+                tell("Builder", "Paint it."),
+                wait(),
+                uses(json!({"do": "list"})),
+                uses(brief),
+                wait(),
+            ])),
+        )
+        .await;
+    t.agent("Builder", &acp(&turn(&[ask, words("Painted it blue.")]))).await;
+    let run = t.prompt(&lead, "go").await;
+    let (question, digest) = t
+        .until(|b| match b {
+            Body::QuestionOpened { question, digest, .. } => {
+                Some((question.clone(), digest.clone()))
+            }
+            _ => None,
+        })
+        .await;
+    for _ in 0..400 {
+        if lead.used().len() == 4 {
+            break;
+        }
+        t.hear_for(Duration::from_millis(50)).await;
+    }
+    let answers = vec![Pick { id: "1".into(), options: vec![], words: Some("Blue".into()) }];
+    let session = t.s.clone();
+    t.c.call(Call::QuestionAnswer { session, question, digest, answers }).await.unwrap();
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let used = lead.used();
+    assert!(used[1].1, "{used:?}");
+    assert!(
+        used[1].0.starts_with("Builder waits for a person: it wants to know something.\n"),
+        "{used:?}"
+    );
+    assert!(used[2].0.contains("waits for a person, for less than a minute"), "{used:?}");
+    assert!(used[3].0.contains("nobody has finished yet"), "told once: {used:?}");
+    assert!(used[4].0.contains("Painted it blue."), "{used:?}");
+    assert!(!format!("{used:?}").contains("Red or blue"), "{used:?}");
+}
+
+impl T {
+    /// So much is in the folder that a copy of it takes a while.
+    fn much(&self) {
+        for d in 0..10 {
+            let dir = self.f.dir.path().join(format!("w/d{d}"));
+            std::fs::create_dir(&dir).unwrap();
+            (0..100).for_each(|n| std::fs::write(dir.join(format!("f{n}")), "x").unwrap());
+        }
+    }
+    async fn joined(&mut self, name: &str) {
+        self.until(|b| matches!(b, Body::AgentAdded { name: n, .. } if n == name).then_some(()))
+            .await;
+    }
+}
+
+/// A program may give up on the call while the other's copy is made. The other begins all the same,
+/// and who gave it the work hears what came of it.
+#[tokio::test]
+async fn what_was_started_is_owed_though_the_program_gave_up_on_the_call() {
+    let mut t = T::new().await;
+    t.much();
+    let (helper, h) = t.program(&acp(&turn(&[words("all looked at")]))).await;
+    let mut start = uses(json!({"do": "start", "name": "Helper", "text": "x", "harness": helper}));
+    start["quits"] = json!(350);
+    let lead = t.agent("Lead", &acp(&[hear("go"), start, done(), prompted(), done()])).await;
+    let run = t.prompt(&lead, "go").await;
+    t.joined("Helper").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    assert!(!h.started(), "its copy was made too fast for this test");
+    assert_eq!(t.next_end(&lead).await, Outcome::Completed);
+    assert_eq!(lead.told("all looked at"), 1);
+}
+
+/// SI-24: who is stopped while one it starts is still getting ready has begun that one too.
+#[tokio::test]
+async fn who_is_stopped_while_it_starts_another_begins_nothing() {
+    let mut t = T::new().await;
+    t.much();
+    let [working, cancelled] = stopped();
+    let (helper, h) = t.program(&acp(&[prompted(), words("on"), working, cancelled])).await;
+    let [working, cancelled] = stopped();
+    let mut start = uses(json!({"do": "start", "name": "Helper", "text": "x", "harness": helper}));
+    start["quits"] = json!(350);
+    let lead = t.agent("Lead", &acp(&[hear("go"), start, working, cancelled])).await;
+    let run = t.prompt(&lead, "go").await;
+    t.joined("Helper").await;
+    t.c.call(Call::Cancel { session: t.s.clone(), run: run.clone() }).await.unwrap();
+    assert_eq!(t.end_of(&run).await, Outcome::Cancelled);
+    assert!(!h.started(), "its copy was made too fast for this test");
+    let since = std::time::Instant::now();
+    while t.c.call(Call::Status {}).await.unwrap()["runs"] != 0 {
+        assert!(since.elapsed() < Duration::from_secs(20), "the other works on for nobody");
+        t.hear_for(Duration::from_millis(100)).await;
+    }
+    t.still().await;
+    assert_eq!(t.runs(&lead), 1, "nor is it told what came of it");
 }

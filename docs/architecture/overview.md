@@ -64,7 +64,7 @@ begun.
 | `axiom-tools` | what the host does in a folder: finding, reading, walking and searching files, copies for agents that work apart, an agent's browser | spawn, policy, proto, browser |
 | `axiom-harness` | adapter contract, ACP client, adapters of the programs it drives | spawn, policy, proto |
 | `axiom-orchestra` | delegation, tasks, worktrees (M5) | harness |
-| `axiom-host` | sockets, subscriptions, lifecycle; agents and their programs, asking a person (`desk`), what a run says (`said`), Axiom's MCP server | all |
+| `axiom-host` | sockets, subscriptions, lifecycle; agents and their programs, asking a person (`desk`), what a run says (`said`), what begins at a time (`schedules`, decision 0027), Axiom's MCP server; keeping the computer awake | all |
 | `axiom-cli` | command line | proto, host (its client and paths) |
 
 A crate is created when its first real code is written. Edges not in this table need a decision.
@@ -87,7 +87,7 @@ transcript lays out only visible blocks (decision 0010).
 | Event | Behaviour |
 |-------|-----------|
 | Client dies | Host continues; next client reads the history, then the tail |
-| Host dies | Journal is the truth; running attempts become `interrupted`, their process trees are killed by job object / process group / parent-death watch; nothing re-runs by itself |
+| Host dies | Journal is the truth; running attempts become `interrupted`, their process trees are killed by job object / process group / parent-death watch; nothing re-runs by itself. Each that nobody had asked to stop waits for its person, who can have it go on (`agent.continue`); what is stopped is written down before it is told |
 | Machine loses power | WAL recovery. What a person did and what comes before an effect (session created or titled, prompt, tool call, run start, request and answer) is flushed to the drive before it is answered or acted on, and is never lost. Everything else (deltas, an item's or a run's ending, usage) is safe from a crash of the host, but what followed the last such flush may be lost; recovery then ends it as interrupted |
 | The journal cannot be read or written | While another process locks it, writing waits: 10 s for all together, then every session that wants to write stops with a fault in words, in the client and in `host.status`. Other errors are tried a few times and cost only the session they meet. The next use opens a session again from the journal |
 | The host's files are removed | It looks every 3 s and puts its socket, token, endpoint and locks back; if another host has them or the journal has gone, it stops in order |

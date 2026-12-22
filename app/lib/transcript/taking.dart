@@ -2,8 +2,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../ui/controls.dart';
+import '../ui/icons.dart';
+import '../ui/overlay.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
+import 'links.dart';
 import 'safe_text.dart';
 
 /// Most of a passage that is quoted.
@@ -44,6 +47,7 @@ class Taking extends StatefulWidget {
     super.key,
     this.copy = 'Copy',
     this.onQuote,
+    this.links,
     this.stops = true,
     this.low = false,
   });
@@ -55,6 +59,10 @@ class Taking extends StatefulWidget {
   /// What the key says.
   final String copy;
   final VoidCallback? onQuote;
+
+  /// The links in it, with the session's folder: words are no stops of the keyboard, so they are
+  /// listed here.
+  final List<Link> Function(String? root)? links;
 
   /// The keyboard stops here: once for each message.
   final bool stops;
@@ -77,9 +85,47 @@ class _TakingState extends State<Taking> {
     if (mounted) setState(() => _done = n == 0 ? 'Copied' : 'Copied, with $what');
   }
 
+  Widget _links(LinkScope scope, List<Link> links) => AxPopover(
+    width: 360,
+    alignEnd: true,
+    anchor: (context, open, toggle) => AxButton(
+      label: links.length == 1 ? '1 link' : '${links.length} links',
+      tone: AxTone.quiet,
+      size: 24,
+      onPressed: toggle,
+    ),
+    panel: (context, close) => AxMenu<int>(
+      label: 'Links in this message',
+      items: [
+        for (final (i, l) in links.indexed)
+          AxMenuItem(
+            i,
+            oneLine(literal(l.words), 60),
+            icon: l is WebLink ? AxIcon.web : AxIcon.file,
+            detail: switch (l) {
+              // Said once.
+              WebLink(:final host) => l.words.contains(host) ? null : oneLine(literal(host), 40),
+              FileLink(:final line) =>
+                line == null || l.words.contains('$line') ? null : 'line $line',
+            },
+          ),
+      ],
+      onChosen: (i) {
+        close();
+        final box = this.context.findRenderObject()! as RenderBox;
+        // Under the corner its keys are in.
+        final corner = box.localToGlobal(Offset(box.size.width, 0));
+        scope.onLink(links[i], (corner - const Offset(400, 0)) & const Size(400, 28));
+      },
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final shown = _over || _within;
+    final scope = widget.links == null ? null : LinkScope.maybeOf(context);
+    // Only once somebody is here: every message would be read for it otherwise.
+    final links = shown && scope != null ? widget.links!(scope.root) : const <Link>[];
     return MouseRegion(
       onEnter: (_) => setState(() => _over = true),
       onExit: (_) => setState(() {
@@ -123,6 +169,7 @@ class _TakingState extends State<Taking> {
                                 size: 24,
                                 onPressed: quote,
                               ),
+                            if (links.isNotEmpty) _links(scope!, links),
                           ],
                         ),
                       ),

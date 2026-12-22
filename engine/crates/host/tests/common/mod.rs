@@ -126,6 +126,17 @@ impl View {
     }
 }
 
+/// The next message but for the word that the list of sessions is another, which comes at any time
+/// and is about none that is followed.
+pub async fn next_of(c: &mut Client, d: Duration) -> Option<Message> {
+    loop {
+        match c.next_within(d).await.unwrap() {
+            Some(Message::Sessions { .. }) => {}
+            m => return m,
+        }
+    }
+}
+
 /// Never outlives its test, whatever happens to the test.
 pub struct Process(pub Child);
 impl Drop for Process {

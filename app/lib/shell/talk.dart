@@ -5,6 +5,8 @@ import 'package:flutter/widgets.dart';
 import '../host/host_store.dart';
 import '../host/proto.dart';
 import '../host/session_model.dart';
+import '../patterns/ask_card.dart';
+import '../patterns/completion.dart';
 import '../patterns/composer.dart';
 import '../patterns/context_gauge.dart';
 import '../patterns/execution.dart';
@@ -12,14 +14,64 @@ import '../patterns/models.dart';
 import '../patterns/transcript_parts.dart';
 import '../transcript/safe_text.dart';
 import '../ui/controls.dart';
+import '../ui/icons.dart';
 import '../ui/overlay.dart';
 import '../ui/prefs.dart';
 import '../ui/status.dart';
 import '../ui/tokens.dart';
+import 'attach.dart';
+import 'bring.dart';
 import 'drafts.dart';
+import 'remarks.dart';
 import 'model_picker.dart';
 import 'offers.dart';
+import 'outside.dart';
+import 'plans.dart';
 import 'start.dart';
+import 'waiting.dart';
+
+/// What an @ is completed to: the other agents of the session, by name, and files of the folder it
+/// works in. A name says nothing to anybody by itself, and no file is read for it: both are words.
+class _Named extends Completing {
+  const _Named(this.store, this.session, this.agent, this.changed);
+  final HostStore store;
+  final SessionModel session;
+  final AgentModel agent;
+  final List<String> Function()? changed;
+
+  static const _agents = 5;
+
+  /// Those whose names begin so come first.
+  Iterable<AgentModel> _others(String words) {
+    final all = [
+      for (final a in session.agents.values)
+        if (a.id != agent.id && literal(a.name) == a.name && hitsIn(a.name, words) != null) a,
+    ];
+    bool begins(AgentModel a) => a.name.toLowerCase().startsWith(words.toLowerCase());
+    return [...all.where(begins), ...all.where((a) => !begins(a))].take(_agents);
+  }
+
+  @override
+  List<Choice> now(String words) => [
+    for (final a in _others(words))
+      Choice(a.name, a.name, icon: AxIcon.chat, detail: 'agent', words: words),
+    if (words.isEmpty)
+      for (final p in changed?.call().take(_agents) ?? const <String>[])
+        ?Choice.file(p, '', more: 'changed'),
+  ];
+
+  @override
+  Future<List<Choice>> later(String words) async => session.workspace == null
+      ? const []
+      : [
+          for (final p in await store.findFiles(
+            session.id,
+            words,
+            agent: agent.apart ? agent.id : null,
+          ))
+            ?Choice.file(p, words),
+        ];
+}
 
 /// What an agent asks, and where it is spoken to. Only for an agent that can act: a replayed one is
 /// only shown.
@@ -34,8 +86,16 @@ class Talk extends StatefulWidget {
     this.onAgent,
     this.onStop,
     this.drafts,
+    this.changed,
+    this.onReview,
     super.key,
   });
+
+  /// Files of the folder this agent works in that have been changed: what an @ offers first.
+  final List<String> Function()? changed;
+
+  /// Shows the lines something was said about.
+  final ValueChanged<Remark>? onReview;
 
   /// Where what could not be said to a new agent is kept.
   final Drafts? drafts;
@@ -77,14 +137,62 @@ class _TalkState extends State<Talk> {
     }
   }
 
-  Future<bool> _say(String text) {
+  /// Says [text] and what was said about files with it.
+  Future<bool> _say(String text, {bool after = false}) {
     final d = widget.draft, s = widget.store;
     final session = widget.session.id, agent = widget.agent.id;
+    final with_ = d.remarks.said, files = d.enclosed.all;
+    if (with_.isEmpty && files.isEmpty) {
+      return _do(() async {
+        await s.prompt(session, agent, text, key: d.keyFor(text), after: after);
+        d.heard();
+      }, failed: d.back);
+    }
+    final words = {for (final r in with_) r: r.words.text};
+    final all = [if (text.isNotEmpty) text, for (final r in with_) r.text].join('\n\n');
     return _do(() async {
-      await s.prompt(session, agent, text, key: d.keyFor(text));
+      final names = await d.enclosed.names(files);
+      final key = d.keyFor(all, box: text, with_: names);
+      await (names.isEmpty
+          ? s.prompt(session, agent, all, key: key, after: after)
+          : s.promptWith(session, agent, all, names, key: key, after: after));
       d.heard();
-    });
+      d.enclosed.sent(files);
+      // Only what was said goes: more may have been written since.
+      if (d.text.text.trim() == text) d.text.clear();
+      d.remarks.removeAll(with_.where((r) => r.words.text == words[r]));
+    }, failed: d.back);
   }
+
+  Future<void> _attach() async {
+    final d = widget.draft, paths = await chooseFiles();
+    if (!mounted) return;
+    d.enclosed.files(widget.store, paths);
+    d.focus.requestFocus();
+  }
+
+  /// Brings back what was said last and not heard, to be changed.
+  void _last(Waiting w) => unawaited(
+    _do(() async {
+      try {
+        writeAgain(
+          widget.draft,
+          await widget.store.takeBack(widget.session.id, widget.agent.id, w.item.id),
+          w.item,
+        );
+      } on Failed catch (e) {
+        if (e.code != 'heard') rethrow;
+      }
+    }),
+  );
+
+  /// When something said now is heard, in words. [later]: after the turn that is on.
+  static String _when(AgentModel a, {required bool later}) => switch (a.hears) {
+    _ when later => 'Heard after this turn',
+    Hears.now => 'Heard while it works',
+    Hears.decides => 'It decides when it hears it',
+    _ => 'Heard as soon as it can be',
+  };
 
   /// The models of the account, if they have not been asked for.
   void _look() {
@@ -108,6 +216,88 @@ class _TalkState extends State<Talk> {
         () => widget.store.answer(widget.session.id, r, a, words: words),
         failed: () => _answered.remove(r.request),
       ),
+    );
+  }
+
+  /// The drafts of what is asked, where the window keeps none.
+  Drafts? _mine;
+  Drafts get _drafts => widget.drafts ?? (_mine ??= Drafts());
+
+  @override
+  void dispose() {
+    _mine?.dispose();
+    super.dispose();
+  }
+
+  List<Pick> _picks(QuestionOpened q, AskDrafts d) => [
+    for (final (i, a) in q.asks.indexed)
+      Pick(
+        a.id,
+        options: [
+          for (final o in a.options)
+            if (d.all[i].options.contains(o.id)) o.id,
+        ],
+        words: d.all[i].said.isEmpty ? null : d.all[i].said,
+      ),
+  ];
+
+  /// What had been chosen for a question that nobody waits on is not lost: it can be said in words.
+  void _keep(QuestionOpened q) {
+    final d = _drafts.asked(q.question);
+    if (d == null) return;
+    final said = [
+      for (final p in _picks(q, d))
+        if (p.options.isNotEmpty || p.words != null) p,
+    ];
+    _drafts.done(q.question);
+    if (said.isEmpty) return;
+    // Its words become a person's here: what hides in them is spelled out, as it was on the card.
+    final asks = [
+      for (final a in q.asks)
+        Ask(
+          a.id,
+          literal(a.text),
+          options: [for (final o in a.options) AskOption(o.id, literal(o.label))],
+        ),
+    ];
+    widget.draft
+      ..add(saidOf(asks, said))
+      ..problem.value =
+          'It no longer waits for this answer. What you chose is below, to be sent as a message.';
+  }
+
+  void _reply(QuestionOpened q, AskDrafts d) {
+    final said = _picks(q, d);
+    setState(() => _answered.add(q.question));
+    unawaited(() async {
+      try {
+        widget.draft.problem.value = null;
+        await widget.store.reply(widget.session.id, q, said);
+        // Until the host says that its agent has it, what was chosen is kept: that one may have
+        // stopped waiting this moment.
+        final m = widget.session;
+        final open = m.questions.containsKey(q.question) || m.lapsed.contains(q);
+        if (!open) _drafts.done(q.question);
+      } on Failed catch (e) {
+        if (!mounted) return;
+        if (e.code == 'not_found') return _keep(q);
+        setState(() => _answered.remove(q.question));
+        widget.draft.problem.value = wordsOf(e);
+      } on Object catch (e) {
+        if (!mounted) return;
+        setState(() => _answered.remove(q.question));
+        widget.draft.problem.value = wordsOf(e);
+      }
+    }());
+  }
+
+  void _dismiss(QuestionOpened q) {
+    setState(() => _answered.add(q.question));
+    unawaited(
+      _do(
+        () => widget.store.dismiss(widget.session.id, q),
+        failed: () => _answered.remove(q.question),
+      ).then((ok) => ok ? _drafts.done(q.question) : null),
     );
   }
 
@@ -193,7 +383,11 @@ class _TalkState extends State<Talk> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: widget.draft.problem,
+    listenable: Listenable.merge([
+      widget.draft.problem,
+      widget.draft.remarks,
+      widget.draft.enclosed,
+    ]),
     builder: (context, _) => _build(context, widget.draft.problem.value),
   );
 
@@ -210,11 +404,37 @@ class _TalkState extends State<Talk> {
       for (final r in asked)
         if (r.agent == a.id || !widget.session.agents.containsKey(r.agent)) r,
     ];
+    // What it wants to know, and nothing that is allowed (SI-2).
+    final wonders = [
+      for (final q in widget.session.questions.values)
+        if (q.asks.isNotEmpty && !_answered.contains(q.question)) q,
+    ];
+    final its = [
+      for (final q in wonders)
+        if (q.agent == a.id || !widget.session.agents.containsKey(q.agent)) q,
+    ];
     final others = {
       for (final r in asked)
         if (!mine.contains(r)) r.agent,
+      for (final q in wonders)
+        if (!its.contains(q)) q.agent,
     };
-    final works = a.phase == AgentPhase.running || a.phase == AgentPhase.asking;
+    // Put back because nobody had answered when the window closed, and said all the same.
+    if (widget.draft.unsure) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.draft.told(a.named.contains);
+      });
+    }
+    for (final q in widget.session.lapsed) {
+      if (q.agent != a.id || !(_drafts.asked(q.question)?.begun ?? false)) continue;
+      WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? _keep(q) : null);
+    }
+    final d = widget.draft, plain = d.remarks.said.isEmpty && d.enclosed.isEmpty;
+    final works = atWork(a);
+    // Where there is no choice, none is offered.
+    final chooses = works && a.hears != Hears.after;
+    final after = chooses && PrefsScope.of(context).afterTurn;
+    final last = a.waits.where((w) => !w.others).lastOrNull;
     final first = mine.firstOrNull;
     return LayoutBuilder(
       builder: (context, box) => Padding(
@@ -249,6 +469,36 @@ class _TalkState extends State<Talk> {
                   onDenyWith: (words) => _answer(first, Answer.deny, words: words),
                 ),
               ),
+            // Whether it may go on comes before which way.
+            if (its.firstOrNull case final q? when first == null && widget.live)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Builder(
+                  builder: (context) {
+                    final d = _drafts.ask(q.question, q.asks.length);
+                    return AskCard(
+                      key: ValueKey(q.question),
+                      agent: widget.session.agents[q.agent]?.name ?? 'An agent',
+                      asks: [
+                        for (final x in q.asks)
+                          AskView(
+                            x.id,
+                            x.text,
+                            [for (final o in x.options) (o.id, o.label, o.detail)],
+                            head: x.head,
+                            many: x.many,
+                            own: x.own,
+                          ),
+                      ],
+                      draft: d,
+                      room: widget.room,
+                      waiting: its.length - 1,
+                      onAnswer: () => _reply(q, d),
+                      onDismiss: () => _dismiss(q),
+                    );
+                  },
+                ),
+              ),
             if (widget.live)
               for (final id in others)
                 Padding(
@@ -270,6 +520,8 @@ class _TalkState extends State<Talk> {
                     ],
                   ),
                 ),
+            if (a.limit case final l? when !works)
+              Padding(padding: const EdgeInsets.only(bottom: 10), child: LimitLine(l)),
             // How a run failed is said once, by the conversation.
             if (problem case final p?)
               Semantics(
@@ -296,24 +548,59 @@ class _TalkState extends State<Talk> {
                   ),
                 ),
               ),
+            if (widget.live && widget.session.brought?.agent == a.id)
+              OriginalNote(s, widget.session, key: ValueKey(('original', widget.session.id))),
+            if (PrefsScope.of(context).keepDrafts)
+              ListenableBuilder(
+                listenable: widget.draft.text,
+                builder: (context, _) => !widget.draft.tooLong
+                    ? const SizedBox.shrink()
+                    : Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(
+                          'This is too long to be kept when the window closes.',
+                          style: t.type.label.ink(c.ink3),
+                        ),
+                      ),
+              ),
             Composer(
               key: ValueKey(a.id),
               placeholder: a.loop
                   ? 'This agent ran in Axiom\'s own loop, which is no more. It can be read, and '
                         'not spoken to.'
                   : works
-                  ? 'Message ${a.name}. Sent before its next step'
+                  ? 'Message ${a.name}. ${_when(a, later: after || !chooses)}'
                   : 'Message ${a.name}',
-              action: works ? 'Queue' : 'Send',
+              action: after || works && !chooses ? 'Queue' : 'Send',
               enabled: widget.live && !a.loop,
               onStop: widget.onStop,
+              header: plain
+                  ? null
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (d.remarks.said.isNotEmpty)
+                          RemarksKey(d.remarks, onReview: widget.onReview),
+                        EnclosedRow(d.enclosed, s, onInline: d.add, onEmpty: d.focus.requestFocus),
+                      ],
+                    ),
+              ready: plain ? null : true,
+              onAttach: !widget.live || a.loop ? null : () => unawaited(_attach()),
+              onLong: !widget.live || a.loop ? null : (text) => d.enclosed.pasted(s, text),
+              stops: switch (widget.session.begunBy(a)) {
+                [] => null,
+                [final b] => oneLine(literal(b.name), 24),
+                final all => 'the ${all.length} it started',
+              },
               leading: [
                 // What it runs on, and what it may do, cannot be changed either.
                 if (!a.loop) ...[_model(context, s, a), _access(s, a)],
-                if (a.context != null)
+                if ((a.context ?? a.contextUsed) != null)
                   ContextGauge(
                     ContextView(
                       share: a.context,
+                      used: a.contextUsed,
+                      window: a.contextWindow,
                       provenance: switch (a.contextKnown) {
                         Known.reported => Provenance.reported,
                         Known.measured => Provenance.measured,
@@ -324,7 +611,11 @@ class _TalkState extends State<Talk> {
                   ),
               ],
               controller: widget.draft.text,
-              onSubmit: _say,
+              focus: widget.draft.focus,
+              onSubmit: (s) => _say(s, after: after),
+              onOther: chooses ? (s) => _say(s, after: !after) : null,
+              completes: _Named(s, widget.session, a, widget.changed),
+              onLast: last == null || !widget.live ? null : () => _last(last),
               earlier: () => widget.agent.said,
             ),
           ],

@@ -3,12 +3,16 @@
 //!
 //! It never asks before it acts and has no sandbox of its own (`docs/security.md`): it is offered only
 //! to work, and said to run outside any sandbox. Left out: images, its own sessions (it is started
-//! without one), forks, compaction by command, and what it uses (its figures have no documented sum).
+//! without one), forks and compaction by command.
+//!
+//! What it uses it says with every answer (`docs/message-types.md`, `docs/rpc-commands.md` at v1.6.1,
+//! read 2026-12-22): `reasoning` is a part of `output`, `cacheWrite1h` of `cacheWrite`, `totalTokens`
+//! the sum of the others, and a cost is in US dollars, by the prices of its own catalogue.
 
 use std::collections::BTreeSet;
 
 use axiom_policy::{Access, Place, audit::Containment};
-use axiom_proto::Outcome;
+use axiom_proto::{Cost, Covers, Outcome, Provenance, Usage};
 use serde_json::{Value, json};
 
 use crate::{
@@ -80,6 +84,10 @@ pub(crate) struct Pi {
     open: BTreeSet<String>,
     error: Option<String>,
     made: u64,
+    /// How large the context of its model is, as it says of the one it began with.
+    window: Option<u64>,
+    /// Something was said of how full it is.
+    filled: bool,
 }
 
 impl Pi {
@@ -92,7 +100,7 @@ impl Pi {
                 steer: Steer::Yes,
                 interrupt: true,
                 approvals: false,
-                usage: false,
+                usage: true,
                 quota: false,
                 plan: false,
                 access: vec![Access::Work],
@@ -105,6 +113,8 @@ impl Pi {
             open: BTreeSet::new(),
             error: None,
             made: 0,
+            window: None,
+            filled: false,
         }
     }
 
@@ -137,7 +147,8 @@ impl Pi {
             (false, None) => (Outcome::Completed, "settled"),
         };
         let error = self.error.take().filter(|_| outcome == Outcome::Failed);
-        o.say.push(Word::Done(Done { outcome, stop: stop.into(), error }, Keep::Nothing));
+        o.say
+            .push(Word::Done(Done { outcome, stop: stop.into(), error, why: None }, Keep::Nothing));
     }
 
     fn response(&mut self, v: &Value, o: &mut Out) {
@@ -150,6 +161,7 @@ impl Pi {
                 }
                 self.ready = true;
                 let model = owned(v, "/data/model/id");
+                self.window = count(v, "/data/model/contextWindow").filter(|n| *n > 0);
                 let Some(s) = &self.start else {
                     o.probe = Some(Probe {
                         program: self.program.clone(),
@@ -178,6 +190,52 @@ impl Pi {
             _ if !ok => o.notice(Level::Warning, format!("It refused: {error}")),
             _ => {}
         }
+    }
+
+    /// Of one answer.
+    fn used(&mut self, v: &Value, o: &mut Out) {
+        let n = |k: &str| count(v, &format!("/message/usage/{k}"));
+        // One that failed before anything was said has all of them as nothing.
+        let Some(all) = n("totalTokens").filter(|n| *n > 0) else { return };
+        let cost = v.pointer("/message/usage/cost/total").and_then(Value::as_f64);
+        o.event(Event::Usage(Spent {
+            usage: Usage {
+                input: n("input"),
+                cache_read: n("cacheRead"),
+                cache_write: n("cacheWrite"),
+                output: n("output"),
+                reasoning: n("reasoning"),
+                cache_write_long: n("cacheWrite1h"),
+                ..Usage::default()
+            },
+            of: Covers::Answer,
+            // A model its catalogue has no price for costs nothing there: that is not known.
+            cost: cost.filter(|c| *c > 0.0 && c.is_finite()).map(|amount| Cost {
+                amount,
+                currency: "USD".into(),
+                provenance: Provenance::Estimated,
+                of: Covers::Answer,
+            }),
+            provenance: Some(Provenance::Reported),
+            ..Spent::default()
+        }));
+        self.filled = true;
+        let (window, provenance) = (self.window, Provenance::Reported);
+        o.event(Event::Context(Filled { used: Some(all), window, provenance }));
+    }
+
+    fn compacted(&mut self, v: &Value, o: &mut Out) {
+        // One that was stopped or failed has shortened nothing.
+        if v.pointer("/result").is_none_or(Value::is_null) {
+            return;
+        }
+        if self.filled {
+            let used = count(v, "/result/estimatedTokensAfter");
+            let window = self.window.filter(|_| used.is_some());
+            let provenance = Provenance::Estimated;
+            o.event(Event::Context(Filled { used, window, provenance }));
+        }
+        o.notice(Level::Info, "The agent shortened its context");
     }
 
     fn update(&mut self, v: &Value, o: &mut Out) {
@@ -223,6 +281,7 @@ impl Talk for Pi {
                         Some(why.unwrap_or_else(|| "it failed and did not say how".into()));
                 }
                 self.said_all(o);
+                self.used(&v, o);
             }
             "tool_execution_start" => {
                 let Some(id) = id(&v, "/toolCallId") else { return o.unknown(&t, &v) };
@@ -249,7 +308,7 @@ impl Talk for Pi {
             }
             "agent_settled" => self.settled(&v, o),
             "auto_retry_start" => o.notice(Level::Warning, "It tries again"),
-            "compaction_end" => o.notice(Level::Info, "The agent shortened its context"),
+            "compaction_end" => self.compacted(&v, o),
             "extension_error" => {
                 o.notice(Level::Warning, text(&v, "/error").unwrap_or("an extension failed"));
             }
@@ -290,6 +349,10 @@ impl Talk for Pi {
     }
 
     fn close(&mut self, _: &mut Out) {}
+}
+
+fn count(v: &Value, at: &str) -> Option<u64> {
+    v.pointer(at).and_then(Value::as_u64)
 }
 
 /// Of its events, nothing for a transcript.
@@ -419,6 +482,64 @@ mod tests {
         assert_eq!(p.prompt("more", By::Person, &mut o2), Ok(Took::Steered));
         assert_eq!(o2.send[0]["streamingBehavior"], "steer");
         drop(o);
+    }
+
+    #[test]
+    fn what_each_answer_used_and_how_full_its_context_is() {
+        let (mut p, _) = pi(Some(start(Access::Work)));
+        hear(
+            &mut p,
+            json!({"type": "response", "command": "get_state", "success": true, "data": {"model": {"id": "m-1", "contextWindow": 200_000}}}),
+        );
+        p.prompt("go", By::Person, &mut Out::default()).unwrap();
+        let end = |usage: Value| json!({"type": "message_end", "message": {"role": "assistant", "stopReason": "stop", "usage": usage}});
+        let o = hear(
+            &mut p,
+            end(
+                json!({"input": 100, "output": 20, "cacheRead": 1000, "cacheWrite": 30, "cacheWrite1h": 10, "reasoning": 5,
+                "totalTokens": 1150, "cost": {"input": 0.1, "total": 0.25}}),
+            ),
+        );
+        let [Event::Usage(s), Event::Context(f)] = events(&o)[..] else { panic!("{o:?}") };
+        let want = Usage {
+            input: Some(100),
+            output: Some(20),
+            cache_read: Some(1000),
+            cache_write: Some(30),
+            cache_write_long: Some(10),
+            reasoning: Some(5),
+            ..Usage::default()
+        };
+        assert_eq!(
+            (&s.usage, s.of, s.provenance),
+            (&want, Covers::Answer, Some(Provenance::Reported))
+        );
+        let c = s.cost.as_ref().unwrap();
+        assert_eq!((c.amount, c.provenance, c.of), (0.25, Provenance::Estimated, Covers::Answer));
+        let full = |used, window, provenance| Filled { used, window, provenance };
+        assert_eq!(*f, full(Some(1150), Some(200_000), Provenance::Reported));
+        // No price is no cost, and not one of nothing; no answer has no usage.
+        let o = hear(
+            &mut p,
+            end(json!({"input": 1, "output": 1, "totalTokens": 2, "cost": {"total": 0}})),
+        );
+        assert!(matches!(events(&o)[0], Event::Usage(s) if s.cost.is_none()));
+        let o = hear(
+            &mut p,
+            end(json!({"input": 0, "output": 0, "totalTokens": 0, "cost": {"total": 0}})),
+        );
+        assert!(events(&o).is_empty());
+        // Shortened, it says how full it thinks it is; without a result nothing was.
+        let o = hear(&mut p, json!({"type": "compaction_end", "aborted": true}));
+        assert!(events(&o).is_empty());
+        let o = hear(
+            &mut p,
+            json!({"type": "compaction_end", "result": {"estimatedTokensAfter": 320}}),
+        );
+        let want = full(Some(320), Some(200_000), Provenance::Estimated);
+        assert_eq!(events(&o)[0], &Event::Context(want));
+        let o = hear(&mut p, json!({"type": "compaction_end", "result": {"summary": "s"}}));
+        assert_eq!(events(&o)[0], &Event::Context(full(None, None, Provenance::Estimated)));
     }
 
     #[test]

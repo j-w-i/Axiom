@@ -7,12 +7,12 @@
 | K3 | Anthropic's written position on orchestrators is not obtained (decision 0007) | owner, before M3 ships |
 | K4 | Windows has no verified sandbox backend (decision 0008): commands are refused there; reading and changing files works | M2 spike |
 | K5 | Provider long-tail facts (rate-limit headers, replay flags) are unverified (`research/providers.md` §8) | M2, per provider |
-| K6 | `highlight.dart` is a one-line scanner, not a grammar | M4 |
+| K6 | Colours of code come from tables and one scanner, not a grammar: `${}` inside a string has the string's colour, a block of an answer cut at 120 lines begins anew, and a language that is not among the nineteen has the old one-line scanner | accepted |
 | K7 | Windows uses a Unix socket too (Dart ≥ 3.11 and `uds_windows`); proved by CI only. The peer's identity is not checked there and directories get no ACL of their own: keep `AXIOM_DATA` inside the user's profile | M2 security tests |
 | K8 | The macOS window (transparent title bar, traffic lights, dragging by the header) has been looked at, and dragged by the owner ("it works"); full screen is not known to have been tried | M1 exit |
 | K9 | `scripts/package.sh` puts `axiom-host` and the CLI into the bundle. Built and its host run on macOS; not run on Linux or Windows | M7 |
 | K50 | The system's window for choosing a folder (`file_selector`) has not been opened on any system | K8 |
-| K12 | Markdown: quotes do not nest blocks; HTML is shown as text; a link is styled but nothing opens it yet (it will ask first) | M2 |
+| K12 | Markdown: quotes do not nest blocks; HTML is shown as text | M7 |
 | K13 | The transcript's ends are reached by moving its origin; there is no scroll bar, because a lazy list cannot know its length | M2: measured extents |
 | K14 | Selecting text across rows that are not built copies only what is built; a selection in the block being written is lost when that block closes | M2 |
 | K15 | A code block over 120 lines scrolls sideways in parts of 120 lines | M2 |
@@ -45,7 +45,7 @@
 | K47 | Signing in with ChatGPT is built on OpenAI's documentation (read 2026-11-25, a preview) and tried against a server of the tests only: nobody has signed in. How long what renews is, and so whether Windows' store takes it, is not documented; if it does not, the sign-in fails and is taken back. A crash between OpenAI's answer and the store loses the sign-in: one signs in again. How large a model's context is, OpenAI does not say there | the owner signs in once |
 | K55 | A secret a program is given is taken out of what it says before that is kept, but only where it comes in one piece; what a program tells its own service, nobody here sees (0016). Programs of the person's own have been tried with scripted ones only | accepted; K40 |
 | K44 | Several accounts of one program: Claude Code only, whose documentation says that logins are kept apart by folder. Codex documents `CODEX_HOME`, but not whether it parts what is in the system's store. Not tried with a real login | the owner's yes |
-| K41 | Installed programs are given Axiom's `agent` tool where their own documentation says how: Claude Code that works, and ACP version 1. Not Codex (the form is documented nowhere), not ACP version 2 (a preview). Tried with a scripted program, not with a real one | the owner's yes |
+| K41 | Installed programs are given Axiom's `agent` tool where their own documentation says how: Claude Code that works, and ACP version 1. Codex too, since 2026-12-22, by the `config` of its thread (the form is from its repository); not ACP version 2 (a preview). Tried with a scripted program, not with a real one | the owner's yes |
 | K42 | Windows: programs installed as `.cmd` are not found, the environment a harness gets is too small, and process tests do not run there | M3 |
 | K43 | Fetching a page is one request for one address that a person is asked about; commands still have no network at all | accepted until the proxy, M4 |
 | K37 | A provider that sends keep-alive comments for ever holds an answer open: only silence has a limit | M2 |
@@ -57,3 +57,16 @@
 | K59 | An agent's page gets no WebSocket and no streamed answer, from its own server either: a WebSocket never passes through `Fetch`, so the browser's own network, which leads nowhere, is all it has; an answer is given back whole, after at most 30 s. A development server's hot reload does not reach the page; it is opened again to be seen anew | M5 or later: a WebSocket relayed by the host to an agent's own port |
 | K60 | What a person points at goes into their message as words only (where it is, what it says, how it looks): a draft holds no picture yet, and the source line of a development build is not looked for | with pictures in drafts |
 | K61 | `host/tests/trouble.rs` `whatever_was_said_can_be_read_again` failed once on CI's Windows (2026-11-26, #32): the forced shutdown's answer did not arrive before the connection closed (`Closed`). It passed when run again; not seen elsewhere. Whether the host answers before it closes on a forced shutdown is to be looked at, not the test loosened | whoever touches shutdown next |
+| K62 | `trouble::whatever_was_said_can_be_read_again` waits 10 s at most for one message and needs 5 to 10 s alone on a small machine: with others at work it runs out, before and after the step of 2026-12-22 | whoever makes it cheaper; not by a longer wait alone |
+| K63 | Earlier conversations: both formats are read from documentation and source and tried on files written by hand. Claude Code calls its own internal. Codex's compressed ones are counted and not read. A pasted key of no known shape stays in what is brought in, and the page says so | the owner tries it on real ones |
+| K64 | Notifications, the badge and keeping awake have been seen on no system: tried against a service of the tests on a private bus and a stand-in program. On Windows only the taskbar flashes, and nothing keeps it awake | the owner; Windows needs `unsafe` in `axiom-spawn` |
+| K65 | A schedule's start asks as any other, so nothing runs unattended; while one is on the host does not end by itself, so after an update the old one can go on running | the owner's word on a yes that covers later starts |
+| K66 | Codex is given Axiom's server with its own question for each call turned off, since the host asks for `tell` and `start` itself; `browser`, `ask`, `list`, `wait` and `stop` run without one, as for Claude Code | K32 |
+| K67 | The client lists the last 1 000 sessions by when they were worked in: one that is pinned or snoozed and older is not in the sidebar | M6 |
+| K68 | If the host dies between taking a row from `pending` and writing `prompt.heard`, the row says that it goes with the next message, and it goes only by "Say it now" or Edit | M7 |
+| K69 | Comments on lines are kept with the draft while the window is open, and not in `drafts.json`; a commit message is lost when the panel shows something else | M6 |
+| K70 | Schema 7 is one-way, as 2 to 6 were: a host from before refuses the journal. Text deleted by an Axiom from before 0036 may still stand in free pages of the file | accepted before 1.0 |
+| K71 | Searching: words of one or two characters find titles only; how much the index makes the journal grow was not measured | M7 |
+| K72 | What was used: a program that began anew above its last total is counted too low; for Codex what came from its cache is taken out of what it read, by its source and not by a document; 100 000 rows take 70 to 90 ms where 50 were meant | M6 |
+| K73 | Attachments: no real program has been given one; Claude Code probably asks before it reads the copy, which is outside its folder. The copies in an agent's own folder go only with the session. A draft does not keep its files over the window | K40 |
+| K74 | Pull requests: neither the real `gh` nor GitHub has been spoken to; the names of `gh`'s fields are from knowledge of it, and a renamed one would show nothing and no error. None from a fork into its parent. A reviewer of an agent's copy reads the folder and gets the copy's diff | the owner tries it once |

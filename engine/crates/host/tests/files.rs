@@ -183,3 +183,24 @@ async fn folders_are_kept_as_their_person_says() {
         serde_json::from_value(c.call(Call::Folders {}).await.unwrap()).unwrap();
     assert!(all.is_empty());
 }
+
+/// What a person is writing and has not sent is in the folder of Axiom's own files, where a pasted
+/// key may be in it: nobody reads it through the host, not even in a session of the folder above.
+#[tokio::test]
+async fn what_is_not_sent_is_not_read() {
+    let f = fixture();
+    let (mut c, _) = start(&f).await;
+    let own = f.paths.data.join("drafts.json");
+    std::fs::write(&own, "{\"v\":1,\"all\":[{\"text\":\"PASTED-KEY\"}]}").unwrap();
+    let w = Some(f.dir.path().to_str().unwrap().to_owned());
+    let v = c.call(Call::SessionCreate { title: "S".into(), workspace: w }).await.unwrap();
+    let s = SessionId(v["session"].as_str().unwrap().into());
+    std::fs::write(f.dir.path().join("beside.txt"), "PASTED-KEY too").unwrap();
+    let inside = own.strip_prefix(f.dir.path()).unwrap().to_str().unwrap().to_owned();
+    for p in [inside.as_str(), own.to_str().unwrap()] {
+        assert!(read(&mut c, &s, p).await.is_err(), "{p}");
+    }
+    let hits = search(&mut c, &s, "PASTED-KEY", true).await.hits;
+    let all: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+    assert_eq!(all, ["beside.txt"]);
+}

@@ -6,10 +6,15 @@
 use std::{path::Path, time::Duration};
 
 use axiom_proto::{
-    AgentId, AgentState, Body, Event, ItemId, ItemKind, Outcome, RequestId, RunId, SessionId,
-    SessionInfo, limits,
+    AgentId, AgentState, Arranged, Body, Event, ItemId, ItemKind, Outcome, QuestionId, RequestId,
+    RunId, SessionId, SessionInfo, UsageBy, UsageSum, limits, questions,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+
+mod arranged;
+mod gone;
+mod search;
+mod usage;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -25,6 +30,9 @@ pub enum Error {
     Damaged(String),
     #[error("no such session")]
     NoSession(SessionId),
+    /// It can be written, and is not to be: why, in words.
+    #[error("{0}")]
+    Refused(String),
     #[error("{0}")]
     Unavailable(String),
 }
@@ -48,7 +56,7 @@ impl Error {
     }
 }
 
-const SCHEMA: i64 = 5;
+const SCHEMA: i64 = 7;
 /// How long opening waits for another process.
 const OPENING: Duration = Duration::from_secs(1);
 /// How long a read does. It needs to only while another process recovers the file.
@@ -112,10 +120,12 @@ const ITEM: i64 = 0;
 const REQUEST: i64 = 1;
 const RUN: i64 = 2;
 const AGENT: i64 = 3;
+const QUESTION: i64 = 4;
 
 /// The writer. There is one per file (the host holds a lock).
 pub struct Journal {
     db: Connection,
+    walk: search::Walk,
     #[cfg(test)]
     synced: Vec<i64>,
 }
@@ -128,6 +138,33 @@ pub struct Unseen {
     pub kind: String,
     pub words: String,
     pub at: u64,
+}
+
+/// The kind of what was cut short by the end of the host. The first line of its words is the run.
+pub const CUT: &str = "cut";
+/// Why a run ended that was on when its host ended.
+pub const HOST_ENDED: &str = "the host ended meanwhile";
+/// What is said of it to its person.
+pub const WORKED: &str = "The host ended while it worked.";
+/// Why one ended whose session could not be written any more, and is opened again.
+const NOT_WRITTEN: &str = "what it did could not be put in the journal any more";
+
+/// The end of what a session has open.
+struct Ending {
+    last: u64,
+    events: Vec<Event>,
+    /// Runs nobody had asked to stop, whose they are, and what is said of it.
+    cut: Vec<(AgentId, RunId, &'static str)>,
+}
+
+/// What an agent did last, as its session has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastRun {
+    pub run: RunId,
+    /// None: it is on.
+    pub outcome: Option<Outcome>,
+    /// What a person said to it last, in this run or before.
+    pub prompt: Option<String>,
 }
 
 /// How much a commit must survive.
@@ -145,9 +182,14 @@ pub fn durability(b: &Body) -> Durability {
         | Body::SessionTitled { .. }
         | Body::AgentAdded { .. }
         | Body::RunStarted { .. }
+        | Body::RunStopping { .. }
         | Body::ItemStarted { kind: ItemKind::Prompt | ItemKind::Tool, .. }
         | Body::RequestOpened { .. }
-        | Body::RequestClosed { .. } => Durability::Intent,
+        | Body::RequestClosed { .. }
+        | Body::QuestionOpened { .. }
+        | Body::QuestionClosed { .. }
+        | Body::PromptHeard { .. }
+        | Body::PromptTaken { .. } => Durability::Intent,
         _ => Durability::Stream,
     }
 }
@@ -173,7 +215,10 @@ impl Journal {
         // macOS: a FULL commit asks the drive to flush its cache, or it is not durable.
         db.pragma_update(None, "fullfsync", true)?;
         db.pragma_update(None, "foreign_keys", true)?;
+        // What is deleted is not to be read in the file: also what waited, and texts as they came.
+        db.pragma_update(None, "secure_delete", true)?;
         if v < SCHEMA {
+            let figures = usage::readable(&db, v);
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             if v == 0 {
                 tx.execute_batch(
@@ -199,12 +244,26 @@ impl Journal {
             if v < 4 {
                 tx.execute_batch(OWED_TABLES)?;
             }
-            tx.execute_batch(CUT_TABLE)?;
+            if v < 5 {
+                tx.execute_batch(CUT_TABLE)?;
+            }
+            if v < 6 {
+                tx.execute_batch(arranged::TABLE)?;
+            }
+            if v < 7 {
+                tx.execute_batch(search::TABLES)?;
+                tx.execute_batch(gone::TABLE)?;
+                tx.execute_batch(usage::TABLES)?;
+                if figures {
+                    usage::fill(&tx)?;
+                }
+            }
             tx.pragma_update(None, "user_version", SCHEMA)?;
             tx.commit()?;
         }
         Ok(Self {
             db,
+            walk: search::Walk::default(),
             #[cfg(test)]
             synced: Vec::new(),
         })
@@ -236,6 +295,45 @@ impl Journal {
             Ok(())
         })?;
         Ok(Event { seq: 1, at, body })
+    }
+
+    /// A session that is there with all of what was said in it, and its agent, at once: all of it or
+    /// nothing. False, and nothing changed, if there is a session of that name. `events` begin with
+    /// the session's own.
+    pub fn bring(
+        &mut self,
+        id: &SessionId,
+        events: &[Event],
+        agent: &AgentId,
+        setup: &str,
+    ) -> Result<bool> {
+        let Some((first, rest)) = events.split_first() else {
+            return Err(Error::Damaged("a session without a beginning".into()));
+        };
+        let Body::SessionCreated { title, workspace } = &first.body else {
+            return Err(Error::Damaged("a session begins with its creation".into()));
+        };
+        self.commit(Durability::Intent, |j| {
+            if j.going(id)? {
+                return Err(Error::Refused(
+                    "it was deleted, and something of it is still to be removed".into(),
+                ));
+            }
+            let new = j.db.prepare_cached(
+                "insert or ignore into session(id, title, workspace, created, updated, last_seq)
+                 values(?,?,?,?,?,1)",
+            )?
+            .execute(params![id.0, title, workspace, as_i64(first.at), as_i64(first.at)])?;
+            if new == 0 {
+                return Ok(false);
+            }
+            j.db.prepare_cached("insert into event(session, seq, at, body) values(?,1,?,?)")?
+                .execute(params![id.0, as_i64(first.at), serde_json::to_string(&first.body)?])?;
+            j.append_in(id, rest)?;
+            j.db.prepare_cached("insert into agent(session, id, setup) values(?,?,?)")?
+                .execute(params![id.0, agent.0, setup])?;
+            Ok(true)
+        })
     }
 
     /// Appends in order. Sequence numbers must follow on; nothing is written if they do not.
@@ -306,6 +404,7 @@ impl Journal {
             .optional()?
             .ok_or_else(|| Error::NoSession(id.clone()))?;
         let mut want = have;
+        let mut notes = Vec::new();
         {
             let mut put = tx.prepare_cached(
                 "insert into event(session, seq, at, delta_of, body) values(?,?,?,?,?)",
@@ -321,13 +420,16 @@ impl Journal {
                     Body::ItemEnded { item, .. } => {
                         tx.prepare_cached(FOLD)?.execute(params![id.0, item.0])?;
                     }
-                    Body::SessionTitled { title } => {
+                    Body::SessionTitled { title, person } => {
                         tx.prepare_cached("update session set title=? where id=?")?
                             .execute(params![title, id.0])?;
+                        arranged::titled(&tx, id, person.then_some(axiom_proto::PERSON), e.at)?;
                     }
                     _ => {}
                 }
+                notes.extend(search::note(&tx, id, e.at, &e.body)?);
                 track(&tx, id, e.seq, &e.body)?;
+                usage::note(&tx, id, e)?;
                 put.execute(params![
                     id.0,
                     as_i64(e.seq),
@@ -336,9 +438,14 @@ impl Journal {
                     serde_json::to_string(&e.body)?
                 ])?;
             }
-            tx.prepare_cached("update session set last_seq=?, updated=? where id=?")?
-                .execute(params![as_i64(last.seq), as_i64(last.at), id.0])?;
+            // A session is not worked in by being called something else.
+            let worked = events.iter().rfind(|e| !matches!(e.body, Body::SessionTitled { .. }));
+            tx.prepare_cached(
+                "update session set last_seq=?, updated=coalesce(?, updated) where id=?",
+            )?
+            .execute(params![as_i64(last.seq), worked.map(|e| as_i64(e.at)), id.0])?;
         }
+        search::keep(&tx, id, &notes)?;
         tx.commit()?;
         Ok(())
     }
@@ -371,12 +478,21 @@ impl Journal {
         Ok((n, failed))
     }
 
-    /// Ends what is open in one session. The caller knows that nothing runs in it.
+    /// Ends what is open in one session. The caller knows that nothing runs in it. What was cut short
+    /// waits for its person from the same commit on.
     fn recover_session(&mut self, id: &SessionId, at: u64) -> Result<()> {
-        match ending(&self.db, id, at)? {
-            Some((_, events)) => self.append(id, &events),
-            None => Ok(()),
-        }
+        let Some(e) = ending(&self.db, id, at, HOST_ENDED)? else { return Ok(()) };
+        self.commit(Durability::Intent, |j| {
+            j.append_in(id, &e.events)?;
+            let mut put = j.db.prepare_cached(
+                "insert or replace into unseen(session, agent, kind, words, at) values(?,?,?,?,?)",
+            )?;
+            for (agent, run, words) in &e.cut {
+                let words = format!("{run}\n{words}");
+                put.execute(params![id.0, agent.0, CUT, words, as_i64(at)])?;
+            }
+            Ok(())
+        })
     }
 
     /// Keeps how an agent is set up.
@@ -416,23 +532,58 @@ impl Journal {
     }
 
     /// What a person said has gone to who hears it. Those that still waited: what is not among them
-    /// was taken back, and is not to be told.
+    /// was taken back, and is not to be told. Each with its place, for [`Self::unheard`].
     pub fn heard(
         &mut self,
         id: &SessionId,
         agent: &AgentId,
         items: &[ItemId],
-    ) -> Result<Vec<ItemId>> {
+    ) -> Result<Vec<(u64, ItemId)>> {
         self.commit(Durability::Intent, |j| {
-            let mut q =
-                j.db.prepare_cached("delete from pending where session=? and agent=? and item=?")?;
+            let mut q = j.db.prepare_cached(
+                "delete from pending where session=? and agent=? and item=? returning n",
+            )?;
             let mut waited = Vec::new();
             for i in items {
-                if q.execute(params![id.0, agent.0, i.0])? > 0 {
-                    waited.push(i.clone());
+                let n = q.query_row(params![id.0, agent.0, i.0], |r| r.get(0)).optional()?;
+                if let Some(n) = n {
+                    waited.push((as_u64(n), i.clone()));
                 }
             }
             Ok(waited)
+        })
+    }
+
+    /// It was not heard after all: it waits again, where it stood. What was said since comes after.
+    pub fn unheard(
+        &mut self,
+        id: &SessionId,
+        agent: &AgentId,
+        items: &[(u64, ItemId, String)],
+    ) -> Result<()> {
+        self.commit(Durability::Intent, |j| {
+            let mut free = j.db.prepare_cached(
+                "select not exists(select 1 from pending where session=? and agent=? and n=?)",
+            )?;
+            let mut put = j.db.prepare_cached(
+                "insert into pending(session, agent, n, item, body) values(?1, ?2, ?3, ?4, ?5)",
+            )?;
+            // The last number is given again once its owner is gone: whoever has it moves up, with
+            // all behind it.
+            let mut up = j.db.prepare_cached(
+                "update pending set n = -n - 1 where session=? and agent=? and n>=?",
+            )?;
+            let mut there = j
+                .db
+                .prepare_cached("update pending set n = -n where session=? and agent=? and n<0")?;
+            for (n, item, body) in items {
+                if !free.query_row(params![id.0, agent.0, as_i64(*n)], |r| r.get::<_, bool>(0))? {
+                    up.execute(params![id.0, agent.0, as_i64(*n)])?;
+                    there.execute(params![id.0, agent.0])?;
+                }
+                put.execute(params![id.0, agent.0, as_i64(*n), item.0, body])?;
+            }
+            Ok(())
         })
     }
 
@@ -647,7 +798,46 @@ impl Reader {
     /// Where a session's history ends, and the events that would end what is open in it. `None` if
     /// there is no such session.
     pub fn ending(&self, id: &SessionId, at: u64) -> Result<Option<(u64, Vec<Event>)>> {
-        ending(&self.db, id, at)
+        Ok(ending(&self.db, id, at, NOT_WRITTEN)?.map(|e| (e.last, e.events)))
+    }
+    /// The last run of an agent. Reads back from the end, as far as it must.
+    pub fn last_run(&self, id: &SessionId, agent: &AgentId) -> Result<Option<LastRun>> {
+        let mut q = self.db.prepare_cached(
+            "select seq, body from event where session=? and delta_of is null order by seq desc",
+        )?;
+        let mut rows = q.query([&id.0])?;
+        let (mut last, mut ends) = (None::<LastRun>, Vec::new());
+        while let Some(r) = rows.next()? {
+            let text = r.get_ref(1)?.as_str().unwrap_or_default();
+            // Most of a session is neither, and need not be understood.
+            if !["\"run.", "\"prompt\""].iter().any(|t| text.contains(t)) {
+                continue;
+            }
+            match (decode(text), &mut last) {
+                (Some(Body::RunEnded { run, outcome, .. }), None) => ends.push((run, outcome)),
+                (Some(Body::RunStarted { run, agent: a, .. }), None) if a == *agent => {
+                    let outcome = ends.iter().find(|e| e.0 == run).map(|e| e.1);
+                    // What began it follows it.
+                    let prompt = said_after(&self.db, id, as_u64(r.get(0)?), &run)?;
+                    let found = prompt.is_some();
+                    last = Some(LastRun { run, outcome, prompt });
+                    if found {
+                        break;
+                    }
+                }
+                (
+                    Some(Body::ItemStarted {
+                        item, agent: a, kind: ItemKind::Prompt, name, ..
+                    }),
+                    Some(l),
+                ) if a == *agent && name.is_empty() => {
+                    l.prompt = text_of(&self.db, id, as_u64(r.get(0)?), &item)?;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        Ok(last)
     }
     /// The agents of a session, with how they are set up.
     pub fn agents(&self, id: &SessionId) -> Result<Vec<(AgentId, String)>> {
@@ -656,6 +846,15 @@ impl Reader {
         let rows = q.query_map([&id.0], |r| Ok((AgentId(r.get(0)?), r.get(1)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
+    /// How every agent of every session is set up, one after the other.
+    pub fn setups(&self, mut each: impl FnMut(SessionId, &str)) -> Result<()> {
+        let mut q = self.db.prepare_cached("select session, setup from agent order by session")?;
+        let mut rows = q.query([])?;
+        while let Some(r) = rows.next()? {
+            each(SessionId(r.get(0)?), r.get_ref(1)?.as_str().unwrap_or_default());
+        }
+        Ok(())
+    }
     /// What was said on an agent's wire, as far as it is kept, in order.
     pub fn frames(&self, id: &SessionId, agent: &AgentId) -> Result<Vec<String>> {
         let mut q = self
@@ -663,6 +862,27 @@ impl Reader {
             .prepare_cached("select body from frame where session=? and agent=? order by n")?;
         let rows = q.query_map(params![id.0, agent.0], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The last events of a session that hold `words`, the last first; looked for in the last
+    /// `among` of them, in those of `most` bytes at most: longer ones are not even read.
+    pub fn last_with(
+        &self,
+        id: &SessionId,
+        words: &str,
+        among: u32,
+        most: u32,
+    ) -> Result<Vec<Body>> {
+        let mut q = self.db.prepare_cached(
+            "select body from (select body from event where session=? order by seq desc limit ?)
+             where octet_length(body) <= ? and instr(body, ?) > 0",
+        )?;
+        let mut rows = q.query(params![id.0, among, most, words])?;
+        let mut all = Vec::new();
+        while let Some(r) = rows.next()? {
+            all.extend(decode(r.get_ref(0)?.as_str().unwrap_or_default()));
+        }
+        Ok(all)
     }
 
     /// What a person said to an agent that it has not heard, in order.
@@ -710,11 +930,62 @@ impl Reader {
             self.db.prepare_cached("select body from finished where session=? and agent=?")?;
         Ok(q.query_row(params![id.0, agent.0], |r| r.get(0)).optional()?)
     }
+    /// How many sessions there are, and the schema.
+    pub fn stand(&self) -> Result<(u64, i64)> {
+        let one = |q| self.db.query_row(q, [], |r| r.get::<_, i64>(0));
+        Ok((as_u64(one("select count(*) from session")?), one("pragma user_version")?))
+    }
+    /// What was used from `from` on and before `to`, and what it cost; a day begins at midnight
+    /// `offset` minutes from UTC.
+    pub fn used(&self, from: u64, to: u64, by: UsageBy, offset: i32) -> Result<UsageSum> {
+        usage::sum(&self.db, from, to, by, offset)
+    }
+    /// The sessions that are set aside or snoozed.
+    pub fn away(&self) -> Result<Vec<(SessionId, Arranged)>> {
+        arranged::away(&self.db)
+    }
+    /// What every agent of a session came to last.
+    pub fn all_finished(&self, id: &SessionId) -> Result<Vec<(AgentId, String)>> {
+        let mut q = self.db.prepare_cached("select agent, body from finished where session=?")?;
+        let rows = q.query_map([&id.0], |r| Ok((AgentId(r.get(0)?), r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+    /// When a run ended. Looked for from the end, where it mostly is.
+    pub fn ended(&self, id: &SessionId, run: &RunId) -> Result<Option<u64>> {
+        let mut q = self
+            .db
+            .prepare_cached("select at, body from event where session=? order by seq desc")?;
+        let mut rows = q.query([&id.0])?;
+        while let Some(r) = rows.next()? {
+            let body = r.get_ref(1)?.as_str().unwrap_or_default();
+            // Most are something else, and need not be read for that.
+            if body.contains("\"run.ended\"")
+                && matches!(decode(body), Some(Body::RunEnded { run: r, .. }) if r == *run)
+            {
+                return Ok(Some(as_u64(r.get(0)?)));
+            }
+        }
+        Ok(None)
+    }
+    /// Sessions at rest that nobody has worked in or had in hand since then, the oldest first.
+    pub fn old(&self, since: u64) -> Result<Vec<SessionId>> {
+        arranged::old(&self.db, since)
+    }
     /// The audit record after `after`, at most `most` entries.
     pub fn audit(&self, after: u64, most: u32) -> Result<Vec<String>> {
         let mut q =
             self.db.prepare_cached("select body from audit where seq>? order by seq limit ?")?;
         let rows = q.query_map(params![as_i64(after), most], |r| r.get(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+    /// What is on record of one session, the last first, before the entry `before`: at most `most`.
+    pub fn audit_of(&self, id: &SessionId, before: Option<u64>, most: u32) -> Result<Vec<String>> {
+        let mut q = self.db.prepare_cached(
+            "select body from audit where seq<? and json_extract(body, '$.session')=?
+             order by seq desc limit ?",
+        )?;
+        let before = before.map_or(i64::MAX, as_i64);
+        let rows = q.query_map(params![before, id.0, most], |r| r.get(0))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
     /// Looks through the whole file.
@@ -760,18 +1031,63 @@ fn decode(text: &str) -> Option<Body> {
     Some(b)
 }
 
-fn ending(db: &Connection, id: &SessionId, at: u64) -> Result<Option<(u64, Vec<Event>)>> {
+/// What a person said last in a run that began at `seq`.
+fn said_after(db: &Connection, id: &SessionId, seq: u64, run: &RunId) -> Result<Option<String>> {
+    let mut q = db.prepare_cached(
+        "select seq, body from event where session=? and seq>? and delta_of is null order by seq",
+    )?;
+    let mut rows = q.query(params![id.0, as_i64(seq)])?;
+    let mut last = None;
+    while let Some(r) = rows.next()? {
+        let text = r.get_ref(1)?.as_str().unwrap_or_default();
+        if !text.contains("\"prompt\"") {
+            continue;
+        }
+        if let Some(Body::ItemStarted { item, run: of, kind: ItemKind::Prompt, name, .. }) =
+            decode(text)
+            && of == *run
+            && name.is_empty()
+        {
+            last = Some((as_u64(r.get(0)?), item));
+        }
+    }
+    last.map_or(Ok(None), |(seq, item)| text_of(db, id, seq, &item))
+}
+
+/// The text of an item that began at `seq` and has ended.
+fn text_of(db: &Connection, id: &SessionId, seq: u64, item: &ItemId) -> Result<Option<String>> {
+    let mut q = db.prepare_cached(
+        "select body from event where session=? and seq>? and delta_of is null order by seq",
+    )?;
+    let mut rows = q.query(params![id.0, as_i64(seq)])?;
+    while let Some(r) = rows.next()? {
+        let body = r.get_ref(0)?.as_str().unwrap_or_default();
+        if body.contains(&item.0)
+            && let Some(Body::ItemEnded { item: i, text, .. }) = decode(body)
+            && i == *item
+        {
+            return Ok(Some(text));
+        }
+    }
+    Ok(None)
+}
+
+/// `why`: of the runs that are open.
+fn ending(db: &Connection, id: &SessionId, at: u64, why: &str) -> Result<Option<Ending>> {
     let Some(last) = session(db, id)?.map(|s| s.last_seq) else {
         return Ok(None);
     };
-    let open: Vec<(i64, String)> = {
+    let open: Vec<(i64, String, i64)> = {
         let mut q =
-            db.prepare_cached("select kind, id from open where session=? order by kind, seq")?;
-        let rows = q.query_map([&id.0], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            db.prepare_cached("select kind, id, seq from open where session=? order by kind, seq")?;
+        let rows = q.query_map([&id.0], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         rows.collect::<std::result::Result<_, _>>()?
     };
-    let mut out = Vec::new();
-    for (kind, it) in open {
+    let working: Vec<String> = open.iter().filter(|o| o.0 == AGENT).map(|o| o.1.clone()).collect();
+    let mut events = Vec::new();
+    // Whose runs were on, and whose questions.
+    let (mut runs, mut asked) = (Vec::new(), Vec::new());
+    for (kind, it, seq) in open {
         let body = match kind {
             ITEM => Body::ItemEnded {
                 text: text_so_far(db, id, &it)?,
@@ -780,14 +1096,69 @@ fn ending(db: &Connection, id: &SessionId, at: u64) -> Result<Option<(u64, Vec<E
                 result: None,
                 result_cut: 0,
             },
-            REQUEST => Body::RequestClosed { request: RequestId(it), answer: "expired".into() },
-            RUN => Body::RunEnded { run: RunId(it), outcome: Outcome::Interrupted, error: None },
+            REQUEST => {
+                if let Some(Body::RequestOpened { agent, .. }) = at_seq(db, id, seq)? {
+                    asked.push(agent);
+                }
+                Body::RequestClosed { request: RequestId(it), answer: "expired".into() }
+            }
+            RUN => {
+                let run = RunId(it);
+                match at_seq(db, id, seq)? {
+                    // A stop had been asked for: whatever became of it, it is stopped.
+                    Some(Body::RunStopping { .. }) => Body::RunEnded {
+                        run,
+                        outcome: Outcome::Cancelled,
+                        error: None,
+                        limit: None,
+                    },
+                    began => {
+                        if let Some(Body::RunStarted { agent, .. }) = began {
+                            runs.push((agent, run.clone()));
+                        }
+                        let error = Some(why.to_owned());
+                        Body::RunEnded { run, outcome: Outcome::Interrupted, error, limit: None }
+                    }
+                }
+            }
             AGENT => Body::AgentState { agent: AgentId(it), state: AgentState::Paused },
+            QUESTION => Body::QuestionClosed {
+                question: QuestionId(it),
+                how: questions::Closed::Expired,
+                said: vec![],
+            },
             k => return Err(Error::Damaged(format!("an open thing of kind {k}"))),
         };
-        out.push(Event { seq: last + 1 + out.len() as u64, at, body });
+        events.push(Event { seq: last + 1 + events.len() as u64, at, body });
     }
-    Ok(Some((last, out)))
+    let mut cut = Vec::new();
+    for (agent, run) in runs {
+        // One that is not set up (a replay's) cannot go on.
+        let mut q = db.prepare_cached("select 1 from agent where session=? and id=?")?;
+        if !q.exists(params![id.0, agent.0])? {
+            continue;
+        }
+        // Of one whose teller was at work too, the teller is told when it goes on; and if that was
+        // stopped, so is this.
+        let mut q = db.prepare_cached("select parent from owed where session=? and run=?")?;
+        let tellers = q.query_map(params![id.0, run.0], |r| r.get(0))?;
+        let tellers = tellers.collect::<std::result::Result<Vec<String>, _>>()?;
+        if !tellers.iter().any(|t| working.contains(t)) {
+            let words = match asked.contains(&agent) {
+                true => "What it asked can no longer be answered.",
+                false => WORKED,
+            };
+            cut.push((agent, run, words));
+        }
+    }
+    Ok(Some(Ending { last, events, cut }))
+}
+
+/// One event, if it can be read.
+fn at_seq(db: &Connection, id: &SessionId, seq: i64) -> Result<Option<Body>> {
+    let mut q = db.prepare_cached("select body from event where session=? and seq=?")?;
+    let text: Option<String> = q.query_row(params![id.0, seq], |r| r.get(0)).optional()?;
+    Ok(text.and_then(|t| decode(&t)))
 }
 
 /// Stands where a part of an unfinished item's text cannot be read.
@@ -807,18 +1178,23 @@ fn text_so_far(db: &Connection, id: &SessionId, item: &str) -> Result<String> {
     Ok(text)
 }
 
-const INFO: &str = "select id, title, workspace, created, updated, last_seq,
-    exists(select 1 from open where session=session.id and kind=2) from session";
+fn infos(rest: &str) -> String {
+    format!(
+        "select id, title, workspace, created, updated, last_seq,
+           exists(select 1 from open where session=session.id and kind=2), {}
+         from session left join arranged a on a.session=session.id {rest}",
+        arranged::COLUMNS
+    )
+}
 
 fn sessions(db: &Connection, limit: u32, offset: u32) -> Result<Vec<SessionInfo>> {
-    let mut q =
-        db.prepare_cached(&format!("{INFO} order by updated desc, id desc limit ? offset ?"))?;
+    let mut q = db.prepare_cached(&infos("order by updated desc, id desc limit ? offset ?"))?;
     let rows = q.query_map([limit, offset], info)?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
 fn session(db: &Connection, id: &SessionId) -> Result<Option<SessionInfo>> {
-    let mut q = db.prepare_cached(&format!("{INFO} where id=?"))?;
+    let mut q = db.prepare_cached(&infos("where id=?"))?;
     Ok(q.query_row([&id.0], info).optional()?)
 }
 
@@ -831,6 +1207,7 @@ fn info(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionInfo> {
         updated: as_u64(r.get(4)?),
         last_seq: as_u64(r.get(5)?),
         running: r.get(6)?,
+        arranged: arranged::from_row(r, 7)?,
     };
     limits::clip(&mut i.title, limits::TITLE);
     if let Some(w) = &mut i.workspace {
@@ -846,10 +1223,18 @@ fn track(db: &Connection, id: &SessionId, seq: u64, body: &Body) -> Result<()> {
         Body::ItemEnded { item, .. } => (ITEM, &item.0, false),
         Body::RequestOpened { request, .. } => (REQUEST, &request.0, true),
         Body::RequestClosed { request, .. } => (REQUEST, &request.0, false),
+        Body::QuestionOpened { question, .. } => (QUESTION, &question.0, true),
+        Body::QuestionClosed { question, .. } => (QUESTION, &question.0, false),
         Body::RunStarted { run, .. } => (RUN, &run.0, true),
         Body::RunEnded { run, .. } => (RUN, &run.0, false),
         Body::AgentState { agent, state } => {
             (AGENT, &agent.0, matches!(state, AgentState::Running | AgentState::Asking))
+        }
+        // Where it stands says that a stop was asked for.
+        Body::RunStopping { run } => {
+            db.prepare_cached("update open set seq=? where session=? and kind=? and id=?")?
+                .execute(params![as_i64(seq), id.0, RUN, run.0])?;
+            return Ok(());
         }
         _ => return Ok(()),
     };
@@ -926,9 +1311,11 @@ mod tests {
             name: String::new(),
             args: None,
             args_cut: 0,
+            key: None,
+            with: Vec::new(),
         };
         vec![
-            (Body::SessionTitled { title: "t".into() }, Intent),
+            (Body::SessionTitled { title: "t".into(), person: false }, Intent),
             (
                 Body::AgentAdded {
                     agent: a.clone(),
@@ -950,8 +1337,12 @@ mod tests {
                 },
                 Intent,
             ),
-            (Body::RunStarted { run: r.clone(), agent: a.clone() }, Intent),
+            (Body::RunStarted { run: r.clone(), agent: a.clone(), why: None }, Intent),
+            (Body::RunStopping { run: r.clone() }, Intent),
             (item(ItemKind::Prompt), Intent),
+            // Its program acts on what it is told: without this it would be said again.
+            (Body::PromptHeard { agent: a.clone(), items: vec![i.clone()] }, Intent),
+            (Body::PromptTaken { agent: a.clone(), item: i.clone() }, Intent),
             (item(ItemKind::Tool), Intent),
             (item(ItemKind::Prose), Stream),
             (item(ItemKind::Reasoning), Stream),
@@ -971,6 +1362,24 @@ mod tests {
                 Intent,
             ),
             (Body::RequestClosed { request: q, answer: "a".into() }, Intent),
+            (
+                Body::QuestionOpened {
+                    question: QuestionId("w".into()),
+                    agent: a.clone(),
+                    run: None,
+                    asks: vec![],
+                    digest: String::new(),
+                },
+                Intent,
+            ),
+            (
+                Body::QuestionClosed {
+                    question: QuestionId("w".into()),
+                    how: questions::Closed::Answered,
+                    said: vec![],
+                },
+                Intent,
+            ),
             (Body::AgentState { agent: a.clone(), state: AgentState::Running }, Stream),
             (
                 Body::Usage {
@@ -997,7 +1406,10 @@ mod tests {
                 },
                 Stream,
             ),
-            (Body::RunEnded { run: r, outcome: Outcome::Completed, error: None }, Stream),
+            (
+                Body::RunEnded { run: r, outcome: Outcome::Completed, error: None, limit: None },
+                Stream,
+            ),
         ]
     }
 
@@ -1023,7 +1435,11 @@ mod tests {
         let state = AgentState::Done;
         let quiet = Body::AgentState { agent: AgentId::new(), state };
         let one = [Event { seq: seq + 1, at: 1, body: quiet }];
-        let two = [Event { seq: 2, at: 1, body: Body::SessionTitled { title: "t".into() } }];
+        let two = [Event {
+            seq: 2,
+            at: 1,
+            body: Body::SessionTitled { title: "t".into(), person: false },
+        }];
         j.append_group(&[(&a, &one), (&b, &two)]).unwrap();
         assert_eq!(j.synced, [2]);
     }
@@ -1037,7 +1453,13 @@ mod tests {
             j.create(s, "t", None, 1).unwrap();
         }
         j.db.pragma_update(None, "max_page_count", 30).unwrap();
-        let t = |n| [Event { seq: 2, at: 1, body: Body::SessionTitled { title: "x".repeat(n) } }];
+        let t = |n| {
+            [Event {
+                seq: 2,
+                at: 1,
+                body: Body::SessionTitled { title: "x".repeat(n), person: false },
+            }]
+        };
         let (small, big) = (t(10), t(400_000));
         let r = j.append_group(&[(&ids[0], &small), (&ids[1], &big), (&ids[2], &small)]);
         assert!(r.is_err(), "{r:?}");
@@ -1124,7 +1546,11 @@ mod tests {
         j.create(&s, "t", None, 1).unwrap();
         let other = Connection::open(&p).unwrap();
         other.execute_batch("begin immediate").unwrap();
-        let e = [Event { seq: 2, at: 1, body: Body::SessionTitled { title: "u".into() } }];
+        let e = [Event {
+            seq: 2,
+            at: 1,
+            body: Body::SessionTitled { title: "u".into(), person: false },
+        }];
         let r = j.append(&s, &e);
         assert!(matches!(&r, Err(e) if e.transient() && e.busy()), "{r:?}");
         other.execute_batch("rollback").unwrap();

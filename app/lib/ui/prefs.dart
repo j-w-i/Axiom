@@ -1,9 +1,13 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
+import 'keymap.dart';
 import 'tokens.dart';
 
 enum Look { system, light, dark }
+
+/// How a person is told of something outside the window.
+enum Tell { off, quiet, sound }
 
 /// What a person chose about the window.
 @immutable
@@ -15,6 +19,8 @@ class Prefs {
     this.density = AxDensity.regular,
     this.code = '',
     this.enterSends = true,
+    this.afterTurn = false,
+    this.keepDrafts = true,
     this.harnesses = false,
     this.favourites = const [],
     this.hidden = const [],
@@ -22,6 +28,10 @@ class Prefs {
     this.diffSide = false,
     this.diffSpace = true,
     this.diffWrap = false,
+    this.keys = const Keymap(),
+    this.tellNeeds = Tell.quiet,
+    this.tellDone = Tell.off,
+    this.tellNames = false,
   });
 
   /// Whatever is not known is as it comes: an older or a newer Axiom may have written it.
@@ -44,6 +54,8 @@ class Prefs {
       density: of(AxDensity.values, j['density'], AxDensity.regular),
       code: j['code'] is String ? family(j['code'] as String) : '',
       enterSends: j['enterSends'] is bool ? j['enterSends'] as bool : true,
+      keepDrafts: j['keepDrafts'] is! bool || j['keepDrafts'] as bool,
+      afterTurn: j['afterTurn'] is bool && j['afterTurn'] as bool,
       harnesses: j['harnesses'] is bool && j['harnesses'] as bool,
       favourites: names(j['favourites'], most),
       hidden: names(j['hidden'], most),
@@ -51,6 +63,10 @@ class Prefs {
       diffSide: j['diffSide'] is bool && j['diffSide'] as bool,
       diffSpace: j['diffSpace'] is! bool || j['diffSpace'] as bool,
       diffWrap: j['diffWrap'] is bool && j['diffWrap'] as bool,
+      keys: Keymap.decode(j['keys']),
+      tellNeeds: of(Tell.values, j['tellNeeds'], Tell.quiet),
+      tellDone: of(Tell.values, j['tellDone'], Tell.off),
+      tellNames: j['tellNames'] is bool && j['tellNames'] as bool,
     );
   }
 
@@ -78,6 +94,12 @@ class Prefs {
   /// sends.
   final bool enterSends;
 
+  /// What is said to an agent at work is told it after its turn, and not as soon as it can hear it.
+  final bool afterTurn;
+
+  /// What is written and not sent outlives the window.
+  final bool keepDrafts;
+
   /// The harness is a choice of its own, beside the model.
   final bool harnesses;
 
@@ -89,6 +111,14 @@ class Prefs {
   /// How changes are looked at: two sides where there is room, white space that counts, long lines
   /// that go on.
   final bool diffSide, diffSpace, diffWrap;
+
+  /// Which keys do what.
+  final Keymap keys;
+
+  /// Outside the window: that an agent needs them, that one has finished, and whether a session is
+  /// named by its title there, which often begins as what was asked.
+  final Tell tellNeeds, tellDone;
+  final bool tellNames;
 
   /// One has been chosen.
   Prefs using(String model) =>
@@ -108,6 +138,8 @@ class Prefs {
     AxDensity? density,
     String? code,
     bool? enterSends,
+    bool? afterTurn,
+    bool? keepDrafts,
     bool? harnesses,
     List<String>? favourites,
     List<String>? hidden,
@@ -115,6 +147,10 @@ class Prefs {
     bool? diffSide,
     bool? diffSpace,
     bool? diffWrap,
+    Keymap? keys,
+    Tell? tellNeeds,
+    Tell? tellDone,
+    bool? tellNames,
   }) => Prefs(
     look: look ?? this.look,
     text: text ?? this.text,
@@ -122,6 +158,8 @@ class Prefs {
     density: density ?? this.density,
     code: code ?? this.code,
     enterSends: enterSends ?? this.enterSends,
+    afterTurn: afterTurn ?? this.afterTurn,
+    keepDrafts: keepDrafts ?? this.keepDrafts,
     harnesses: harnesses ?? this.harnesses,
     favourites: favourites ?? this.favourites,
     hidden: hidden ?? this.hidden,
@@ -129,6 +167,10 @@ class Prefs {
     diffSide: diffSide ?? this.diffSide,
     diffSpace: diffSpace ?? this.diffSpace,
     diffWrap: diffWrap ?? this.diffWrap,
+    keys: keys ?? this.keys,
+    tellNeeds: tellNeeds ?? this.tellNeeds,
+    tellDone: tellDone ?? this.tellDone,
+    tellNames: tellNames ?? this.tellNames,
   );
 
   /// The next one up or down, as far as there is one.
@@ -144,6 +186,8 @@ class Prefs {
     'density': density.name,
     'code': code,
     'enterSends': enterSends,
+    'afterTurn': afterTurn,
+    'keepDrafts': keepDrafts,
     'harnesses': harnesses,
     'favourites': favourites,
     'hidden': hidden,
@@ -151,6 +195,10 @@ class Prefs {
     'diffSide': diffSide,
     'diffSpace': diffSpace,
     'diffWrap': diffWrap,
+    if (keys != const Keymap()) 'keys': keys.encode(),
+    'tellNeeds': tellNeeds.name,
+    'tellDone': tellDone.name,
+    'tellNames': tellNames,
   };
 
   @override
@@ -162,13 +210,19 @@ class Prefs {
       other.density == density &&
       other.code == code &&
       other.enterSends == enterSends &&
+      other.afterTurn == afterTurn &&
+      other.keepDrafts == keepDrafts &&
       other.harnesses == harnesses &&
       listEquals(other.favourites, favourites) &&
       listEquals(other.hidden, hidden) &&
       listEquals(other.used, used) &&
       other.diffSide == diffSide &&
       other.diffSpace == diffSpace &&
-      other.diffWrap == diffWrap;
+      other.diffWrap == diffWrap &&
+      other.keys == keys &&
+      other.tellNeeds == tellNeeds &&
+      other.tellDone == tellDone &&
+      other.tellNames == tellNames;
   @override
   int get hashCode => Object.hash(
     look,
@@ -177,6 +231,8 @@ class Prefs {
     density,
     code,
     enterSends,
+    afterTurn,
+    keepDrafts,
     harnesses,
     Object.hashAll(favourites),
     Object.hashAll(hidden),
@@ -184,6 +240,10 @@ class Prefs {
     diffSide,
     diffSpace,
     diffWrap,
+    keys,
+    tellNeeds,
+    tellDone,
+    tellNames,
   );
 }
 

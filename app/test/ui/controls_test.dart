@@ -31,6 +31,21 @@ Future<void> put(WidgetTester t, Widget w, {double textScale = 1, bool still = t
 );
 
 void main() {
+  testWidgets('a button is as tall as its words need, and no taller than before', (t) async {
+    for (final (scale, tall) in [(1.0, 24.0), (1.25, 24.0), (2.0, 40.4)]) {
+      await put(
+        t,
+        AxButton(label: 'Run', size: 24, onPressed: () {}),
+        textScale: scale,
+      );
+      expect(t.getSize(find.byType(AxButton)).height, closeTo(tall, .1), reason: '$scale');
+      expect(
+        t.getSize(find.text('Run')).height,
+        lessThanOrEqualTo(t.getSize(find.byType(AxButton)).height),
+      );
+    }
+  });
+
   testWidgets('a button answers the pointer, Enter and Space, and says what it is', (t) async {
     final h = t.ensureSemantics();
     var n = 0;

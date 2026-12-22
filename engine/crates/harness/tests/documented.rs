@@ -6,7 +6,9 @@
 use crate::common;
 use common::*;
 
-use axiom_harness::{Acp, Event, Harness, Kind, Progress, Prompts, Settled, Took, Why};
+use axiom_harness::{
+    Acp, Event, Filled, Harness, Kind, Limit, Progress, Prompts, Settled, Took, Why,
+};
 use axiom_policy::{Access, audit::Containment};
 use axiom_proto::{Outcome, Provenance};
 
@@ -115,7 +117,12 @@ async fn codex() {
     };
     assert_eq!((t.output.as_deref(), t.outcome), (Some("ok\n"), Outcome::Completed));
     assert_eq!(r.count(|e| matches!(e, Event::Limit(l) if l.used == Some(0.25))), 1);
+    // What it was asked for when it began, and what it told since: two windows, one of them again.
+    let named = |id: &str| r.count(|e| matches!(e, Event::Limit(l) if l.id == id));
+    assert_eq!((named("codex/primary"), named("codex/secondary")), (2, 1));
     assert_eq!(r.count(|e| matches!(e, Event::Usage(s) if s.usage.output == Some(20))), 1);
+    let full = Filled { used: Some(120), window: Some(400_000), provenance: Provenance::Estimated };
+    assert!(r.all.contains(&Event::Context(full)));
     assert_eq!(r.count(|e| matches!(e, Event::Unknown { .. })), 0, "{:#?}", r.all);
     assert_eq!(w.seen()["args"], serde_json::json!(["app-server"]));
 }
@@ -140,7 +147,11 @@ async fn claude_code() {
     assert_eq!(g.ended.clone().unwrap().code, Some(0), "{g:#?}");
     let said = [(Kind::Prose, "I'll look.".into()), (Kind::Prose, "All pass.".into())];
     assert_eq!(r.texts(), said);
-    assert_eq!(r.count(|e| matches!(e, Event::Limit(l) if l.used == Some(0.83))), 1);
+    let five = |l: &Limit| l.id == "five_hour" && l.used == Some(0.83);
+    assert_eq!(r.count(|e| matches!(e, Event::Limit(l) if five(l))), 1);
+    let full = |window| Filled { used: Some(54), window, provenance: Provenance::Reported };
+    assert_eq!(r.count(|e| *e == Event::Context(full(None))), 1);
+    assert_eq!(r.count(|e| *e == Event::Context(full(Some(200_000)))), 1);
     let cost = r.all.iter().find_map(|e| match e {
         Event::Usage(s) => s.cost.clone(),
         _ => None,

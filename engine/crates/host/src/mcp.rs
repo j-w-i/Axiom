@@ -20,8 +20,9 @@ use crate::{
 };
 
 pub const ARG: &str = "--mcp";
-/// One line, at most.
-const LINE: u64 = 1024 * 1024;
+/// One line, at most: also of what is asked of the host with the key, whose texts have their own
+/// limits.
+pub(crate) const LINE: usize = 1024 * 1024;
 /// How often who waits is told that it goes on.
 const STILL: std::time::Duration = std::time::Duration::from_secs(60);
 /// Calls at once.
@@ -58,9 +59,9 @@ async fn speak(
     let mut line = Vec::new();
     loop {
         line.clear();
-        let n = (&mut lines).take(LINE + 1).read_until(b'\n', &mut line).await?;
+        let n = (&mut lines).take(LINE as u64 + 1).read_until(b'\n', &mut line).await?;
         // Its end, or a line longer than any of its calls is.
-        if n == 0 || (n as u64 > LINE && !line.ends_with(b"\n")) {
+        if n == 0 || (n > LINE && !line.ends_with(b"\n")) {
             return Ok(());
         }
         while tasks.try_join_next().is_some() {}
@@ -250,7 +251,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_line_without_an_end_is_the_end() {
-        let all = said(&"x".repeat(LINE as usize + 10)).await;
+        let all = said(&"x".repeat(LINE + 10)).await;
         assert!(all.is_empty());
     }
 }

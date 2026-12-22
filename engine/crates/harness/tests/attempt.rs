@@ -1042,6 +1042,7 @@ async fn codex_goes_on_with_a_thread_is_refused_and_stopped() {
         json!({"say": {"id": 1, "error": {"code": -1, "message": "no list"}}}),
         json!({"hear": {"method": "thread/resume", "params": {"threadId": "thr_9", "excludeTurns": true}}}),
         json!({"say": {"id": 2, "result": {"thread": {"id": "thr_9"}, "sandbox": {"type": "readOnly"}, "approvalPolicy": "on-request"}}}),
+        json!({"hear": {"id": "limits", "method": "account/rateLimits/read"}}),
         json!({"hear": {"method": "turn/start"}}),
         json!({"say": {"id": 3, "result": {"turn": {"id": "t"}}}}),
         json!({"say": {"id": 9, "method": "item/fileChange/requestApproval", "params": {"threadId": "thr_9", "turnId": "t", "itemId": "i"}}}),

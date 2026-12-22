@@ -8,6 +8,7 @@ use axiom_policy::{Caps, Place, Profile};
 use axiom_proto::{
     AgentId, Author, Changed, Changes, CommitInfo, CommitShown, Committed, CopySeen, NotSent,
     SessionId, WireError,
+    git::{Branch, Switched},
 };
 use axiom_spawn::{Contain, Env, Job, spawn};
 use axiom_tools::{Site, fs, text};
@@ -278,6 +279,19 @@ pub fn revision(r: &str) -> Result<&str, WireError> {
     if ok { Ok(r) } else { Err(bad("that is no name of a branch or a commit")) }
 }
 
+/// Which repository of a folder is meant, as [`repositories`] names it: the one that is named, or the
+/// folder's own, or else the first it holds. `None`: it holds none.
+fn which(top: &Place, named: Option<&str>) -> Result<Option<String>, WireError> {
+    let own = || std::fs::symlink_metadata(top.as_path().join(".git")).is_ok();
+    match named {
+        Some("") => Ok(own().then(String::new)),
+        Some(r) if repositories(top).iter().any(|k| k == r) => Ok(Some(r.to_owned())),
+        Some(_) => Err(bad("no such repository in the folder")),
+        None if own() => Ok(Some(String::new())),
+        None => Ok(repositories(top).into_iter().next()),
+    }
+}
+
 /// Git, as a person looks at a repository of a session's folder.
 async fn looking_at(
     agents: &std::sync::Arc<Agents>,
@@ -290,19 +304,52 @@ async fn looking_at(
     let id = AgentId(format!("git_{}", session.0));
     let site = tokio::task::spawn_blocking(move || {
         let top = a.looking(&workspace, &id)?;
-        let Some(r) = repository.filter(|r| !r.is_empty()) else { return Ok(top) };
-        if !repositories(&top.workspace).contains(&r) {
-            return Err(bad("no such repository in the folder"));
+        match which(&top.workspace, repository.as_deref())? {
+            None => Ok(None),
+            Some(r) if r.is_empty() => Ok(Some(top)),
+            Some(r) => a.looking(&format!("{workspace}/{r}"), &id).map(Some),
         }
-        a.looking(&format!("{workspace}/{r}"), &id)
     })
     .await
     .map_err(|e| bad(e.to_string()))??;
-    if !site.workspace.as_path().join(".git").exists() {
+    let Some(site) = site.filter(|s| s.workspace.as_path().join(".git").exists()) else {
         return Ok(None);
-    }
+    };
     let Some(program) = git(&site) else { return Err(bad("git was not found")) };
     Ok(Some(Git { program, site }))
+}
+
+/// Which repository is meant, and where it is.
+pub async fn place(
+    agents: &std::sync::Arc<Agents>,
+    session: &SessionId,
+    workspace: String,
+    repository: Option<String>,
+) -> Result<(String, Place), WireError> {
+    let a = agents.clone();
+    let id = AgentId(format!("git_{}", session.0));
+    tokio::task::spawn_blocking(move || {
+        let top = a.looking(&workspace, &id)?.workspace;
+        let r = which(&top, repository.as_deref())?;
+        let r = r.ok_or_else(|| bad("the folder is not a git repository"))?;
+        let at = if r.is_empty() { top } else { top.join(&r).map_err(|e| bad(e.to_string()))? };
+        Ok((r, at))
+    })
+    .await
+    .map_err(|e| bad(e.to_string()))?
+}
+
+/// The branch that is out.
+pub async fn branch_out(
+    agents: &std::sync::Arc<Agents>,
+    session: &SessionId,
+    workspace: &str,
+    repository: &Option<String>,
+) -> Result<Option<String>, WireError> {
+    match looking_at(agents, session, workspace.to_owned(), repository.clone()).await? {
+        Some(git) => Ok(out(&git).await?.branch),
+        None => Ok(None),
+    }
 }
 
 /// What there is to say of the folder; `repository` is false if git has nothing to do with it.
@@ -314,13 +361,19 @@ pub async fn changes(
     against: Option<(String, bool)>,
 ) -> Result<Changes, WireError> {
     let top = Place::new(&workspace).map_err(|e| bad(e.to_string()))?;
-    let found = tokio::task::spawn_blocking(move || repositories(&top))
-        .await
-        .map_err(|e| bad(e.to_string()))?;
-    let none = Changes { repositories: found.clone(), ..Changes::default() };
-    // Of a folder that is no repository but holds some, the first is shown.
-    let repository =
-        repository.or_else(|| found.first().cloned().filter(|_| !found.contains(&String::new())));
+    let (found, shown) = tokio::task::spawn_blocking(move || {
+        Ok::<_, WireError>((repositories(&top), which(&top, repository.as_deref())?))
+    })
+    .await
+    .map_err(|e| bad(e.to_string()))??;
+    let none = Changes { repositories: found, ..Changes::default() };
+    let repository = shown.clone();
+    // A repository inside the folder is held to the folder's rules as well as to its own.
+    let holds = {
+        let (a, w, id) = (agents.clone(), workspace.clone(), AgentId(format!("git_{}", session.0)));
+        let site = tokio::task::spawn_blocking(move || a.looking(&w, &id));
+        site.await.map_err(|e| bad(e.to_string()))??
+    };
     let Some(git) = looking_at(agents, session, workspace, repository).await? else {
         return Ok(none);
     };
@@ -363,7 +416,9 @@ pub async fn changes(
             head(found).ok_or_else(|| bad(format!("{r} is not known to this repository")))?
         }
     };
-    let (upstream, ahead, behind) = upstream(&git).await?;
+    let remote = remote_of(&git, branch.as_deref()).await?;
+    let (upstream, ahead, behind) =
+        upstream(&git, branch.as_deref(), remote.as_ref().map(|r| r.0.as_str())).await?;
     let diff = git
         .run(&[
             "diff",
@@ -386,19 +441,31 @@ pub async fn changes(
     // What each is now, so that a commit takes it as it was shown.
     let (root, paths) =
         (git.site.workspace.clone(), files.iter().map(|f| f.path.clone()).collect::<Vec<_>>());
-    let digests = tokio::task::spawn_blocking(move || {
-        paths.iter().map(|p| digest_now(&root, p).ok().flatten()).collect::<Vec<_>>()
+    let site = git.site;
+    let (digests, site) = tokio::task::spawn_blocking(move || {
+        let of = |p: &String| {
+            // One that cannot be judged is kept.
+            let kept = match site.workspace.join(p) {
+                Ok(at) => {
+                    not_sent(&site, p, &at).or_else(|| (!holds.reads(&at)).then(|| KEPT.to_owned()))
+                }
+                Err(e) => Some(e.to_string()),
+            };
+            (digest_now(&root, p).ok().flatten(), kept)
+        };
+        let all = paths.iter().map(of).collect::<Vec<_>>();
+        (all, site)
     })
     .await
     .map_err(|e| bad(e.to_string()))?;
-    for (f, d) in files.iter_mut().zip(digests) {
+    for (f, (d, kept)) in files.iter_mut().zip(digests) {
         f.digest = d;
+        f.kept = kept;
     }
-    let (remote, remote_url) = match remote_of(&git, branch.as_deref()).await? {
+    let (remote, remote_url) = match remote {
         Some((r, u)) => (Some(r), u),
         None => (None, None),
     };
-    let site = git.site;
     let (more, rest) = tokio::task::spawn_blocking(move || new_files(&site, untracked))
         .await
         .map_err(|e| bad(e.to_string()))?;
@@ -411,6 +478,7 @@ pub async fn changes(
         diff,
         whole,
         repositories: none.repositories,
+        shown,
         upstream,
         ahead,
         behind,
@@ -422,17 +490,44 @@ pub async fn changes(
     })
 }
 
-/// The branch the one that is out follows, and how far apart they are, as of the last fetch.
-async fn upstream(git: &Git) -> Result<(Option<String>, Option<u32>, Option<u32>), WireError> {
+/// The branch the one that is out follows, and how far apart they are, as of the last fetch. One
+/// that was made here and sent has none in the configuration, which Axiom does not write: it follows
+/// the branch it was sent to, once there is one.
+async fn upstream(
+    git: &Git,
+    branch: Option<&str>,
+    remote: Option<&str>,
+) -> Result<(Option<String>, Option<u32>, Option<u32>), WireError> {
     let name =
         git.run(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]).await?;
-    let Some(name) = name.map(|(n, _)| String::from_utf8_lossy(&n).trim().to_owned()) else {
-        return Ok((None, None, None));
-    };
-    let counts = git.run(&["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]).await?;
+    let mut name = name.map(|(n, _)| String::from_utf8_lossy(&n).trim().to_owned());
+    let mut full = "@{upstream}".to_owned();
+    if name.is_none()
+        && let (Some(b), Some(r)) = (branch, remote)
+    {
+        let to = sent_to(git, b).await?;
+        let sent = format!("refs/remotes/{r}/{to}");
+        if git.run(&["show-ref", "--verify", "--quiet", &sent]).await?.is_some() {
+            (name, full) = (Some(format!("{r}/{to}")), sent);
+        }
+    }
+    let Some(name) = name else { return Ok((None, None, None)) };
+    let range = format!("HEAD...{full}");
+    let counts = git.run(&["rev-list", "--left-right", "--count", &range, "--"]).await?;
     let counts = counts.map(|(c, _)| String::from_utf8_lossy(&c).into_owned()).unwrap_or_default();
     let mut n = counts.split_whitespace().filter_map(|x| x.parse().ok());
     Ok((Some(name), n.next(), n.next()))
+}
+
+/// The branch of the remote's that a branch is sent to: the one it follows, or its own name.
+async fn sent_to(git: &Git, on: &str) -> Result<String, WireError> {
+    let merge = git.run(&["config", "--get", &format!("branch.{on}.merge")]).await?;
+    Ok(merge
+        .map(|(m, _)| {
+            String::from_utf8_lossy(&m).trim().trim_start_matches("refs/heads/").to_owned()
+        })
+        .filter(|b| revision(b).is_ok())
+        .unwrap_or_else(|| on.to_owned()))
 }
 
 /// The unit separators git is asked to put between fields and commits.
@@ -522,27 +617,55 @@ pub async fn show(
     })
 }
 
-/// Branches, its own first and then the remotes'.
+/// Branches, its own first and then the remotes', each the latest first.
 pub async fn branches(
     agents: &std::sync::Arc<Agents>,
     session: &SessionId,
     workspace: String,
     repository: Option<String>,
-) -> Result<Vec<String>, WireError> {
+) -> Result<Vec<Branch>, WireError> {
     let Some(git) = looking_at(agents, session, workspace, repository).await? else {
         return Ok(Vec::new());
     };
-    let said = git
-        .run(&[
-            "for-each-ref",
-            "--format=%(refname:short)",
-            "--count=500",
-            "refs/heads",
-            "refs/remotes",
-        ])
-        .await?;
-    let said = said.map(|(s, _)| String::from_utf8_lossy(&s).into_owned()).unwrap_or_default();
-    Ok(said.lines().filter(|l| !l.is_empty() && !l.ends_with("/HEAD")).map(str::to_owned).collect())
+    let mut all = Vec::new();
+    for (place, remote) in [("refs/heads", false), ("refs/remotes", true)] {
+        let said = git
+            .run(&[
+                "for-each-ref",
+                "--sort=-committerdate",
+                "--format=%(refname)%1f%(HEAD)%1f%(upstream)%1f%(committerdate:unix)%1f%(symref)",
+                BRANCHES,
+                place,
+            ])
+            .await?;
+        let said = said.map(|(s, _)| String::from_utf8_lossy(&s).into_owned()).unwrap_or_default();
+        all.extend(said.lines().filter_map(|l| branch(l, place, remote)));
+    }
+    Ok(all)
+}
+
+/// Of each kind, at most.
+const BRANCHES: &str = "--count=500";
+
+fn branch(line: &str, place: &str, remote: bool) -> Option<Branch> {
+    let short = |r: &str| {
+        let r = r.strip_prefix("refs/heads/").or_else(|| r.strip_prefix("refs/remotes/"))?;
+        (!r.is_empty()).then(|| r.to_owned())
+    };
+    let mut f = line.split(FIELD);
+    let name = f.next()?.strip_prefix(place)?.strip_prefix('/')?.to_owned();
+    let (head, upstream, at, points) = (f.next()?, f.next()?, f.next()?, f.next()?);
+    // A remote's `HEAD` is another name of one of them.
+    if remote && !points.is_empty() {
+        return None;
+    }
+    Some(Branch {
+        name,
+        remote,
+        current: head == "*",
+        upstream: short(upstream),
+        at: at.parse().unwrap_or(0),
+    })
 }
 
 /// What git tracks in a folder, whatever it would ignore now. Nothing, where git has no say.
@@ -584,7 +707,7 @@ fn status(s: &[u8]) -> (Option<String>, Vec<Changed>, Vec<String>) {
         if xy[0] == b'?' {
             untracked.push(path.clone());
         }
-        files.push(Changed { path, what: what.into(), digest: None });
+        files.push(Changed { path, what: what.into(), digest: None, kept: None });
     }
     (branch, files, untracked)
 }
@@ -685,7 +808,12 @@ fn plain_line(s: &str, what: &str) -> Result<(), WireError> {
 /// A file as it is now, by the same digest as copies have: absent if there is none.
 fn digest_now(root: &Place, path: &str) -> Result<Option<String>, WireError> {
     let at = crate::files::below(root, path)?;
-    let spot = fs::find(std::slice::from_ref(root), &at).map_err(|e| bad(e.to_string()))?;
+    let spot = match fs::find(std::slice::from_ref(root), &at) {
+        Ok(s) => s,
+        // Its folder has gone with it.
+        Err(fs::FsError::Missing(_)) => return Ok(None),
+        Err(e) => return Err(bad(e.to_string())),
+    };
     if spot.place != at {
         return Err(bad(format!("{path} leads elsewhere")));
     }
@@ -694,6 +822,50 @@ fn digest_now(root: &Place, path: &str) -> Result<Option<String>, WireError> {
         Err(fs::FsError::Missing(_)) => Ok(None),
         Err(e) => Err(bad(e.to_string())),
     }
+}
+
+/// What is out: a branch, if one is, and the commit, if there is one yet.
+struct Out {
+    branch: Option<String>,
+    commit: Option<String>,
+}
+
+async fn out(git: &Git) -> Result<Out, WireError> {
+    let one = |r: Option<(Vec<u8>, bool)>| {
+        r.map(|(b, _)| String::from_utf8_lossy(&b).trim().to_owned()).filter(|b| !b.is_empty())
+    };
+    let branch = one(git.run(&["symbolic-ref", "--quiet", "--short", "HEAD"]).await?);
+    let commit = one(git.run(&["rev-parse", "--quiet", "--verify", "HEAD"]).await?);
+    Ok(Out { branch, commit })
+}
+
+/// The name of a branch that is to be made.
+pub fn branch_name(b: &str) -> Result<(), WireError> {
+    revision(b)?;
+    if b == "HEAD" || b.contains(['^', '~', '{', '}', '@']) {
+        return Err(bad("that is no name of a branch"));
+    }
+    Ok(())
+}
+
+/// Goes back to what was out before the new branch `b` was made, which has nothing of its own: only
+/// what `HEAD` names changes, no file and nothing that is staged. False if it could not.
+async fn undo_branch(git: &Git, was: &Out, b: &str) -> bool {
+    let full = was.branch.as_ref().map(|on| format!("refs/heads/{on}"));
+    let back = match (&full, &was.commit) {
+        (Some(on), _) => vec!["symbolic-ref", "HEAD", on],
+        (None, Some(c)) => vec!["update-ref", "--no-deref", "HEAD", c],
+        (None, None) => return false,
+    };
+    if !git.act(&back, Writes::Git, None).await.is_ok_and(|s| s.ok) {
+        return false;
+    }
+    // Only as long as it is where it was made.
+    if let Some(c) = &was.commit {
+        let new = format!("refs/heads/{b}");
+        let _ = git.act(&["update-ref", "-d", &new, c], Writes::Git, None).await;
+    }
+    true
 }
 
 /// A person's commit (decision 0018): the files they chose, as they saw them.
@@ -740,39 +912,60 @@ pub async fn commit(
             return Err(bad(format!("{} has changed since you saw it: look again", f.path)));
         }
     }
-    let on = git.run(&["rev-parse", "--abbrev-ref", "HEAD"]).await?;
-    let on = on.map(|(b, _)| String::from_utf8_lossy(&b).trim().to_owned()).unwrap_or_default();
+    let on = out(&git).await?;
     if let Some(b) = &branch {
-        revision(b)?;
-        if b.contains(['^', '~', '{', '}', '@']) {
-            return Err(bad("that is no name of a branch"));
-        }
+        branch_name(b)?;
         let made = git.act(&["switch", "-q", "-c", b], Writes::Git, None).await?;
         if !made.ok {
             return Err(bad(format!("the branch was not made: {}", made.err)));
         }
-    } else if !onto_default && default_branch(&git).await?.is_some_and(|d| d == on) {
+    } else if let Some(on) = &on.branch
+        && !onto_default
+        && default_branch(&git).await?.as_ref() == Some(on)
+    {
         return Err(bad(format!("{on} is the repository's own branch: say so, or name a new one")));
     }
-    // What git does not know yet is told to it first.
-    let tracked = tracked(&git.site).await?;
-    let fresh: Vec<&str> =
-        paths.iter().map(String::as_str).filter(|p| !tracked.iter().any(|t| t == p)).collect();
+    // What git does not know yet is told to it first. What is gone, and is not known any more
+    // (`git rm`), needs no telling.
+    let tracked: std::collections::HashSet<String> =
+        tracked(&git.site).await?.into_iter().collect();
+    let fresh: Vec<&str> = files
+        .iter()
+        .filter(|f| f.digest.is_some() && !tracked.contains(&f.path))
+        .map(|f| f.path.as_str())
+        .collect();
+    // What fails leaves nothing behind: neither what was staged for it nor the new branch.
+    let failed = async |staged: bool, words: String| {
+        if staged {
+            let mut args = vec!["--literal-pathspecs", "rm", "--cached", "-q", "-f", "--"];
+            args.extend(fresh.iter().copied());
+            let _ = git.act(&args, Writes::Git, None).await;
+        }
+        match &branch {
+            Some(b) if !undo_branch(&git, &on, b).await => {
+                bad(format!("{words}. The new branch {b} was made and is out"))
+            }
+            _ => bad(words),
+        }
+    };
     if !fresh.is_empty() {
-        let mut args = vec!["add", "--"];
+        // Names as they are, never patterns of git's.
+        let mut args = vec!["--literal-pathspecs", "add", "--"];
         args.extend(fresh.iter().copied());
         let added = git.act(&args, Writes::Git, None).await?;
         if !added.ok {
-            return Err(bad(format!("git did not take them: {}", added.err)));
+            return Err(failed(false, format!("git did not take them: {}", added.err)).await);
         }
     }
     let (n, e) = (format!("user.name={}", who.name), format!("user.email={}", who.email));
-    let mut args =
-        vec!["-c", &n, "-c", &e, "commit", "--only", "--no-verify", "-q", "-F", "-", "--"];
+    let mut args = vec!["--literal-pathspecs", "-c", &n, "-c", &e, "commit", "--only"];
+    args.extend(["--no-verify", "-q", "-F", "-", "--"]);
     args.extend(paths.iter().map(String::as_str));
     let done = git.act(&args, Writes::Git, Some(message.as_bytes())).await?;
     if !done.ok {
-        return Err(bad(format!("nothing was committed: {}", done.err)));
+        // What it has to say of that is on the output that is not kept.
+        let why = if done.err.is_empty() { "none of it has changed" } else { &done.err };
+        return Err(failed(!fresh.is_empty(), format!("nothing was committed: {why}")).await);
     }
     let head = git.run(&["log", "-n1", "--no-color", FORMAT]).await?;
     let commit =
@@ -803,15 +996,17 @@ pub struct ForMessage {
     pub subjects: Vec<String>,
 }
 
+const KEPT: &str = "Axiom or the folder's rules keep it from agents";
+
 /// Why a file of the folder is not sent to a model: what Axiom or the folder's rules keep from
 /// agents, or what is protected (SI-11), which can hold what signs someone in. `None`: it may be.
-fn not_sent(site: &Site, path: &str, at: &Place) -> Option<String> {
+pub fn not_sent(site: &Site, path: &str, at: &Place) -> Option<String> {
     // Of its names below the folder: what the folder is in is not the person's choice here.
     let protected = path.split(['/', '\\']).find_map(axiom_policy::paths::protected_name);
     if let Some(why) = protected {
         return Some(format!("it is protected: {why}"));
     }
-    (!site.reads(at)).then(|| "Axiom or the folder's rules keep it from agents".to_owned())
+    (!site.reads(at)).then(|| KEPT.to_owned())
 }
 
 /// The diff of the files a person chose, each as they saw it, and the last subjects, for a model
@@ -827,14 +1022,11 @@ pub async fn for_message(
         return Err(bad(format!("choose between 1 and {FILES} files")));
     }
     // A repository inside the folder is held to the folder's rules as well as to its own.
-    let top = match repository.as_deref() {
-        Some(r) if !r.is_empty() => {
-            let (a, w) = (agents.clone(), workspace.clone());
-            let id = AgentId(format!("git_{}", session.0));
-            let site = tokio::task::spawn_blocking(move || a.looking(&w, &id));
-            Some(site.await.map_err(|e| bad(e.to_string()))??)
-        }
-        _ => None,
+    let top = {
+        let (a, w) = (agents.clone(), workspace.clone());
+        let id = AgentId(format!("git_{}", session.0));
+        let site = tokio::task::spawn_blocking(move || a.looking(&w, &id));
+        site.await.map_err(|e| bad(e.to_string()))??
     };
     let Some(git) = looking_at(agents, session, workspace, repository).await? else {
         return Err(bad("the folder is not a git repository"));
@@ -852,10 +1044,7 @@ pub async fn for_message(
             return Err(bad(format!("{} has changed since you saw it: look again", f.path)));
         }
         let at = crate::files::below(&root, &f.path)?;
-        let kept = || {
-            let folder = top.as_ref().is_some_and(|t| !t.reads(&at));
-            folder.then(|| "Axiom or the folder's rules keep it from agents".to_owned())
-        };
+        let kept = || (!top.reads(&at)).then(|| KEPT.to_owned());
         match not_sent(&git.site, &f.path, &at).or_else(kept) {
             Some(why) => left.push(NotSent { path: f.path.clone(), why }),
             None => sent.push(f.path.clone()),
@@ -962,7 +1151,7 @@ fn only(diff: &[u8], files: &[String]) -> (Vec<u8>, bool) {
     (out, exact)
 }
 
-/// The remote a branch talks to (its own, or `origin`), with its address.
+/// The remote a branch talks to, with its address: its own, or `origin`, or the only one there is.
 async fn remote_of(
     git: &Git,
     branch: Option<&str>,
@@ -976,7 +1165,18 @@ async fn remote_of(
         }
         _ => None,
     };
-    let remote = named.unwrap_or_else(|| "origin".into());
+    let remote = match named {
+        Some(r) => r,
+        None => {
+            let all = git.run(&["remote"]).await?.map(|(r, _)| r).unwrap_or_default();
+            let all = String::from_utf8_lossy(&all).into_owned();
+            let mut names = all.lines();
+            match (names.next(), names.next()) {
+                (Some(only), None) => only.to_owned(),
+                _ => "origin".into(),
+            }
+        }
+    };
     if revision(&remote).is_err() {
         return Ok(None);
     }
@@ -1030,8 +1230,11 @@ fn key_may(key: &str) -> bool {
 /// The repository's own configuration, as git reads it without the person's or the system's:
 /// the first key that may not be there, if there is one.
 async fn config_refused(git: &Git) -> Result<Option<String>, WireError> {
+    // What cannot be read is not taken for nothing: a git before 2.26 does not know `--show-scope`.
     let Some((all, whole)) = git.run(&["config", "--list", "--show-scope", "-z"]).await? else {
-        return Ok(None);
+        return Err(bad(
+            "the repository's own configuration could not be read (git 2.26 or later is needed): push or pull in a terminal",
+        ));
     };
     if !whole {
         return Ok(Some("(more than can be read)".into()));
@@ -1061,10 +1264,42 @@ async fn config_refused(git: &Git) -> Result<Option<String>, WireError> {
     Ok(None)
 }
 
+/// What git that talks to a remote is started with.
+pub struct Outside {
+    pub env: Env,
+    /// Remotes that are folders of this computer are talked to. Only tests say so.
+    pub file: bool,
+}
+
+/// Whether git would talk to it over https or ssh, as git itself tells an address from a folder.
+fn far(url: &str) -> bool {
+    let host = |h: &str| !h.is_empty() && !h.starts_with('-') && !h.contains(char::is_whitespace);
+    if url.contains("::") || url.chars().any(char::is_control) {
+        return false;
+    }
+    for s in ["https://", "ssh://"] {
+        if let Some(rest) = url.strip_prefix(s) {
+            return host(rest.split('/').next().unwrap_or_default());
+        }
+    }
+    // `[user@]host:path`: a colon before any slash. A letter alone would be a drive.
+    match url.split_once(':') {
+        Some((h, path)) if !h.contains(['/', '\\']) && !path.starts_with("//") => {
+            let name = h.rsplit('@').next().unwrap_or_default();
+            host(h) && host(name) && name.len() > 1
+        }
+        _ => false,
+    }
+}
+
 impl Git {
     /// Runs git outside the sandbox as the person's own act, to talk to a remote with their own
     /// credentials (decision 0018): no hooks, no programs of the repository's, asks nobody.
-    async fn outside(&self, args: &[&str], env: Env) -> Result<Said, WireError> {
+    async fn outside(&self, args: &[&str], out: Outside) -> Result<Said, WireError> {
+        // Said of each, so that the person's own configuration does not let in another either. A
+        // folder as a remote would have git run that repository's own hooks here (SI-6).
+        let file =
+            if out.file { "protocol.file.allow=always" } else { "protocol.file.allow=never" };
         let first = [
             "--no-pager",
             "-c",
@@ -1078,7 +1313,13 @@ impl Git {
             "-c",
             "protocol.ssh.allow=always",
             "-c",
-            "protocol.file.allow=always",
+            "protocol.ext.allow=never",
+            "-c",
+            "protocol.git.allow=never",
+            "-c",
+            "protocol.http.allow=never",
+            "-c",
+            file,
             "-c",
             "submodule.recurse=false",
             "-c",
@@ -1088,7 +1329,7 @@ impl Git {
             program: self.program.clone(),
             args: first.iter().chain(args).map(|a| (*a).to_owned()).collect(),
             cwd: self.site.workspace.clone(),
-            env,
+            env: out.env,
             stdin: false,
             contain: Contain::None(axiom_policy::Unsandboxed::persons(
                 axiom_policy::PersonsOwn::Remote,
@@ -1126,26 +1367,46 @@ impl Git {
 
 /// Where a push or a pull goes: the remote, its address, the branch that is out and the one it
 /// is sent to or taken from. Refused if the repository's configuration holds what may run.
-async fn talking(git: &Git) -> Result<(String, String, String, String), WireError> {
+async fn talking(git: &Git, file: bool) -> Result<(String, String, String, String), WireError> {
+    let on = out(git).await?.branch;
+    let on = on.filter(|b| revision(b).is_ok()).ok_or_else(|| bad("no branch is out"))?;
+    let (remote, url) = remote_for(git, Some(&on), file).await?;
+    let to = sent_to(git, &on).await?;
+    Ok((remote, url, on, to))
+}
+
+/// The remote that is talked to, with its address. Refused if the repository's configuration holds
+/// what may run, or an address that is not far away.
+async fn remote_for(
+    git: &Git,
+    on: Option<&str>,
+    file: bool,
+) -> Result<(String, String), WireError> {
     if let Some(k) = config_refused(git).await? {
         return Err(bad(format!(
             "the repository's own configuration says {k}, which Axiom does not run with your credentials: push or pull in a terminal"
         )));
     }
-    let on = git.run(&["symbolic-ref", "--quiet", "--short", "HEAD"]).await?;
-    let on = on.map(|(b, _)| String::from_utf8_lossy(&b).trim().to_owned());
-    let on = on.filter(|b| revision(b).is_ok()).ok_or_else(|| bad("no branch is out"))?;
     let (remote, url) =
-        remote_of(git, Some(&on)).await?.ok_or_else(|| bad("the repository has no remote"))?;
+        remote_of(git, on).await?.ok_or_else(|| bad("the repository has no remote"))?;
     let url = url.unwrap_or_default();
-    let merge = git.run(&["config", "--get", &format!("branch.{on}.merge")]).await?;
-    let to = merge
-        .map(|(m, _)| {
-            String::from_utf8_lossy(&m).trim().trim_start_matches("refs/heads/").to_owned()
-        })
-        .filter(|b| revision(b).is_ok())
-        .unwrap_or_else(|| on.clone());
-    Ok((remote, url, on, to))
+    if !file {
+        for k in ["url", "pushurl"] {
+            let k = format!("remote.{remote}.{k}");
+            let Some((all, _)) = git.run(&["config", "--get-all", "-z", &k]).await? else {
+                continue;
+            };
+            for u in all.split(|b| *b == 0).filter(|u| !u.is_empty()) {
+                let u = String::from_utf8_lossy(u);
+                if !far(&u) {
+                    return Err(bad(format!(
+                        "{remote} is at {u}, and Axiom talks to a remote over https or ssh only: push or pull in a terminal"
+                    )));
+                }
+            }
+        }
+    }
+    Ok((remote, url))
 }
 
 /// What a person's push or pull is told to do, for the record before it is done.
@@ -1154,12 +1415,43 @@ pub async fn remote_words(
     session: &SessionId,
     workspace: String,
     repository: Option<String>,
+    out: &Outside,
 ) -> Result<String, WireError> {
     let Some(git) = looking_at(agents, session, workspace, repository).await? else {
         return Err(bad("the folder is not a git repository"));
     };
-    let (remote, url, on, to) = talking(&git).await?;
+    let (remote, url, on, to) = talking(&git, out.file).await?;
     Ok(format!("{on} to {to} of {remote} ({url})"))
+}
+
+/// The branch that is out, and how it stands at its remote.
+pub struct Sent {
+    pub on: String,
+    /// The branch of the remote's it is sent to.
+    pub to: String,
+    pub remote: String,
+    pub url: String,
+    /// So many of its commits are not there, as far as is known here; none if it is not there.
+    pub ahead: Option<u32>,
+}
+
+/// Nothing is asked of the remote for it.
+pub async fn sent(
+    agents: &std::sync::Arc<Agents>,
+    session: &SessionId,
+    workspace: String,
+    repository: Option<String>,
+) -> Result<Sent, WireError> {
+    let Some(git) = looking_at(agents, session, workspace, repository).await? else {
+        return Err(bad("the folder is not a git repository"));
+    };
+    let on = out(&git).await?.branch;
+    let on = on.filter(|b| revision(b).is_ok()).ok_or_else(|| bad("no branch is out"))?;
+    let (remote, url) =
+        remote_of(&git, Some(&on)).await?.ok_or_else(|| bad("the repository has no remote"))?;
+    let to = sent_to(&git, &on).await?;
+    let (_, ahead, _) = upstream(&git, Some(&on), Some(&remote)).await?;
+    Ok(Sent { on, to, remote, url: url.unwrap_or_default(), ahead })
 }
 
 /// Sends the branch that is out, as a fast-forward only.
@@ -1168,15 +1460,15 @@ pub async fn push(
     session: &SessionId,
     workspace: String,
     repository: Option<String>,
-    env: Env,
+    out: Outside,
 ) -> Result<String, WireError> {
     let Some(git) = looking_at(agents, session, workspace, repository).await? else {
         return Err(bad("the folder is not a git repository"));
     };
-    let (remote, _, on, to) = talking(&git).await?;
+    let (remote, _, on, to) = talking(&git, out.file).await?;
     let spec = format!("refs/heads/{on}:refs/heads/{to}");
     let said = git
-        .outside(&["push", "--no-recurse-submodules", "--porcelain", "--", &remote, &spec], env)
+        .outside(&["push", "--no-recurse-submodules", "--porcelain", "--", &remote, &spec], out)
         .await?;
     if !said.ok {
         return Err(bad(format!("it was not pushed: {}", said.err)));
@@ -1184,39 +1476,218 @@ pub async fn push(
     Ok(format!("{on} is on {remote} as {to}"))
 }
 
-/// Takes what the remote has of the branch that is followed, as a fast-forward only. What would
-/// change a protected name is refused before anything changes.
+/// Refused if what is out and `to` differ in a protected name: the sandbox would stop git half done.
+/// What cannot be compared is refused too.
+async fn leaves_protected(git: &Git, to: &str, act: &str) -> Result<(), WireError> {
+    let from = out(git).await?.commit.unwrap_or_else(|| NOTHING.into());
+    let args = ["diff", "--name-only", "-z", "--no-renames", "--end-of-options", &from, to, "--"];
+    let names = match git.run_to(&args, TRACKED).await? {
+        Some((names, true)) => names,
+        _ => return Err(bad(format!("git did not say what would change: {act} in a terminal"))),
+    };
+    for n in names.split(|b| *b == 0).filter(|n| !n.is_empty()) {
+        let n = String::from_utf8_lossy(n);
+        if n.split('/').any(|c| axiom_policy::paths::protected_name(c).is_some()) {
+            return Err(bad(format!(
+                "it would change {n}, which Axiom does not write: {act} in a terminal"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Which remote a person's fetch asks, for the record before it is done.
+pub async fn fetch_words(
+    agents: &std::sync::Arc<Agents>,
+    session: &SessionId,
+    workspace: String,
+    repository: Option<String>,
+    out: &Outside,
+) -> Result<String, WireError> {
+    let Some(git) = looking_at(agents, session, workspace, repository).await? else {
+        return Err(bad("the folder is not a git repository"));
+    };
+    let on = self::out(&git).await?.branch;
+    let (remote, url) = remote_for(&git, on.as_deref(), out.file).await?;
+    Ok(format!("{remote} ({url})"))
+}
+
+/// Asks the remote of the branch that is out what it has. Only what is known of its branches changes.
+pub async fn fetch(
+    agents: &std::sync::Arc<Agents>,
+    session: &SessionId,
+    workspace: String,
+    repository: Option<String>,
+    out: Outside,
+) -> Result<String, WireError> {
+    let Some(git) = looking_at(agents, session, workspace, repository).await? else {
+        return Err(bad("the folder is not a git repository"));
+    };
+    let on = self::out(&git).await?.branch;
+    let (remote, _) = remote_for(&git, on.as_deref(), out.file).await?;
+    let spec = format!("+refs/heads/*:refs/remotes/{remote}/*");
+    let said = git
+        .outside(&["fetch", "--no-recurse-submodules", "--no-tags", "--", &remote, &spec], out)
+        .await?;
+    if !said.ok {
+        return Err(bad(format!("nothing was fetched: {}", said.err)));
+    }
+    Ok(format!("{remote} was asked, and what it has is known"))
+}
+
+/// Which branch a person wants out.
+pub struct Switch {
+    pub branch: String,
+    /// It is a new one.
+    pub create: bool,
+    /// Of a new one: from what. From what is out otherwise.
+    pub from: Option<String>,
+}
+
+impl Switch {
+    /// Its names are names: never what git would take for an option.
+    pub fn check(&self) -> Result<(), WireError> {
+        if self.create {
+            branch_name(&self.branch)?;
+            return self.from.as_deref().map(revision).transpose().map(drop);
+        }
+        let b = &self.branch;
+        // It must be there already, by exactly this name, which can hold more than one made here.
+        if b.is_empty() || b.len() > 200 || b.starts_with('-') || b.chars().any(char::is_control) {
+            return Err(bad("that is no name of a branch"));
+        }
+        if self.from.is_some() {
+            return Err(bad("only a new branch is made from something"));
+        }
+        Ok(())
+    }
+}
+
+/// Has another branch out (decision 0018): never with force, and never over what is not committed.
+pub async fn switch(
+    agents: &std::sync::Arc<Agents>,
+    session: &SessionId,
+    workspace: String,
+    repository: Option<String>,
+    to: Switch,
+) -> Result<Switched, WireError> {
+    to.check()?;
+    let Some(git) = looking_at(agents, session, workspace, repository).await? else {
+        return Err(bad("the folder is not a git repository"));
+    };
+    let there = async |r: &str| {
+        Ok::<_, WireError>(git.run(&["show-ref", "--verify", "--quiet", r]).await?.is_some())
+    };
+    let b = to.branch.as_str();
+    let Switch { create, from, .. } = &to;
+    // What is made, from what; and what is said of it.
+    let (name, new, said) = if *create {
+        if there(&format!("refs/heads/{b}")).await? {
+            return Err(bad(format!("there is a branch {b} already")));
+        }
+        let from = from.as_deref();
+        let said = from.map_or_else(|| "what was out".to_owned(), str::to_owned);
+        (b.to_owned(), Some(from.unwrap_or("HEAD").to_owned()), format!("{b} is new, from {said}"))
+    } else if there(&format!("refs/heads/{b}")).await? {
+        (b.to_owned(), None, format!("{b} is out"))
+    } else if there(&format!("refs/remotes/{b}")).await? {
+        let remotes = git.run(&["remote"]).await?.map(|(r, _)| r).unwrap_or_default();
+        let remotes = String::from_utf8_lossy(&remotes).into_owned();
+        let own = remotes
+            .lines()
+            .filter_map(|r| b.strip_prefix(r)?.strip_prefix('/'))
+            .min_by_key(|n| n.len())
+            .filter(|n| !n.is_empty() && !n.starts_with('-') && *n != "HEAD")
+            .ok_or_else(|| bad(format!("{b} is of no remote that is here")))?
+            .to_owned();
+        if there(&format!("refs/heads/{own}")).await? {
+            let said = format!("{own} was here already, and is out");
+            (own, None, said)
+        } else {
+            let said = format!("{own} is new, from {b}");
+            (own, Some(format!("refs/remotes/{b}")), said)
+        }
+    } else {
+        return Err(bad(format!("there is no branch {b}")));
+    };
+    let target = new.clone().unwrap_or_else(|| format!("refs/heads/{name}"));
+    let commit = format!("{target}^{{commit}}");
+    // A repository without a commit has nothing to differ from.
+    let known = ["rev-parse", "--quiet", "--verify", "--end-of-options", &commit];
+    match git.run(&known).await? {
+        Some(_) => leaves_protected(&git, &target, "switch").await?,
+        None if new.as_deref() == Some("HEAD") => {}
+        None => return Err(bad(format!("{target} is not known to this repository"))),
+    }
+    // Nothing of `.git/config` can be written here, so what it follows is not: see `upstream`.
+    let mut args = vec!["switch", "--no-guess", "-q"];
+    match &new {
+        Some(from) if from == "HEAD" => args.extend(["--no-track", "-c", &name]),
+        Some(from) => args.extend(["--no-track", "-c", &name, from]),
+        None => args.extend(["--", &name]),
+    }
+    let done = git.act(&args, Writes::Folder, None).await?;
+    if !done.ok {
+        return Err(bad(match lost(&done.err) {
+            Some(files) => format!(
+                "what is not committed in {files} would be lost: commit it first, on a new branch if it does not belong here"
+            ),
+            None => format!("{name} is not out: {}", done.err),
+        }));
+    }
+    Ok(Switched { branch: name, said })
+}
+
+/// The files git names when it will not write over what is not committed.
+fn lost(err: &str) -> Option<String> {
+    if !err.contains("would be overwritten") && !err.contains("would be removed") {
+        return None;
+    }
+    let all: Vec<&str> = err.lines().filter_map(|l| l.strip_prefix('\t')).collect();
+    let more = if all.len() > 5 { format!(" and {} more", all.len() - 5) } else { String::new() };
+    let named: Vec<&str> = all.iter().take(5).copied().collect();
+    (!named.is_empty()).then(|| named.join(", ") + &more)
+}
+
+/// Asks the remote for the branch that is followed. Nothing of the folder changes yet.
+pub async fn ask_for(
+    agents: &std::sync::Arc<Agents>,
+    session: &SessionId,
+    workspace: String,
+    repository: Option<String>,
+    out: Outside,
+) -> Result<(), WireError> {
+    let Some(git) = looking_at(agents, session, workspace, repository).await? else {
+        return Err(bad("the folder is not a git repository"));
+    };
+    let (remote, _, _, to) = talking(&git, out.file).await?;
+    let spec = format!("refs/heads/{to}:refs/remotes/{remote}/{to}");
+    let said = git
+        .outside(&["fetch", "--no-recurse-submodules", "--no-tags", "--", &remote, &spec], out)
+        .await?;
+    if !said.ok {
+        return Err(bad(format!("nothing was fetched: {}", said.err)));
+    }
+    Ok(())
+}
+
+/// Goes on to what [`ask_for`] brought, as a fast-forward only. What would change a protected name is
+/// refused before anything changes.
 pub async fn pull(
     agents: &std::sync::Arc<Agents>,
     session: &SessionId,
     workspace: String,
     repository: Option<String>,
-    env: Env,
 ) -> Result<String, WireError> {
     let Some(git) = looking_at(agents, session, workspace, repository).await? else {
         return Err(bad("the folder is not a git repository"));
     };
-    let (remote, _, on, to) = talking(&git).await?;
-    let spec = format!("refs/heads/{to}:refs/remotes/{remote}/{to}");
-    let said = git
-        .outside(&["fetch", "--no-recurse-submodules", "--no-tags", "--", &remote, &spec], env)
-        .await?;
-    if !said.ok {
-        return Err(bad(format!("nothing was fetched: {}", said.err)));
-    }
+    let on = out(&git).await?.branch.ok_or_else(|| bad("no branch is out"))?;
+    let (remote, _) =
+        remote_of(&git, Some(&on)).await?.ok_or_else(|| bad("the repository has no remote"))?;
+    let to = sent_to(&git, &on).await?;
     let theirs = format!("refs/remotes/{remote}/{to}");
-    let names = git
-        .run_to(&["diff", "--name-only", "-z", "--no-renames", "HEAD", &theirs, "--"], TRACKED)
-        .await?;
-    let names = names.map(|(n, _)| n).unwrap_or_default();
-    for n in names.split(|b| *b == 0).filter(|n| !n.is_empty()) {
-        let n = String::from_utf8_lossy(n);
-        if n.split('/').any(|c| axiom_policy::paths::protected_name(c).is_some()) {
-            return Err(bad(format!(
-                "it would change {n}, which Axiom does not write: pull in a terminal"
-            )));
-        }
-    }
+    leaves_protected(&git, &theirs, "pull").await?;
     let merged =
         git.act(&["merge", "--ff-only", "--no-edit", "-q", &theirs], Writes::Folder, None).await?;
     if !merged.ok {
@@ -1228,6 +1699,45 @@ pub async fn pull(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A git before 2.26 knows no `--show-scope`. That is no leave to run what a repository says.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_configuration_that_cannot_be_read_refuses() {
+        use axiom_policy::{Access, Keep, Policy, Reach};
+        let d = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("a folder");
+        let root = std::fs::canonicalize(d.path()).expect("a folder");
+        let place = |p: &std::path::Path| Place::new(p).expect("a place");
+        let (work, scratch) = (root.join("w"), root.join("s"));
+        for d in [&work, &scratch] {
+            std::fs::create_dir(d).expect("made");
+        }
+        let old = work.join("git");
+        let script = "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --show-scope ] && { echo \"error: unknown option\" >&2; exit 129; }; done\necho ok\n";
+        std::fs::write(&old, script).expect("written");
+        std::fs::set_permissions(&old, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("runs");
+        let home = place(&root.join("home"));
+        let (path, system) = axiom_tools::system(&home);
+        let caps =
+            Caps { read: Reach::of([place(&work), place(&scratch)]), run: true, ..Caps::default() };
+        let site = Site {
+            workspace: place(&work),
+            caps,
+            keep: Keep::new(home, vec![]),
+            access: Access::Read,
+            policy: Policy::default(),
+            system,
+            scratch: place(&scratch),
+            path,
+            chain: vec![],
+        };
+        let git = Git { program: place(&old), site };
+        assert!(git.run(&["status"]).await.expect("it runs").is_some(), "the stand-in runs");
+        let e = config_refused(&git).await.expect_err("not known is not nothing");
+        assert!(e.message.contains("could not be read"), "{e:?}");
+        assert!(talking(&git, false).await.is_err());
+    }
 
     /// Only the parts of exactly the chosen files, by the names git writes without quotes.
     #[test]
@@ -1243,6 +1753,23 @@ mod tests {
         // A byte that is no UTF-8 is not the character that stands for it when it is read.
         let odd = b"diff --git a\xff a\xff\n+secret\n".to_vec();
         assert_eq!(only(&odd, &chosen(&["a\u{fffd}"])), (Vec::new(), false));
+    }
+
+    #[test]
+    fn what_git_will_not_write_over() {
+        let e = "error: Your local changes to the following files would be overwritten by checkout:\n\ta.txt\n\tb c\nPlease commit your changes or stash them before you switch branches.\nAborting";
+        assert_eq!(lost(e).as_deref(), Some("a.txt, b c"));
+        assert_eq!(lost("fatal: a.txt"), None);
+    }
+
+    #[test]
+    fn a_line_of_a_branch() {
+        let l = "refs/heads/a/b\u{1f}*\u{1f}refs/remotes/origin/a/b\u{1f}17\u{1f}";
+        let b = branch(l, "refs/heads", false).expect("one");
+        assert_eq!((b.name.as_str(), b.upstream.as_deref()), ("a/b", Some("origin/a/b")));
+        assert!(b.current && !b.remote && b.at == 17);
+        let head = "refs/remotes/origin/HEAD\u{1f} \u{1f}\u{1f}17\u{1f}refs/remotes/origin/main";
+        assert_eq!(branch(head, "refs/remotes", true), None);
     }
 
     #[test]
@@ -1274,6 +1801,42 @@ mod tests {
         }
         for no in ["-p", "--output=x", "a..b", "a b", "", "x;y", "$(x)", &"a".repeat(201)] {
             assert!(revision(no).is_err(), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_remote_is_far_away_or_not_talked_to() {
+        for ok in [
+            "https://example.com/a.git",
+            "https://me@example.com:8443/a",
+            "ssh://git@example.com:22/a.git",
+            "git@example.com:a/b.git",
+            "example.com:/srv/a.git",
+        ] {
+            assert!(far(ok), "{ok}");
+        }
+        for no in [
+            "",
+            "./evil.git",
+            "../evil.git",
+            "/srv/a.git",
+            "evil.git",
+            "./a:b",
+            "a/b:c",
+            "C:\\a",
+            "C:/a",
+            "file:///srv/a.git",
+            "http://example.com/a",
+            "git://example.com/a",
+            "HTTPS://example.com/a",
+            "https:///a",
+            "ssh://-oProxyCommand=x/a",
+            "-oProxyCommand=x:a",
+            "me@-oProxyCommand=x:a",
+            "ext::sh -c x",
+            "https://a\n/b",
+        ] {
+            assert!(!far(no), "{no}");
         }
     }
 

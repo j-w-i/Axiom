@@ -1,13 +1,21 @@
-//! The journal on two threads: one writes, one reads. Callers wait for the commit, or the page.
+//! The journal on three threads: one writes, one reads, one searches. Callers wait for the commit, or the page.
 
 use std::{
     path::Path,
     time::{Duration, Instant},
 };
 
-use axiom_journal::{Error, Journal, Reader, Result};
-use axiom_proto::{AgentId, Event, ItemId, RunId, SessionId, SessionInfo, limits};
-use tokio::sync::{mpsc, oneshot};
+use axiom_journal::{Error, Journal, LastRun, Reader, Result};
+use axiom_proto::{
+    AgentId, Arrange, Arranged, Before, Body, Event, ItemId, RunId, Searched, SessionId,
+    SessionInfo, UsageBy, UsageSum, limits,
+};
+use tokio::sync::{
+    mpsc::{self, error::TryRecvError},
+    oneshot,
+};
+
+use crate::log;
 
 /// An append waits with others and shares their commit.
 struct Append {
@@ -21,6 +29,7 @@ enum Job {
     Other(Write),
 }
 type Read = Box<dyn FnOnce(&Reader) + Send>;
+type Search = Box<dyn FnOnce(&mut Reader) + Send>;
 
 /// Most appends in one commit: bounds how long the first one waits.
 const GROUP: usize = 64;
@@ -29,21 +38,39 @@ const GROUP: usize = 64;
 const PATIENCE: Duration = Duration::from_secs(10);
 /// How often a write the system failed is tried again: seldom of use, so soon over.
 const TRIES: u32 = 3;
+/// Searches that wait for one another.
+const SEARCHES: usize = 16;
 
 #[derive(Clone)]
 pub struct Store {
     write: mpsc::Sender<Job>,
     read: mpsc::Sender<Read>,
+    search: mpsc::Sender<Search>,
 }
 
 impl Store {
     pub fn start(mut j: Journal, path: &Path) -> Result<Self> {
         let reader = Reader::open(path)?;
+        let mut searcher = Reader::open(path)?;
         j.hurry()?;
         let (write, mut rx) = mpsc::channel::<Job>(256);
         std::thread::Builder::new().name("journal".into()).spawn(move || {
             let mut outage = Outage::new(PATIENCE);
-            while let Some(job) = rx.blocking_recv() {
+            // What was said before there was an index is read while there is nothing else to do.
+            let mut older = true;
+            loop {
+                let job = match rx.try_recv() {
+                    Ok(job) => job,
+                    Err(TryRecvError::Disconnected) => break,
+                    Err(TryRecvError::Empty) if older => {
+                        older = more(&mut j);
+                        continue;
+                    }
+                    Err(TryRecvError::Empty) => match rx.blocking_recv() {
+                        Some(job) => job,
+                        None => break,
+                    },
+                };
                 let (group, other) = gather(job, &mut rx);
                 commit(&mut j, &mut outage, group);
                 if let Some(f) = other {
@@ -57,7 +84,14 @@ impl Store {
                 f(&reader);
             }
         })?;
-        Ok(Self { write, read })
+        // A search takes a while, and opening a session does not wait for it.
+        let (search, mut rx) = mpsc::channel::<Search>(SEARCHES);
+        std::thread::Builder::new().name("journal search".into()).spawn(move || {
+            while let Some(f) = rx.blocking_recv() {
+                f(&mut searcher);
+            }
+        })?;
+        Ok(Self { write, read, search })
     }
 
     async fn write<T: Send + 'static>(
@@ -85,6 +119,18 @@ impl Store {
         rx.await.map_err(|_| stopped())?
     }
 
+    /// What was called or said so. Nothing is looked for that nobody waits for any more.
+    pub async fn search(&self, words: String, limit: usize) -> Result<Searched> {
+        let (tx, rx) = oneshot::channel();
+        let job: Search = Box::new(move |r| {
+            if !tx.is_closed() {
+                let _ = tx.send(r.search(&words, limit));
+            }
+        });
+        self.search.send(job).await.map_err(|_| stopped())?;
+        rx.await.map_err(|_| stopped())?
+    }
+
     /// Answers once the events are committed.
     pub async fn append(&self, id: SessionId, events: Vec<Event>) -> Result<()> {
         let (done, rx) = oneshot::channel();
@@ -100,6 +146,16 @@ impl Store {
         at: u64,
     ) -> Result<()> {
         self.write(move |j| j.create(&id, &title, workspace.as_deref(), at).map(drop)).await
+    }
+    /// A session with all of what was said in it, at once. False: there is one of that name.
+    pub async fn bring(
+        &self,
+        id: SessionId,
+        events: Vec<Event>,
+        agent: AgentId,
+        setup: String,
+    ) -> Result<bool> {
+        self.write(move |j| j.bring(&id, &events, &agent, &setup)).await
     }
     /// Where a session's history ends, after ending what its last writer left open. The caller
     /// knows that it has no writer now.
@@ -124,11 +180,56 @@ impl Store {
     pub async fn session(&self, id: SessionId) -> Result<Option<SessionInfo>> {
         self.read_with(move |r| r.session(&id)).await
     }
+    /// How each was before, and how it is now.
+    #[allow(clippy::type_complexity)]
+    pub async fn arrange(
+        &self,
+        ids: Vec<SessionId>,
+        act: Arrange,
+        at: u64,
+    ) -> Result<(Vec<Before>, Vec<(SessionId, Arranged)>)> {
+        self.write(move |j| {
+            let before = j.arrange(&ids, &act, at)?;
+            let mut now = Vec::with_capacity(before.len());
+            for b in &before {
+                let s = j.session(&b.session)?;
+                now.push((b.session.clone(), s.map(|s| s.arranged).unwrap_or_default()));
+            }
+            Ok((before, now))
+        })
+        .await
+    }
+    /// Deletes what the journal has of a session, if it is called so: whose things are left.
+    pub async fn erase(&self, id: SessionId, title: String, at: u64) -> Result<Vec<AgentId>> {
+        self.write(move |j| j.erase(&id, &title, at)).await
+    }
+    pub async fn settle(&self) -> Result<bool> {
+        self.write(Journal::settle).await
+    }
+    pub async fn cleaned(&self, id: SessionId) -> Result<()> {
+        self.write(move |j| j.cleaned(&id)).await
+    }
+    /// The deleted sessions of which something is left, and their agents.
+    pub async fn gone(&self) -> Result<Vec<(SessionId, Vec<AgentId>)>> {
+        self.read_with(Reader::gone).await
+    }
     pub async fn put_agent(&self, id: SessionId, agent: AgentId, setup: String) -> Result<()> {
         self.write(move |j| j.put_agent(&id, &agent, &setup)).await
     }
     pub async fn agents(&self, id: SessionId) -> Result<Vec<(AgentId, String)>> {
         self.read_with(move |r| r.agents(&id)).await
+    }
+    /// What `pick` makes of how agents are set up, in all sessions.
+    pub async fn setups<T: Send + 'static>(
+        &self,
+        pick: impl Fn(&str) -> Option<T> + Send + 'static,
+    ) -> Result<Vec<(T, SessionId)>> {
+        self.read_with(move |r| {
+            let mut out = Vec::new();
+            r.setups(|id, setup| out.extend(pick(setup).map(|t| (t, id))))?;
+            Ok(out)
+        })
+        .await
     }
     pub async fn remove_agent(&self, id: SessionId, agent: AgentId) -> Result<()> {
         self.write(move |j| j.remove_agent(&id, &agent)).await
@@ -147,8 +248,33 @@ impl Store {
         id: SessionId,
         agent: AgentId,
         items: Vec<ItemId>,
-    ) -> Result<Vec<ItemId>> {
+    ) -> Result<Vec<(u64, ItemId)>> {
         self.write(move |j| j.heard(&id, &agent, &items)).await
+    }
+    pub async fn unheard(
+        &self,
+        id: SessionId,
+        agent: AgentId,
+        items: Vec<(u64, ItemId, String)>,
+    ) -> Result<()> {
+        self.write(move |j| j.unheard(&id, &agent, &items)).await
+    }
+    pub async fn take_back(
+        &self,
+        id: SessionId,
+        agent: AgentId,
+        item: ItemId,
+    ) -> Result<Option<String>> {
+        self.write(move |j| j.take_back(&id, &agent, &item)).await
+    }
+    pub async fn last_with(
+        &self,
+        id: SessionId,
+        words: String,
+        among: u32,
+        most: u32,
+    ) -> Result<Vec<Body>> {
+        self.read_with(move |r| r.last_with(&id, &words, among, most)).await
     }
     pub async fn put_frames(
         &self,
@@ -162,11 +288,11 @@ impl Store {
         &self,
         id: SessionId,
         agent: AgentId,
-        kind: &'static str,
+        kind: String,
         words: String,
         at: u64,
     ) -> Result<()> {
-        self.write(move |j| j.put_unseen(&id, &agent, kind, &words, at)).await
+        self.write(move |j| j.put_unseen(&id, &agent, &kind, &words, at)).await
     }
     pub async fn drop_unseen(&self, id: SessionId, agent: AgentId) -> Result<()> {
         self.write(move |j| j.drop_unseen(&id, &agent)).await
@@ -207,8 +333,23 @@ impl Store {
     ) -> Result<Vec<(RunId, AgentId, Option<String>)>> {
         self.read_with(move |r| r.owed(&id, &parent)).await
     }
+    pub async fn last_run(&self, id: SessionId, agent: AgentId) -> Result<Option<LastRun>> {
+        self.read_with(move |r| r.last_run(&id, &agent)).await
+    }
     pub async fn finished(&self, id: SessionId, agent: AgentId) -> Result<Option<String>> {
         self.read_with(move |r| r.finished(&id, &agent)).await
+    }
+    pub async fn old(&self, since: u64) -> Result<Vec<SessionId>> {
+        self.read_with(move |r| r.old(since)).await
+    }
+    pub async fn aside_by(&self, ids: Vec<SessionId>, why: String, at: u64) -> Result<Vec<Before>> {
+        self.write(move |j| j.aside_by(&ids, &why, at)).await
+    }
+    pub async fn all_finished(&self, id: SessionId) -> Result<Vec<(AgentId, String)>> {
+        self.read_with(move |r| r.all_finished(&id)).await
+    }
+    pub async fn ended(&self, id: SessionId, run: RunId) -> Result<Option<u64>> {
+        self.read_with(move |r| r.ended(&id, &run)).await
     }
     pub async fn pending(&self, id: SessionId, agent: AgentId) -> Result<Vec<(ItemId, String)>> {
         self.read_with(move |r| r.pending(&id, &agent)).await
@@ -222,10 +363,42 @@ impl Store {
     pub async fn audit(&self, after: u64, most: u32) -> Result<Vec<String>> {
         self.read_with(move |r| r.audit(after, most)).await
     }
+    /// How many sessions there are, and the schema.
+    pub async fn stand(&self) -> Result<(u64, i64)> {
+        self.read_with(|r| r.stand()).await
+    }
+    pub async fn used(&self, from: u64, to: u64, by: UsageBy, offset: i32) -> Result<UsageSum> {
+        self.read_with(move |r| r.used(from, to, by, offset)).await
+    }
+    pub async fn audit_of(
+        &self,
+        id: SessionId,
+        before: Option<u64>,
+        most: u32,
+    ) -> Result<Vec<String>> {
+        self.read_with(move |r| r.audit_of(&id, before, most)).await
+    }
 }
 
 fn stopped() -> Error {
     Error::Unavailable("journal: its thread has stopped".into())
+}
+
+/// Reads a little of what has no index yet. False: there is no more, or it cannot be read now; the
+/// next host goes on with it.
+fn more(j: &mut Journal) -> bool {
+    match j.index_more() {
+        Ok(more) => more,
+        // Another process holds the file for a moment.
+        Err(e) if e.busy() => {
+            std::thread::sleep(Duration::from_millis(20));
+            true
+        }
+        Err(e) => {
+            log::note(format!("what was said before cannot be read to be found: {e}"));
+            false
+        }
+    }
 }
 
 /// The appends that share the next commit, and what comes after them.
@@ -321,7 +494,7 @@ mod tests {
     use super::*;
 
     fn titled(seq: u64) -> Vec<Event> {
-        vec![Event { seq, at: 1, body: Body::SessionTitled { title: "x".into() } }]
+        vec![Event { seq, at: 1, body: Body::SessionTitled { title: "x".into(), person: false } }]
     }
     fn job(id: &SessionId, events: Vec<Event>) -> (Append, oneshot::Receiver<Result<()>>) {
         let (done, rx) = oneshot::channel();

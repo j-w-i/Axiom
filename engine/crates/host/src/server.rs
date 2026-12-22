@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io,
     path::PathBuf,
     pin::Pin,
@@ -23,23 +23,33 @@ use tokio::{
 
 use crate::{
     agents::{self, Agents, Apart, Finished, Holder, Setup, Spoken, Switch, Told},
-    catalogue, changes,
+    arranged::{self, Arranging, Now},
+    attachments, awake, catalogue, changes,
     connections::{Connections, MemoryVault, Vault},
     copies,
     faults::{Access, Faults},
-    files, log,
+    files, find,
+    import::{self, Of},
+    links, log,
     net::{self, Boxed, Listener},
     outbox::{Follower, Outbox},
     paths::{Lock, Paths, Same, private_dir, private_file},
     peers,
     programs::{Programs, Said},
-    replay,
+    prompts::{self, Before},
+    pulls, questions, quota, replay, report, repos,
     said::{self, Deed, Word},
+    schedules::{self, Schedules},
     session::{Joined, Opened, Refused, Say, Session, encode, lines},
     store::Store,
     texts::{self, Texts},
+    usage,
     waiting::{self, Waiting},
 };
+
+mod gone;
+mod told;
+mod work;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
@@ -80,6 +90,24 @@ pub struct Config {
     pub vault: Arc<dyn Vault>,
     /// The shell a person's terminals run; `None`: theirs, as `SHELL` says, if it is the system's.
     pub shell: Option<PathBuf>,
+    /// What time it is for schedules, and how often it is looked at: a computer that slept, or whose
+    /// clock was set, is noticed by that.
+    pub clock: Arc<dyn schedules::Clock>,
+    pub clock_every: Duration,
+
+    /// Git talks to remotes that are folders of this computer. For tests: such a remote's own hooks
+    /// run outside the sandbox (decision 0018).
+    pub folder_remotes: bool,
+
+    /// How long an agent waits in the tool `ask` for its answer, before it goes on without.
+    pub patience: Duration,
+
+    /// How the computer is kept awake.
+    pub awake: awake::How,
+
+    /// What says when a snoozed session is back, and how often it is asked at least.
+    pub now: Now,
+    pub snooze_look: Duration,
 }
 impl Config {
     pub fn new(paths: Paths) -> Self {
@@ -97,6 +125,13 @@ impl Config {
             bridge: None,
             vault: Arc::new(MemoryVault::default()),
             shell: None,
+            clock: Arc::new(schedules::SystemClock),
+            clock_every: Duration::from_secs(20),
+            folder_remotes: false,
+            patience: questions::PATIENCE,
+            awake: awake::How::default(),
+            now: Arc::new(now_ms),
+            snooze_look: Duration::from_secs(60),
         }
     }
 }
@@ -121,12 +156,14 @@ const AHEAD: usize = 64 * 1024;
 /// How long runs may take to say how they ended when the host stops. Logout allows little more.
 const ENDINGS: Duration = Duration::from_secs(10);
 
-struct State {
-    cfg: Config,
+pub(crate) struct State {
+    pub(crate) cfg: Config,
     token: String,
-    store: Store,
+    pub(crate) store: Store,
     faults: Arc<Faults>,
     waiting: Arc<Waiting>,
+    arranging: Arc<Arranging>,
+    begun: std::time::Instant,
     /// What the check after an unclean end found wrong with the journal's file.
     damaged: OnceLock<String>,
     sessions: Mutex<HashMap<SessionId, Arc<Slot>>>,
@@ -140,11 +177,15 @@ struct State {
     /// Connections end.
     over: watch::Sender<bool>,
     /// The folder a person asked for last in a terminal.
-    open: watch::Sender<String>,
-    agents: Arc<Agents>,
+    open: watch::Sender<(String, Option<Filled>)>,
+    pub(crate) agents: Arc<Agents>,
     /// What writes short texts (decision 0023).
     texts: Arc<Texts>,
     folders: crate::folders::Folders,
+    schedules: Arc<Schedules>,
+    pub(crate) links: crate::links::Links,
+    awake: awake::Keeper,
+    attachments: Arc<crate::attachments::Attachments>,
     #[cfg(unix)]
     terminals: crate::terminals::Terminals,
 }
@@ -155,6 +196,8 @@ type Slot = tokio::sync::Mutex<Option<Opened>>;
 struct Runs {
     closing: bool,
     live: HashMap<RunId, (SessionId, watch::Sender<bool>)>,
+    /// Sessions that are being deleted: nothing begins in them.
+    going: HashSet<SessionId>,
     /// What else is not to be ended in the middle.
     at_work: usize,
 }
@@ -170,6 +213,16 @@ impl State {
     }
     fn sessions(&self) -> MutexGuard<'_, HashMap<SessionId, Arc<Slot>>> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Seconds since it began, clients, and runs that are on.
+    pub(crate) fn counts(&self) -> (u64, u64, u64) {
+        let clients = CLIENTS - self.clients.available_permits();
+        (self.begun.elapsed().as_secs(), clients as u64, self.runs().live.len() as u64)
+    }
+    /// The sessions that cannot be read or written, and what is wrong with the journal's file.
+    pub(crate) fn wrong(&self) -> (Vec<Fault>, Option<String>) {
+        (self.faults.list(), self.damaged.get().cloned())
     }
 
     /// Nothing starts after this. False, and no change, if it would disturb something.
@@ -259,6 +312,9 @@ impl Live {
         if runs.closing {
             return Err(stopping());
         }
+        if runs.going.contains(session) {
+            return Err(gone::going());
+        }
         if runs.live.len() >= RUNS {
             return Err(WireError::new(ErrorCode::Busy, "too much is running"));
         }
@@ -271,6 +327,7 @@ impl Live {
 impl Drop for Live {
     fn drop(&mut self) {
         self.st.runs().live.remove(&self.run);
+        self.st.arranging.told();
         self.st.changed.notify_waiters();
     }
 }
@@ -304,7 +361,9 @@ impl Host {
         }
         let token = token()?;
         let waiting = Arc::new(Waiting::default());
-        waiting.load(axiom_journal::Reader::open(&p.journal())?.unseen()?);
+        let kept = Reader::open(&p.journal())?;
+        waiting.load(kept.unseen()?);
+        let away = kept.away()?;
         let listener = Listener::bind(p)?;
         private_file(&p.endpoint_file(), listener.path())?;
         private_file(&p.token(), &token)?;
@@ -319,12 +378,24 @@ impl Host {
             cfg.bridge.clone(),
             listener.path(),
         );
+        let store = Store::start(journal, &p.journal())?;
+        let (clock, look) = (cfg.now.clone(), cfg.snooze_look);
+        let rule = arranged::Rule::open(&p.data.join("arranged.json"))?;
         let st = Arc::new(State {
             agents: Arc::new(agents),
-            store: Store::start(journal, &p.journal())?,
+            arranging: Arc::new(Arranging::new(
+                store.clone(),
+                waiting.clone(),
+                clock,
+                look,
+                away,
+                rule,
+            )),
+            store,
             token,
             faults: Arc::new(faults),
             waiting,
+            begun: std::time::Instant::now(),
             damaged: OnceLock::new(),
             sessions: Mutex::default(),
             runs: Mutex::default(),
@@ -334,9 +405,16 @@ impl Host {
             stop: Notify::new(),
             changed: Notify::new(),
             over: watch::Sender::new(false),
-            open: watch::Sender::new(String::new()),
+            open: watch::Sender::new((String::new(), None)),
             folders: crate::folders::Folders::open(&p.data.join("folders.json"))?,
+            awake: awake::Keeper::open(&p.data.join("awake.json"), cfg.awake.clone())?,
+            attachments: Arc::new(crate::attachments::Attachments::open(&p.data)?),
             texts: Arc::new(Texts::open(&p.data.join("texts.json"))?),
+            schedules: Arc::new(Schedules::open(
+                &p.data.join("schedules.json"),
+                cfg.clock.clone(),
+            )?),
+            links: crate::links::Links::default(),
             #[cfg(unix)]
             terminals: crate::terminals::Terminals::default(),
             cfg,
@@ -392,11 +470,21 @@ impl Host {
         let mut connections = JoinSet::new();
         let mut look = tokio::time::interval(st.cfg.look_every);
         look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let (mut lost, mut failed) = (None, 0u32);
+        tokio::spawn(gone::again(st.clone()));
+        let keeps = tokio::spawn(quota::Quota::keep(st.agents.quota.clone()));
+        let (mut lost, mut failed, mut by_system) = (None, 0u32, false);
         tokio::pin!(stop);
+        let clock =
+            tokio::spawn(schedules::keep(st.schedules.clone(), st.clone(), st.cfg.clock_every));
+        let keeper = tokio::spawn(st.arranging.clone().keep());
         {
             let idle = idle(&st);
             tokio::pin!(idle);
+            // Let go of when the host ends.
+            let home = st.cfg.home.clone().unwrap_or_else(|| "/".into());
+            let work = work::Working(st.clone());
+            let awake = awake::keep(&st.awake, &work, &home);
+            tokio::pin!(awake);
             loop {
                 let room = connections.len() < CONNECTIONS;
                 tokio::select! {
@@ -426,11 +514,20 @@ impl Host {
                     },
                     () = st.stop.notified() => break,
                     () = &mut idle => break,
-                    () = &mut stop => break,
+                    () = &mut awake => {}
+                    () = &mut stop => {
+                        by_system = true;
+                        break;
+                    }
                 }
             }
         }
+        keeper.abort();
         st.close(true);
+        clock.abort();
+        if by_system {
+            told::cut(&st);
+        }
         for (_, c) in st.runs().live.values() {
             let _ = c.send(true);
         }
@@ -449,6 +546,9 @@ impl Host {
         .await;
         // What runs between runs: it ends, and lets its session go.
         st.agents.end().await;
+        keeps.abort();
+        let quota = st.agents.quota.clone();
+        let _ = tokio::task::spawn_blocking(move || quota.write()).await;
         #[cfg(unix)]
         st.terminals.end();
         // The last answers and events reach whoever still reads.
@@ -552,21 +652,22 @@ impl Drop for Stranger {
     }
 }
 
-/// Resolves when nobody has been here for long enough, if that is a reason to stop.
+/// Resolves when nobody has been here for long enough, if that is a reason to stop. While a schedule
+/// is on, somebody has to be there for it.
 async fn idle(st: &State) {
     let Some(d) = st.cfg.idle_exit else {
         return std::future::pending().await;
     };
+    let mut on = st.schedules.on();
     loop {
         let changed = st.changed.notified();
-        let quiet = st.connections.load(Relaxed) == 0 && st.runs().quiet();
-        if quiet {
-            tokio::select! {
-                () = tokio::time::sleep(d) => return,
-                () = changed => {}
-            }
-        } else {
-            changed.await;
+        // A question that waits for its person would be lost with the host.
+        let quiet = st.connections.load(Relaxed) == 0 && st.runs().quiet() && !st.agents.wonder();
+        let none = !*on.borrow_and_update();
+        tokio::select! {
+            () = tokio::time::sleep(d), if quiet && none => return,
+            () = changed => {}
+            _ = on.changed() => {}
         }
     }
 }
@@ -715,6 +816,7 @@ async fn requests(st: &Arc<State>, mut r: Reading, out: &Arc<Outbox>, stranger: 
     // The place this connection takes: a stranger's, until it shows the token.
     let mut stranger = Some(stranger);
     let mut _place = None;
+    let mut has_window = false;
     // An installed program's: nothing is opened for it but its own tool, and that ends with it.
     let mut peer: Option<String> = None;
     let mut asked = JoinSet::new();
@@ -768,6 +870,7 @@ async fn requests(st: &Arc<State>, mut r: Reading, out: &Arc<Outbox>, stranger: 
                             _place = Some(place);
                             peer = Some(grant);
                             stranger = None;
+                            r.lines.set_limit(crate::mcp::LINE);
                             out.answer(req.id, Ok(json!({ "tools": tools_of() })));
                         }
                         (None, _) => {
@@ -815,6 +918,9 @@ async fn requests(st: &Arc<State>, mut r: Reading, out: &Arc<Outbox>, stranger: 
                         let version = env!("CARGO_PKG_VERSION");
                         out.answer(req.id, Ok(json!({ "protocol": PROTOCOL, "version": version })));
                         tokio::spawn(tells(st.waiting.watch(), out.clone()));
+                        tokio::spawn(quota::tells(st.agents.quota.watch(), out.clone()));
+                        has_window = window;
+                        tokio::spawn(lists(st.arranging.watch(), out.clone()));
                         if window {
                             tokio::spawn(opens(st.open.subscribe(), out.clone()));
                         }
@@ -845,6 +951,14 @@ async fn requests(st: &Arc<State>, mut r: Reading, out: &Arc<Outbox>, stranger: 
                     out.unfollow(&session);
                     following.remove(&session);
                     out.answer(req.id, Ok(json!({})));
+                }
+                // Who asks is part of the question.
+                (true, Call::LinkOpen { session, url }) => {
+                    let opened = r.during(links::open(st, session, url, has_window)).await;
+                    match opened {
+                        Some(answer) => out.answer(req.id, answer),
+                        None => return,
+                    }
                 }
                 (true, call) if slow(&call) || copies_first(st, &call).await => {
                     match many.clone().try_acquire_owned() {
@@ -886,8 +1000,31 @@ async fn tells(mut waiting: watch::Receiver<usize>, out: Arc<Outbox>) {
     }
 }
 
+/// Clients are told at most this often that the list of sessions is another.
+const LISTS: Duration = Duration::from_millis(250);
+
+/// The list of sessions is another: told at once, and what follows closely with the next.
+async fn lists(mut changed: watch::Receiver<u64>, out: Arc<Outbox>) {
+    loop {
+        tokio::select! {
+            c = changed.changed() => if c.is_err() || !out.room().await {
+                return;
+            },
+            () = out.closed() => return,
+        }
+        let sessions = *changed.borrow_and_update();
+        if !out.tell(&Message::Sessions { sessions }) {
+            return;
+        }
+        tokio::select! {
+            () = tokio::time::sleep(LISTS) => {}
+            () = out.closed() => return,
+        }
+    }
+}
+
 /// A folder is to be shown: the last that was asked for.
-async fn opens(mut open: watch::Receiver<String>, out: Arc<Outbox>) {
+async fn opens(mut open: watch::Receiver<(String, Option<Filled>)>, out: Arc<Outbox>) {
     loop {
         tokio::select! {
             c = open.changed() => if c.is_err() || !out.room().await {
@@ -895,8 +1032,8 @@ async fn opens(mut open: watch::Receiver<String>, out: Arc<Outbox>) {
             },
             () = out.closed() => return,
         }
-        let path = open.borrow_and_update().clone();
-        if !out.tell(&Message::Open { open: path }) {
+        let (path, filled) = open.borrow_and_update().clone();
+        if !out.tell(&Message::Open { open: path, filled }) {
             return;
         }
     }
@@ -994,7 +1131,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// Done to its end, also when who asked is gone.
-async fn to_its_end<F>(
+pub(crate) async fn to_its_end<F>(
     st: &Arc<State>,
     f: impl FnOnce(Arc<State>) -> F + Send + 'static,
 ) -> Result<Value, WireError>
@@ -1032,7 +1169,7 @@ impl Drop for AtWork {
 }
 
 /// The folder a session is about.
-async fn workspace(st: &Arc<State>, id: &SessionId) -> Result<String, WireError> {
+pub(crate) async fn workspace(st: &Arc<State>, id: &SessionId) -> Result<String, WireError> {
     let s = st.store.session(id.clone()).await.map_err(|e| internal(e.to_string()))?;
     let s = s.ok_or_else(|| WireError::new(ErrorCode::NotFound, "no such session"))?;
     s.workspace.ok_or_else(|| agents::bad("the session has no folder to work in"))
@@ -1080,6 +1217,7 @@ fn slow(c: &Call) -> bool {
         c,
         Call::Models { .. }
             | Call::Harnesses {}
+            | Call::HostReport {}
             | Call::HarnessChoose { .. }
             | Call::ProgramSet { .. }
             | Call::ProgramRemove { .. }
@@ -1089,15 +1227,23 @@ fn slow(c: &Call) -> bool {
             | Call::GitBranches { .. }
             | Call::GitCommit { .. }
             | Call::GitMessage { .. }
+            | Call::ScheduleRun { .. }
             | Call::TextsChoose { .. }
             | Call::TextsOff {}
             | Call::GitPush { .. }
             | Call::GitPull { .. }
+            | Call::GitFetch { .. }
+            | Call::GitSwitch { .. }
+            | Call::PullLook { .. }
+            | Call::PullOpen { .. }
             | Call::CopyChanges { .. }
             | Call::CopyBring { .. }
             | Call::CopyBack { .. }
             | Call::CopyRenew { .. }
             | Call::CopyRemove { .. }
+            | Call::AttachRead { .. }
+            // It waits for what is being told.
+            | Call::PromptTake { .. }
             | Call::ConnectionAdd { .. }
             | Call::ConnectionRemove { .. }
             | Call::FileRead { .. }
@@ -1115,6 +1261,11 @@ fn slow(c: &Call) -> bool {
             | Call::BrowserPoint { .. }
             | Call::BrowserClose { .. }
             | Call::BrowserSize { .. }
+            | Call::ImportLook { .. }
+            | Call::ImportBring { .. }
+            | Call::ImportOriginal { .. }
+            | Call::SessionSearch { .. }
+            | Call::SessionDelete { .. }
     )
 }
 
@@ -1175,34 +1326,45 @@ fn processes(pids: &[u32]) -> Vec<ProcessInfo> {
 
 /// What git that talks to a remote for a person is started with: their home, so that their own
 /// configuration and keys are found, their agent's socket if they have one, and no question asked.
-async fn remote_env(st: &Arc<State>) -> Result<axiom_spawn::Env, WireError> {
+pub(crate) async fn remote_env(st: &Arc<State>) -> Result<changes::Outside, WireError> {
     let written = st.agents.written(&st.store).await?;
     let mut env = st.agents.editors(written)?.env()?;
     env.set("GIT_TERMINAL_PROMPT", "0").map_err(|e| agents::bad(e.to_string()))?;
     if let Ok(sock) = std::env::var("SSH_AUTH_SOCK") {
         env.set("SSH_AUTH_SOCK", &sock).map_err(|e| agents::bad(e.to_string()))?;
     }
-    Ok(env)
+    Ok(changes::Outside { env, file: st.cfg.folder_remotes })
 }
 
 /// Done off the runtime's threads.
-async fn off<T: Send + 'static>(
+pub(crate) async fn off<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, WireError> + Send + 'static,
 ) -> Result<T, WireError> {
     tokio::task::spawn_blocking(f).await.map_err(|e| internal(e.to_string()))?
 }
 
-fn value(v: impl serde::Serialize) -> Result<Value, WireError> {
+pub(crate) fn value(v: impl serde::Serialize) -> Result<Value, WireError> {
     serde_json::to_value(v).map_err(|e| internal(e.to_string()))
 }
 
 /// Puts on record what a person had the host do for them (SI-23), before it is done.
-async fn person(
+pub(crate) async fn person(
     st: &Arc<State>,
     session: &SessionId,
     folder: &str,
     tool: &str,
     subject: String,
+) -> Result<(), WireError> {
+    on_record(st, session, folder, tool, subject, vec!["a person".into()]).await
+}
+
+async fn on_record(
+    st: &Arc<State>,
+    session: &SessionId,
+    folder: &str,
+    tool: &str,
+    subject: String,
+    rules: Vec<String>,
 ) -> Result<(), WireError> {
     let deed = Deed {
         chain: vec![],
@@ -1210,7 +1372,7 @@ async fn person(
         tool: tool.into(),
         subject,
         decision: axiom_policy::Decision::Allow,
-        rules: vec!["a person".into()],
+        rules,
         answered: None,
     };
     st.agents
@@ -1221,7 +1383,12 @@ async fn person(
 
 /// What is said to an agent whose copy of the folder is made, or looked through, first.
 async fn copies_first(st: &Arc<State>, c: &Call) -> bool {
-    let Call::Prompt { session, agent, .. } = c else { return false };
+    let (Call::Prompt { session, agent, .. }
+    | Call::PromptNow { session, agent, .. }
+    | Call::Continue { session, agent, .. }) = c
+    else {
+        return false;
+    };
     let s = setup(st, session, agent).await;
     s.is_ok_and(|s| s.apart.is_some())
 }
@@ -1233,34 +1400,84 @@ async fn prompt(
     st: &Arc<State>,
     session: SessionId,
     agent: AgentId,
-    text: String,
+    (text, with): (String, Vec<Attached>),
     key: Option<String>,
+    when: Moment,
     told: Option<Told>,
 ) -> Result<Value, WireError> {
     let slot = st.agents.slot(&session, &agent);
+    let (id, by_person) = (session.clone(), told.is_none());
     // As it is told, and as it is shown: by whom.
     let (by, shown) = match &told {
         Some(t) => (t.by.clone(), Some((t.by.clone(), t.text.clone()))),
         None => (String::new(), None),
     };
-    let spoken = slot.speak().await?;
+    let mut spoken = slot.speak().await?;
     // Looked for while nobody else can speak: said again, it is not heard again.
     if let Some(v) = key.as_deref().and_then(|k| slot.answered(k)) {
         return Ok(v);
     }
+    // Not remembered: it may have been said to a host of before.
+    if let Some(k) = &key
+        && let Some(b) = prompts::before(&st.store, &slot, &session, &agent, k).await?
+    {
+        spoken = match (b, spoken) {
+            // Its person wants it said, and nobody is at work who would hear it: it is said now.
+            (Before::Waits(_), Spoken::Start(turnstile)) => {
+                slot.wakes.store(0, Relaxed);
+                let run = start(st, session, agent, turnstile, Opening::Waits).await?;
+                let answer = json!({ "run": run, "queued": false });
+                slot.remember(k.clone(), answer.clone());
+                return Ok(answer);
+            }
+            (Before::Said(run) | Before::Waits(run), _) => {
+                let answer = json!({ "run": run, "queued": false });
+                slot.remember(k.clone(), answer.clone());
+                return Ok(answer);
+            }
+            // It is said anew, in another item.
+            (Before::Lost(item), spoken) => {
+                let agent = agent.clone();
+                said(st, &session, vec![Say::Event(Body::PromptTaken { agent, item })]).await?;
+                spoken
+            }
+        };
+    }
+    let after = when == Moment::After;
     let turnstile = match spoken {
         Spoken::Heard(ear) => {
+            // They leave the way that is bounded by itself.
+            if after && slot.later().len() >= agents::INBOX {
+                return Err(WireError::new(
+                    ErrorCode::Busy,
+                    "the agent has as much to hear as it may",
+                ));
+            }
             // In the journal, and waiting to be heard, before it is said to be.
             let item = ItemId::new();
             let show = shown.as_ref().map_or(&text, |s| &s.1);
             // What it does once it has it is at the asking of those who told it (SI-23).
             let chain = told.map(|t| t.chain.into_iter().chain([agent.clone()]).collect());
-            said(st, &session, said::said(&item, &ear.run, &agent, show, &by)).await?;
+            let saying = slot.saying.lock().await;
+            let say = said::said(&item, &ear.run, &agent, show, &by, key.as_deref(), after);
+            said(st, &session, said::carrying(say, with)).await?;
             st.store
                 .put_pending(session, agent, item.clone(), text.clone())
                 .await
                 .map_err(|e| internal(e.to_string()))?;
-            let answer = json!({ "run": ear.tell(text, item, chain), "queued": true });
+            if after {
+                slot.later().insert(item.clone());
+            }
+            drop(saying);
+            let mut answer = json!({ "run": ear.run, "queued": true });
+            if chain.is_some() {
+                // For who told it: it may be taken back.
+                answer["item"] = json!(item);
+            }
+            ear.tell(text, item, chain, after);
+            if by_person {
+                st.arranging.spoken(&id).await;
+            }
             if let Some(k) = key {
                 slot.remember(k, answer.clone());
             }
@@ -1272,21 +1489,70 @@ async fn prompt(
         slot.wakes.store(0, Relaxed);
     }
     let chain = told.map(|t| t.chain).unwrap_or_default();
-    let word = Word { text, item: None, shown, chain: None };
+    let word = Word { text, item: None, shown, chain: None, key: key.clone(), after: false, with };
     let run = start(st, session, agent, turnstile, Opening::Said { word, key, chain }).await?;
+    if by_person {
+        // It runs by now, so that nobody sets it aside after this.
+        st.arranging.spoken(&id).await;
+    }
     Ok(json!({ "run": run, "queued": false }))
 }
 
-/// Adds an agent to a session; those of it that can reach the others are told.
-async fn add(st: &Arc<State>, session: &SessionId, new: agents::New) -> Result<AgentId, WireError> {
+/// Takes back what a person said and the agent has not heard.
+async fn take(
+    st: &Arc<State>,
+    session: SessionId,
+    agent: AgentId,
+    item: ItemId,
+) -> Result<Value, WireError> {
+    let slot = st.agents.slot(&session, &agent);
+    let r = prompts::take(&st.store, &slot, &session, &agent, &item).await;
+    let word = match &r {
+        Ok(_) => Body::PromptTaken { agent, item },
+        // Whoever asks has it as waiting still: a mark that a host of before left.
+        Err(e) if e.code == ErrorCode::Heard => Body::PromptHeard { agent, items: vec![item] },
+        Err(_) => return r.map(Value::from),
+    };
+    said(st, &session, vec![Say::Event(word)]).await?;
+    Ok(json!({ "text": r? }))
+}
+
+/// Says what waits as soon as it can be heard: to one that is not at work, at once.
+async fn now(
+    st: &Arc<State>,
+    session: SessionId,
+    agent: AgentId,
+    item: ItemId,
+) -> Result<Value, WireError> {
+    let slot = st.agents.slot(&session, &agent);
+    let spoken = slot.speak().await?;
+    let text = prompts::waits(&st.store, &slot, &session, &agent, &item).await?;
+    let run = match spoken {
+        Spoken::Heard(ear) => {
+            let was = slot.later().remove(&item);
+            if was {
+                said(st, &session, vec![agents::waiting(&agent, &item, false)]).await?;
+            }
+            ear.tell(text, item, None, false)
+        }
+        Spoken::Start(turnstile) => {
+            slot.wakes.store(0, Relaxed);
+            start(st, session, agent, turnstile, Opening::Waits).await?
+        }
+    };
+    Ok(json!({ "run": run }))
+}
+
+/// An agent as it would be set up in a folder, checked.
+async fn to_be(st: &Arc<State>, workspace: String, new: agents::New) -> Result<Setup, WireError> {
     let agents::New { name, execution, access, trust, apart, parent } = new;
-    let workspace = workspace(st, session).await?;
-    if agents::full(stored(st, session).await?.len()) {
-        return Err(agents::bad("the session has as many agents as it may"));
+    // What stands under it is Axiom's word (`told`).
+    if name.trim().eq_ignore_ascii_case(told::AXIOM) {
+        return Err(agents::bad("an agent cannot be called Axiom: that is Axiom's own name"));
     }
     let a = st.agents.clone();
     let written = a.written(&st.store).await?;
-    let setup = blocking(move || {
+    blocking(move || {
         let apart = match apart {
             true => {
                 let folder = agents::real(workspace.as_ref())?.to_string();
@@ -1303,6 +1569,7 @@ async fn add(st: &Arc<State>, session: &SessionId, new: agents::New) -> Result<A
             trust,
             resume: None,
             began: false,
+            brought: None,
             apart,
             from: None,
             plan: false,
@@ -1311,7 +1578,16 @@ async fn add(st: &Arc<State>, session: &SessionId, new: agents::New) -> Result<A
         };
         a.setup(s, &written)
     })
-    .await??;
+    .await?
+}
+
+/// Adds an agent to a session; those of it that can reach the others are told.
+async fn add(st: &Arc<State>, session: &SessionId, new: agents::New) -> Result<AgentId, WireError> {
+    let workspace = workspace(st, session).await?;
+    if agents::full(stored(st, session).await?.len()) {
+        return Err(agents::bad("the session has as many agents as it may"));
+    }
+    let setup = to_be(st, workspace, new).await?;
     let agent = AgentId::new();
     keep(st, session, &agent, &setup).await?;
     if let Err(e) = said(st, session, agents::added(&agent, &setup)).await {
@@ -1325,10 +1601,17 @@ async fn add(st: &Arc<State>, session: &SessionId, new: agents::New) -> Result<A
 
 /// Why a run begins.
 enum Opening {
+    /// Its last was cut short, and its person has it go on: with a word of Axiom's, if what waits to
+    /// be heard is not enough.
+    Continued { word: Option<Word>, key: Option<String> },
+    /// Its program is at work by itself (decision 0032).
+    Itself,
     /// Something is said to the agent: by a person, or by those in the chain.
     Said { word: Word, key: Option<String>, chain: Vec<AgentId> },
     /// What others have come to is told to it.
     Told,
+    /// A person has what they said before and it has not heard said to it now.
+    Waits,
 }
 
 /// Runs of an agent that others' ends may begin, one after another, with no person in between.
@@ -1377,30 +1660,83 @@ async fn unseen(st: Arc<State>, session: SessionId, agent: AgentId) {
     if !same || !own || owed || slot.busy().await {
         return;
     }
-    let error = end.error.as_deref().unwrap_or_default();
-    let (kind, words) = match end.outcome {
-        Outcome::Completed => (waiting::FINISHED, waiting::begins(&end.text)),
-        Outcome::Failed if error.starts_with("billing") => (waiting::LIMIT, waiting::begins(error)),
-        Outcome::Failed => (waiting::FAILED, waiting::begins(error)),
-        // A person did it, or the host is ending.
-        _ => return,
+    let Some(what) = came_to(&end) else { return };
+    // Since it ended, and not since it is told: what was put off in between was put off with it.
+    let ended = match end.runs.last() {
+        Some(run) => st.store.ended(session.clone(), run.clone()).await.ok().flatten(),
+        None => None,
     };
-    let at = now_ms();
-    let one = axiom_journal::Unseen {
-        session: session.clone(),
-        agent: agent.clone(),
-        kind: kind.into(),
-        words: words.clone(),
-        at,
-    };
-    let (id, a) = (session.clone(), agent.clone());
-    if st.store.put_unseen(id, a, kind, words, at).await.is_ok() {
-        st.waiting.unseen(one);
+    if waits(&st, &session, &agent, what, ended.unwrap_or_else(now_ms)).await.is_ok() {
         // It was spoken to this moment.
         if slot.busy().await && st.waiting.seen(&session, &agent) {
             let _ = st.store.drop_unseen(session, agent).await;
         }
     }
+}
+
+/// What it is for a person that an agent has come to, and words for it. Nothing if a person stopped
+/// it, or the host did.
+fn came_to(end: &Finished) -> Option<(String, String)> {
+    let error = end.error.as_deref().unwrap_or_default();
+    match end.outcome {
+        Outcome::Completed => Some((waiting::FINISHED.into(), waiting::begins(&end.text))),
+        Outcome::Failed => {
+            let kind = match &end.limit {
+                Some(l) => waiting::limit(l.resets_at),
+                None => waiting::FAILED.into(),
+            };
+            Some((kind, waiting::begins(error)))
+        }
+        _ => None,
+    }
+}
+
+async fn waits(
+    st: &Arc<State>,
+    session: &SessionId,
+    agent: &AgentId,
+    (kind, words): (String, String),
+    at: u64,
+) -> Result<(), WireError> {
+    let (id, a) = (session.clone(), agent.clone());
+    let kept = st.store.put_unseen(id, a, kind.clone(), words.clone(), at).await;
+    kept.map_err(|e| internal(e.to_string()))?;
+    st.waiting.unseen(axiom_journal::Unseen {
+        session: session.clone(),
+        agent: agent.clone(),
+        kind,
+        words,
+        at,
+    });
+    Ok(())
+}
+
+/// Its person has seen it and wants to be told of it again, as it was: since when it ended.
+async fn again(
+    st: &Arc<State>,
+    session: SessionId,
+    agent: Option<AgentId>,
+) -> Result<(), WireError> {
+    let wrong = |e: axiom_journal::Error| internal(e.to_string());
+    let mut last: Option<(u64, AgentId, (String, String))> = None;
+    for (a, body) in st.store.all_finished(session.clone()).await.map_err(wrong)? {
+        if agent.as_ref().is_some_and(|x| *x != a) {
+            continue;
+        }
+        let Ok(end) = serde_json::from_str::<Finished>(&body) else { continue };
+        let (Some(what), Some(run)) = (came_to(&end), end.runs.last()) else { continue };
+        let at = st.store.ended(session.clone(), run.clone()).await.map_err(wrong)?;
+        if let Some(at) = at.filter(|at| last.as_ref().is_none_or(|l| l.0 < *at)) {
+            last = Some((at, a, what));
+        }
+    }
+    let Some((at, agent, what)) = last else {
+        return Err(agents::bad("nothing has come to an end here"));
+    };
+    if st.agents.slot(&session, &agent).busy().await {
+        return Err(WireError::new(ErrorCode::Busy, "it is at work"));
+    }
+    waits(st, &session, &agent, what, at).await
 }
 
 /// What an agent is owed and others have come to: at once no longer owed, and waiting to be heard.
@@ -1449,18 +1785,36 @@ async fn start(
     if setup.of_the_loop() {
         return Err(agents::bad(agents::NO_LOOP));
     }
+    // A person may be having another branch out there this moment.
+    st.agents.repositories.settled(std::path::Path::new(&setup.workspace)).await?;
     let s = st.open(&session).await?;
     let run = RunId::new();
     let (live, cancel) = Live::new(st, &session, &run)?;
+    let anew = matches!(opening, Opening::Waits);
+    let why = match opening {
+        Opening::Continued { .. } => Some(Why::Continued),
+        Opening::Itself => Some(Why::Itself),
+        Opening::Said { .. } | Opening::Told | Opening::Waits => None,
+    };
     let (word, key) = match opening {
+        // Now at the asking of its person.
+        Opening::Continued { word, key } => {
+            *slot.chain.lock().unwrap_or_else(PoisonError::into_inner) = vec![agent.clone()];
+            (word, key)
+        }
         Opening::Said { word, key, chain } => {
             let mut now = slot.chain.lock().unwrap_or_else(PoisonError::into_inner);
             *now = chain;
             now.push(agent.clone());
             (Some(word), key)
         }
-        // As deep as it was when it told them.
-        Opening::Told => {
+        Opening::Waits => {
+            let mut now = slot.chain.lock().unwrap_or_else(PoisonError::into_inner);
+            *now = vec![agent.clone()];
+            (None, None)
+        }
+        // As deep as it was when it told them, or began what has ended now.
+        Opening::Told | Opening::Itself => {
             let mut now = slot.chain.lock().unwrap_or_else(PoisonError::into_inner);
             if now.is_empty() {
                 now.push(agent.clone());
@@ -1490,17 +1844,19 @@ async fn start(
             setup = copies::ready(a, &st.store, &session, &agent, setup.clone(), c).await?;
             // What is taken in here is answered.
             let owed = collect(&st, &session, &agent, &slot).await?;
-            if word.is_none() && owed.is_empty() {
+            if why.is_none() && word.is_none() && owed.is_empty() && !anew {
                 return Err(agents::bad("there is nothing to tell it"));
             }
+            // What waits is told it as it begins.
+            slot.later().clear();
             let rx = turnstile.enter(&run, &cancel);
             let mut a =
                 agents::Worker::load(&st.agents, &st.store, s.clone(), &agent, &setup, rx).await?;
             // In the order in which it is told.
-            let owed = owed
-                .into_iter()
-                .flat_map(|(item, by, show)| said::said(&item, &run, &agent, &show, &by));
-            a.begin(&run, owed.collect(), word).await.map_err(refused)?;
+            let owed = owed.into_iter().flat_map(|(item, by, show)| {
+                said::said(&item, &run, &agent, &show, &by, None, false)
+            });
+            a.begin(&run, why, owed.collect(), word).await.map_err(refused)?;
             Ok(a)
         };
         let mut a = match begin.await {
@@ -1515,23 +1871,31 @@ async fn start(
             }
         };
         let _ = told.send(Ok(()));
+        st.arranging.told();
         let (mut run, mut cancel, mut live) = (run, cancel, live);
         let mut runs = Vec::new();
-        let (mut outcome, mut error, mut text);
+        let (mut outcome, mut error, mut limit, mut text);
         loop {
             runs.push(run.clone());
             let (mut inbox, e, last) = a.run(run, cancel.clone()).await;
-            (outcome, error, text) = (e.outcome, e.error, last);
+            (outcome, error, limit, text) = (e.outcome, e.error, e.limit, last);
             let stopped = *cancel.borrow();
-            if stopped {
-                // Who stops an agent stops what it began (SI-24), and is owed nothing of it.
-                let began = slot.forgive();
-                let _ = st.store.drop_owed(session.clone(), agent.clone(), began.clone()).await;
-                for r in began {
-                    st.stop(&r);
-                }
+            let cut = runs.last().is_some_and(|r| st.agents.cut_short(r));
+            if stopped && !cut {
+                st.agents.questions(&session).forget(&agent);
+                let floor = agents::Floor {
+                    agents: st.agents.clone(),
+                    store: st.store.clone(),
+                    session: s.clone(),
+                    agent: agent.clone(),
+                };
+                peers::call_off(&floor, &*st, &setup.name, slot.forgive()).await;
             }
-            if !slot.after(&mut inbox, stopped).await {
+            let waits = async {
+                let all = st.store.pending(session.clone(), agent.clone()).await;
+                all.map_or(true, |a| !a.is_empty())
+            };
+            if !slot.after(&mut inbox, stopped, waits).await {
                 break;
             }
             // What was said too late for that run begins another, from what is kept: whatever
@@ -1550,19 +1914,21 @@ async fn start(
                     break;
                 }
             };
-            if a.begin(&run, Vec::new(), None).await.is_err() {
+            if a.begin(&run, None, Vec::new(), None).await.is_err() {
                 slot.leave().await;
                 break;
             }
         }
-        let end = Finished { runs, outcome, error, text };
+        let end = Finished { runs, outcome, error, limit, text };
         // On the drive before anybody is told: who is owed it is told once, also by another host.
         let body = serde_json::to_string(&end).unwrap_or_default();
         let parents =
             st.store.end_owed(session.clone(), agent.clone(), end.runs.clone(), body).await;
+        let parents = parents.unwrap_or_default();
+        told::kept(&st, &session, &agent, &parents, &end).await;
         slot.finish(end);
         tokio::spawn(unseen(st.clone(), session.clone(), agent.clone()));
-        for p in parents.unwrap_or_default().into_iter().chain([agent]) {
+        for p in parents.into_iter().chain([agent]) {
             tokio::spawn(deliver(st.clone(), session.clone(), p));
         }
         // Its session before its place among what runs: what it said last is in the journal.
@@ -1579,17 +1945,45 @@ impl Switch for State {
         session: SessionId,
         agent: AgentId,
         told: Told,
-    ) -> Pin<Box<dyn Future<Output = Result<RunId, WireError>> + Send>> {
+    ) -> Pin<Box<dyn Future<Output = Result<agents::Took, WireError>> + Send>> {
         Box::pin(async move {
             let text = said::from_agent(&told.by, &told.text);
-            let v = prompt(&self, session, agent, text, None, Some(told)).await?;
-            Ok(RunId(v["run"].as_str().unwrap_or_default().to_owned()))
+            let v =
+                prompt(&self, session, agent, (text, Vec::new()), None, Moment::Now, Some(told))
+                    .await?;
+            Ok(agents::Took {
+                run: RunId(v["run"].as_str().unwrap_or_default().to_owned()),
+                item: v["item"].as_str().map(|i| ItemId(i.to_owned())),
+            })
         })
+    }
+    fn say(
+        self: Arc<Self>,
+        session: SessionId,
+        agent: AgentId,
+        text: String,
+        key: String,
+    ) -> Pin<Box<dyn Future<Output = Result<(), WireError>> + Send>> {
+        Box::pin(async move {
+            prompt(&self, session, agent, (text, Vec::new()), Some(key), Moment::Now, None)
+                .await
+                .map(drop)
+        })
+    }
+    fn on(&self, run: &RunId) -> bool {
+        self.runs().live.contains_key(run)
     }
     fn stop(&self, run: &RunId) {
         if let Some((_, c)) = self.runs().live.get(run) {
             let _ = c.send(true);
         }
+    }
+    fn goes_on(
+        self: Arc<Self>,
+        session: SessionId,
+        agent: AgentId,
+    ) -> Pin<Box<dyn Future<Output = Result<RunId, WireError>> + Send>> {
+        Box::pin(async move { told::itself(&self, session, agent).await })
     }
     fn add(
         self: Arc<Self>,
@@ -1600,13 +1994,84 @@ impl Switch for State {
     }
 }
 
+/// What a schedule starts is started as a person starts it: a session, an agent, a prompt.
+impl schedules::Begins for State {
+    fn check(self: Arc<Self>, what: Schedule) -> schedules::Later<Result<Schedule, WireError>> {
+        Box::pin(async move {
+            let s = to_be(&self, what.workspace.clone(), lead(&what)).await?;
+            let workspace = s.folder().to_owned();
+            Ok(Schedule { workspace, execution: s.execution, ..what })
+        })
+    }
+    fn begin(
+        self: Arc<Self>,
+        what: Schedule,
+        title: String,
+        why: String,
+    ) -> schedules::Later<Result<schedules::Begun, schedules::Unbegun>> {
+        Box::pin(async move {
+            // Before there is a session of it.
+            let what = self.clone().check(what).await?;
+            if self.runs().closing {
+                return Err(stopping().into());
+            }
+            let session = SessionId::new();
+            self.store
+                .create(session.clone(), title, Some(what.workspace.clone()), now_ms())
+                .await
+                .map_err(|e| internal(e.to_string()))?;
+            let begun = async {
+                let agent = add(&self, &session, lead(&what)).await?;
+                let rules = vec!["a schedule its person set".into()];
+                on_record(&self, &session, &what.workspace, "schedule", why, rules).await?;
+                let slot = self.agents.slot(&session, &agent);
+                let last = slot.last.subscribe();
+                let (s, a) = (session.clone(), agent.clone());
+                let v =
+                    prompt(&self, s, a, (what.text, Vec::new()), None, Moment::Now, None).await?;
+                Ok((agent, slot, last, RunId(v["run"].as_str().unwrap_or_default().to_owned())))
+            };
+            let (agent, slot, mut last, run) = match begun.await {
+                Ok(b) => b,
+                // It stays, as one does that a person begins.
+                Err(why) => return Err(schedules::Unbegun { session: Some(session), why }),
+            };
+            let st = self.clone();
+            let end = async move {
+                let _held = slot;
+                let mine =
+                    |l: &Option<Arc<Finished>>| l.as_ref().is_some_and(|l| l.runs.contains(&run));
+                let end = last.wait_for(mine).await.ok()?.clone()?;
+                // Cut short with the host, it did not end by itself.
+                (!st.runs().closing).then(|| (end.outcome, end.error.clone()))
+            };
+            Ok(schedules::Begun { session, agent, end: Box::pin(end) })
+        })
+    }
+    fn closing(&self) -> bool {
+        self.runs().closing
+    }
+}
+
+/// The agent a schedule starts, as the window names the first of a session.
+fn lead(s: &Schedule) -> agents::New {
+    agents::New {
+        name: "Lead".into(),
+        execution: s.execution.clone(),
+        access: s.access,
+        trust: s.trust,
+        apart: s.apart,
+        parent: None,
+    }
+}
+
 /// What a program is given of Axiom, as it is told: what is Axiom's to do, and nothing its own tools do
 /// (decision 0017).
 /// What Axiom gives every harness: what only Axiom can do (decision 0023), nothing a harness has
 /// (0017). A browser only where one can be started.
 fn specs() -> Vec<axiom_tools::Spec> {
     let browser = cfg!(unix).then(axiom_tools::browse::spec);
-    peers::specs().into_iter().chain(browser).collect()
+    peers::specs().into_iter().chain(questions::specs()).chain(browser).collect()
 }
 
 pub fn tool_names() -> Vec<String> {
@@ -1642,7 +2107,13 @@ async fn by_peer(
     let s = st.open(&session).await?;
     let floor =
         agents::Floor { agents: st.agents.clone(), store: st.store.clone(), session: s, agent };
-    let o = peers::call(&floor, &st.agents.desk(&session), &args).await;
+    let o = match tool.as_str() {
+        questions::TOOL => {
+            let all = st.agents.questions(&session);
+            questions::call(&floor, &all, &args, st.cfg.patience).await
+        }
+        _ => peers::call(&floor, &st.agents.desk(&session), &args).await,
+    };
     Ok(json!({"ok": o.ok, "text": o.text}))
 }
 
@@ -1658,6 +2129,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                 "version": env!("CARGO_PKG_VERSION"),
                 "pid": std::process::id(),
                 "clients": CLIENTS - st.clients.available_permits(),
+                "awake": st.awake.now().held,
                 "runs": st.runs().live.len(),
                 "faults": st.faults.list(),
             });
@@ -1711,7 +2183,31 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                 .create(id.clone(), title, workspace, now_ms())
                 .await
                 .map_err(|e| internal(e.to_string()))?;
+            st.arranging.told();
             Ok(json!({ "session": id }))
+        }
+        Call::SessionSearch { words, limit } => value(find::search(&st.store, words, limit).await?),
+        Call::SessionTitle { session, title } => {
+            let titled = arranged::titled(&st.store, &session, title).await?;
+            said(st, &session, vec![Say::Event(titled)]).await?;
+            st.arranging.told();
+            Ok(json!({}))
+        }
+        Call::SessionDelete { session, title, stop, lose } => {
+            to_its_end(st, move |st| async move {
+                value(gone::delete(&st, session, title, stop, lose).await?)
+            })
+            .await
+        }
+        Call::SessionRule {} => value(st.arranging.rule()),
+        Call::SessionRuleSet { days } => {
+            let a = st.arranging.clone();
+            blocking(move || a.set_rule(AsideRule { days })).await??;
+            Ok(json!({}))
+        }
+        Call::SessionArrange { sessions, act } => {
+            let live = |id: &SessionId| st.runs().live.values().any(|(s, _)| s == id);
+            value(st.arranging.arrange(sessions, act, live).await?)
         }
         Call::ReplayStart { session, path, speed } => {
             if !speed.is_finite() || speed < 0.0 {
@@ -1729,6 +2225,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                 match replay::start(s, script, speed, r, a).await {
                     Ok(p) => {
                         let _ = told.send(Ok(()));
+                        st.arranging.told();
                         // Refused, the session has no more to say; the journal has what it said.
                         let _ = p.play(cancel).await;
                     }
@@ -1763,6 +2260,11 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             }
             Ok(json!({}))
         }
+        Call::AccountLimits {} => value(st.agents.quota.list(now_ms())),
+        Call::Unseen { session, agent } => {
+            again(st, session, agent).await?;
+            Ok(json!({}))
+        }
         Call::Waiting {} => {
             let mut all = st.waiting.list();
             let mut known: HashMap<SessionId, (String, Vec<(AgentId, String)>)> = HashMap::new();
@@ -1773,6 +2275,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                     let agents = stored(st, &w.session).await.unwrap_or_default();
                     known.insert(w.session.clone(), (title, agents));
                 }
+                w.snoozed = st.arranging.snoozed(&w.session);
                 if let Some((title, agents)) = known.get(&w.session) {
                     w.title.clone_from(title);
                     let setup = agents.iter().find(|a| a.0 == w.agent);
@@ -1879,6 +2382,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             if execution.as_ref().is_some_and(|e| e.connection != setup.execution.connection) {
                 // What was said is kept with the account it was said on.
                 setup.resume = None;
+                setup.brought = None;
             }
             setup.execution = execution.unwrap_or(setup.execution);
             setup.access = access.unwrap_or(setup.access);
@@ -1892,26 +2396,49 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             said(st, &session, agents::changed(&agent, &setup)).await?;
             Ok(json!({}))
         }
-        Call::Open { path } => {
+        Call::Open { path, prompt } => {
             // A folder, by its whole name: what a window is given is what will be worked in.
             let whole = path.len() <= 4096 && std::path::Path::new(&path).is_absolute();
             let there = whole && tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_dir());
             if !there {
                 return Err(agents::bad("a folder is opened by its whole path"));
             }
+            let filled = prompt.as_deref().map(crate::handed::filled).transpose()?;
             let windows = st.open.receiver_count();
-            st.open.send_replace(path);
-            Ok(json!({ "windows": windows }))
+            let mut said = json!({ "windows": windows });
+            if let Some(f) = &filled {
+                said["hidden"] = f.hidden.into();
+            }
+            st.open.send_replace((path, filled));
+            Ok(said)
         }
-        Call::Prompt { session, agent, text, key } => {
+        Call::Prompt { session, agent, text, key, when, with } => {
             if key.as_ref().is_some_and(|k| k.len() > KEY) {
                 return Err(agents::bad("a prompt's name has at most 100 bytes"));
             }
-            if text.trim().is_empty() || limits::text_len(&text) > limits::TEXT {
+            if !with.is_empty() {
+                // Nothing is put anywhere for an agent that is not there, or with words that are
+                // refused.
+                setup(st, &session, &agent).await?;
+                if limits::text_len(&text) > limits::TEXT {
+                    return Err(agents::bad("what is said has between 1 byte and 1 MiB"));
+                }
+            }
+            let said =
+                attachments::given(&st.attachments, &st.agents, (&session, &agent), text, with)
+                    .await?;
+            if said.0.trim().is_empty() || limits::text_len(&said.0) > limits::TEXT {
                 return Err(agents::bad("what is said has between 1 byte and 1 MiB"));
             }
-            prompt(st, session, agent, text, key, None).await
+            prompt(st, session, agent, said, key, when.unwrap_or_default(), None).await
         }
+        c @ (Call::AttachBegin { .. }
+        | Call::AttachPart { .. }
+        | Call::AttachEnd { .. }
+        | Call::AttachDrop { .. }
+        | Call::AttachRead { .. }) => attachments::handle(&st.attachments, c).await,
+        Call::PromptTake { session, agent, item } => take(st, session, agent, item).await,
+        Call::PromptNow { session, agent, item } => now(st, session, agent, item).await,
         Call::Answer { session, request, answer, digest, words } => {
             let words = words.filter(|w| !w.trim().is_empty());
             let asked = st.waiting.asked(&session, &request);
@@ -1922,8 +2449,16 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                 && st.agents.slot(&session, &agent).has_program().await
             {
                 let text = format!("I said no to what you asked for: {words}");
-                prompt(st, session, agent, text, None, None).await?;
+                prompt(st, session, agent, (text, Vec::new()), None, Moment::Now, None).await?;
             }
+            Ok(json!({}))
+        }
+        Call::QuestionAnswer { session, question, digest, answers } => {
+            st.agents.questions(&session).answer(&question, &digest, answers)?;
+            Ok(json!({}))
+        }
+        Call::QuestionDismiss { session, question } => {
+            st.agents.questions(&session).dismiss(&question)?;
             Ok(json!({}))
         }
         Call::Connections {} => {
@@ -1942,6 +2477,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             let (a, t) = (st.agents.clone(), st.texts.clone());
             let forget = move || {
                 a.catalogue.forget(|l| l.connection.as_deref() == Some(&connection));
+                a.quota.forget(&connection);
                 // Nothing is left that points at what is gone.
                 t.forget(&connection)?;
                 a.programs.forget(&connection)
@@ -2025,6 +2561,8 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             off(move || w.reveal(&file)).await?;
             Ok(json!({}))
         }
+        // Answered where it is known who asks.
+        Call::LinkOpen { .. } => Err(agents::bad("a link is opened from Axiom's window only")),
         Call::Editors {} => {
             let written = st.agents.written(&st.store).await?;
             let w = st.agents.editors(written)?;
@@ -2039,30 +2577,9 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             value(changes::show(&st.agents, &session, folder, repository, &commit).await?)
         }
         Call::GitCommit { session, repository, files, message, branch, onto_default, author } => {
-            let folder = workspace(st, &session).await?;
-            let names: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
-            let subject = format!(
-                "commit in {}{}: {}",
-                repository.as_deref().map_or_else(|| folder.clone(), |r| format!("{folder}/{r}")),
-                branch.as_deref().map_or_else(String::new, |b| format!(" on a new branch {b}")),
-                names.join(", ")
-            );
-            person(st, &session, &folder, "git", subject).await?;
-            let home = st.cfg.home.clone();
-            let done = changes::commit(
-                &st.agents,
-                &session,
-                folder,
-                repository,
-                files,
-                message,
-                branch,
-                onto_default,
-                author,
-                home,
-            )
-            .await?;
-            value(done)
+            let c = repos::Commit { files, message, branch, onto_default, author };
+            to_its_end(st, |st| async move { repos::commit(&st, session, repository, c).await })
+                .await
         }
         Call::GitMessage { session, repository, files } => {
             // Before anything is looked at: there may be nobody to ask.
@@ -2085,25 +2602,20 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             value(Suggested { message, to, whole: what.whole, left: what.left })
         }
         Call::GitPush { session, repository } => {
-            let folder = workspace(st, &session).await?;
-            let what =
-                changes::remote_words(&st.agents, &session, folder.clone(), repository.clone())
-                    .await?;
-            person(st, &session, &folder, "git", format!("push {what}")).await?;
-            let env = remote_env(st).await?;
-            let said = changes::push(&st.agents, &session, folder, repository, env).await?;
-            Ok(json!({ "said": said }))
+            to_its_end(st, |st| async move { repos::push(&st, session, repository).await }).await
         }
         Call::GitPull { session, repository } => {
-            let folder = workspace(st, &session).await?;
-            let what =
-                changes::remote_words(&st.agents, &session, folder.clone(), repository.clone())
-                    .await?;
-            person(st, &session, &folder, "git", format!("pull {what}")).await?;
-            let env = remote_env(st).await?;
-            let said = changes::pull(&st.agents, &session, folder, repository, env).await?;
-            Ok(json!({ "said": said }))
+            to_its_end(st, |st| async move { repos::pull(&st, session, repository).await }).await
         }
+        Call::GitFetch { session, repository } => {
+            to_its_end(st, |st| async move { repos::fetch(&st, session, repository).await }).await
+        }
+        Call::GitSwitch { session, repository, branch, create, from } => {
+            let to = changes::Switch { branch, create, from };
+            to_its_end(st, |st| async move { repos::switch(&st, session, repository, to).await })
+                .await
+        }
+        c @ (Call::PullLook { .. } | Call::PullOpen { .. }) => pulls::handle(st, c).await,
         Call::GitBranches { session, repository } => {
             let folder = workspace(st, &session).await?;
             value(changes::branches(&st.agents, &session, folder, repository).await?)
@@ -2123,6 +2635,11 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             st.folders.remove(&id)?;
             Ok(json!({}))
         }
+        c @ (Call::Schedules {}
+        | Call::ScheduleSet { .. }
+        | Call::ScheduleTurn { .. }
+        | Call::ScheduleRun { .. }
+        | Call::ScheduleRemove { .. }) => schedules::handle(&st.schedules, st.clone(), c).await,
         Call::TerminalOpen { session, cols, rows, command } => {
             #[cfg(unix)]
             {
@@ -2306,9 +2823,13 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             ErrorCode::NotFound,
             "what an agent's program runs ends with the program: stop the agent's run",
         )),
-        Call::Audit { after, limit } => {
-            let all =
-                st.store.audit(after, limit.min(500)).await.map_err(|e| internal(e.to_string()))?;
+        Call::Audit { after, limit, session, before } => {
+            let most = limit.min(500);
+            let all = match session {
+                Some(s) => st.store.audit_of(s, before, most).await,
+                None => st.store.audit(after, most).await,
+            };
+            let all = all.map_err(|e| internal(e.to_string()))?;
             let mut size = 0;
             let all: Vec<Value> = all
                 .iter()
@@ -2321,13 +2842,33 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                 .map_err(|e| internal(e.to_string()))?;
             Ok(Value::Array(all))
         }
-        Call::Cancel { session, run } => match st.runs().live.get(&run) {
-            Some((s, c)) if *s == session => {
-                let _ = c.send(true);
-                Ok(json!({}))
-            }
-            _ => Err(WireError::new(ErrorCode::NotFound, "no such run in this session")),
-        },
+        Call::ImportLook { folder, program, account } => {
+            value(import::look(&st.agents, &st.store, Of { folder, program, account }).await?)
+        }
+        Call::ImportBring { folder, program, account, ids, access, trust } => {
+            to_its_end(st, move |st| async move {
+                let of = Of { folder, program, account };
+                value(import::bring(&st.agents, &st.store, of, ids, access, trust).await?)
+            })
+            .await
+        }
+        Call::ImportOriginal { session } => {
+            value(import::original(&st.agents, &st.store, session).await?)
+        }
+        Call::Cancel { session, run } => told::cancel(st, session, run).await,
+        Call::AwakeLook {} => value(st.awake.now()),
+        Call::AwakeSet { stay } => {
+            let s = st.clone();
+            blocking(move || s.awake.set(stay)).await??;
+            value(st.awake.now())
+        }
+        Call::HostReport {} => value(report::report(st).await?),
+        Call::UsageSum { from, to, by, offset_minutes } => {
+            value(usage::sum(&st.store, from, to, by, offset_minutes).await?)
+        }
+        Call::Continue { session, agent, run, key, anew } => {
+            told::go_on(st, session, agent, run, key, anew).await
+        }
     }
 }
 
@@ -2366,6 +2907,8 @@ mod tests {
             name: String::new(),
             args: None,
             args_cut: 0,
+            key: None,
+            with: Vec::new(),
         })
     }
 

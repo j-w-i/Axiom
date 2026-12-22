@@ -82,8 +82,16 @@ class AxPopoverState extends State<AxPopover> with WidgetsBindingObserver {
     }
   }
 
+  /// The panel this one's anchor is in, and how many of its own have opened theirs: what is
+  /// pressed in those is not outside it.
+  AxPopoverState? _in;
+  int _inner = 0;
+
   void toggle() => _ctl.isShowing ? close() : open();
   void open() {
+    if (_ctl.isShowing) return;
+    _in = context.findAncestorStateOfType<AxPopoverState>();
+    _in?._inner++;
     final box = context.findRenderObject()! as RenderBox;
     final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
     _at = box.localToGlobal(Offset.zero, ancestor: overlay) & box.size;
@@ -100,14 +108,21 @@ class AxPopoverState extends State<AxPopover> with WidgetsBindingObserver {
 
   void close() {
     if (!_ctl.isShowing) return;
+    _leave();
     setState(_ctl.hide);
     _back?.requestFocus();
+  }
+
+  void _leave() {
+    _in?._inner--;
+    _in = null;
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _scrolled?.removeListener(_moved);
+    _leave();
     _scope.dispose();
     super.dispose();
   }
@@ -121,7 +136,7 @@ class AxPopoverState extends State<AxPopover> with WidgetsBindingObserver {
         delegate: _Place(_at, _side, end: widget.alignEnd),
         child: TapRegion(
           groupId: this,
-          onTapOutside: (_) => close(),
+          onTapOutside: (_) => _inner > 0 ? null : close(),
           child: CallbackShortcuts(
             bindings: {const SingleActivator(LogicalKeyboardKey.escape): close},
             child: FocusScope(
@@ -139,7 +154,7 @@ class AxPopoverState extends State<AxPopover> with WidgetsBindingObserver {
                     child: Padding(
                       padding: const EdgeInsets.all(AxSpace.menu),
                       // However much there is, it stays in the window and scrolls.
-                      child: _Scrolls(child: widget.panel(context, close)),
+                      child: AxScrolls(child: widget.panel(context, close)),
                     ),
                   ),
                 ),
@@ -219,7 +234,11 @@ class AxMenuItem<T> {
     this.mark,
     this.enabled = true,
     this.why,
+    this.ruled = false,
   });
+
+  /// It is of another kind than what stands over it.
+  final bool ruled;
   final T value;
   final String label;
   final String? detail;
@@ -321,10 +340,14 @@ class AxMenu<T> extends StatelessWidget {
     super.key,
     this.value,
     this.label = 'Menu',
+    this.takes = true,
   });
   final List<AxMenuItem<T>> items;
   final T? value;
   final String label;
+
+  /// It has the keyboard when it comes. Not where a field over it has.
+  final bool takes;
   final ValueChanged<T> onChosen;
   @override
   Widget build(BuildContext context) => AxNarrow<T>(
@@ -338,7 +361,7 @@ class AxMenu<T> extends StatelessWidget {
         value: value,
         label: label,
         onChosen: onChosen,
-        take: items.length <= AxNarrow.most,
+        take: takes && items.length <= AxNarrow.most,
       ),
     ),
   );
@@ -483,7 +506,12 @@ class _ItemsState<T> extends State<_Items<T>> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              for (final it in widget.items)
+              for (final (i, it) in widget.items.indexed) ...[
+                if (it.ruled && i > 0)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: AxSpace.row, vertical: 4),
+                    child: SizedBox(height: 1, child: ColoredBox(color: c.hairline)),
+                  ),
                 Pressable(
                   key: ValueKey(it.value),
                   label: it.label,
@@ -533,6 +561,7 @@ class _ItemsState<T> extends State<_Items<T>> {
                     ),
                   ),
                 ),
+              ],
             ],
           ),
         ),
@@ -796,16 +825,20 @@ class _AxHintState extends State<AxHint> {
   );
 }
 
-/// What floats and is longer than the window: it scrolls, and goes out of sight gradually where it
-/// is cut off.
-class _Scrolls extends StatefulWidget {
-  const _Scrolls({required this.child});
+/// What is longer than its room, on what floats or on a card: it scrolls, and goes out of sight
+/// gradually where it is cut off.
+class AxScrolls extends StatefulWidget {
+  const AxScrolls({required this.child, super.key, this.ground, this.padding});
   final Widget child;
+
+  /// What it scrolls on, if not what floats.
+  final Color? ground;
+  final EdgeInsets? padding;
   @override
-  State<_Scrolls> createState() => _ScrollsState();
+  State<AxScrolls> createState() => _AxScrollsState();
 }
 
-class _ScrollsState extends State<_Scrolls> {
+class _AxScrollsState extends State<AxScrolls> {
   final _at = ScrollController();
   (bool, bool) _cut = (false, false);
 
@@ -832,12 +865,12 @@ class _ScrollsState extends State<_Scrolls> {
 
   @override
   Widget build(BuildContext context) {
-    final ground = Ax.of(context).colors.overlay.fill;
+    final ground = widget.ground ?? Ax.of(context).colors.overlay.fill;
     return NotificationListener<ScrollMetricsNotification>(
       onNotification: _look,
       child: Stack(
         children: [
-          SingleChildScrollView(controller: _at, child: widget.child),
+          SingleChildScrollView(controller: _at, padding: widget.padding, child: widget.child),
           if (_cut.$1)
             Positioned(
               left: 0,

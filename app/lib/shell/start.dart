@@ -15,9 +15,12 @@ import '../ui/marks.dart';
 import '../ui/overlay.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
+import 'attach.dart';
 import 'drafts.dart';
+import 'handed.dart';
 import 'offers.dart';
 import 'models_part.dart';
+import 'plans.dart';
 import 'programs.dart';
 
 /// What the host said, in a sentence.
@@ -258,6 +261,7 @@ class StartDraft extends ChangeNotifier {
     for (final c in [say, folder, model, name]) {
       c.addListener(notifyListeners);
     }
+    enclosed.addListener(tell);
     folder.addListener(_folderNamed);
     model.addListener(_modelNamed);
   }
@@ -265,8 +269,37 @@ class StartDraft extends ChangeNotifier {
 
   /// The session it is to be another agent of; null: a session of its own.
   final String? into;
+
+  /// What its page is over, and says of what it does.
+  String get heading => into != null ? 'Add an agent' : 'What should we work on?';
+  String get act => into != null ? 'Add agent' : 'Start session';
+  AxIcon get sign => AxIcon.up;
+  String get asks =>
+      into != null ? 'What it should do. You can also say it later' : 'Describe a task';
+
+  /// It has a name of its own, written over the words, such as this one.
+  String? get names => into != null ? 'Name, such as Reviewer' : null;
+
+  /// What it needs besides before it can begin, in a sentence without its end.
+  String? get wants => null;
+
+  /// How that sentence ends, and what it does then.
+  String get to => 'to begin';
+  String get doing => 'Starting';
+
+  /// It is held to reading, and that is no choice.
+  bool get onlyReads => false;
+
+  /// What it is told first.
+  String get told => say.text.trim();
+
+  /// What is set over the words besides a name.
+  Widget? over(BuildContext context) => null;
   final say = TextEditingController(), folder = TextEditingController();
   final model = TextEditingController(), name = TextEditingController();
+
+  /// What came for the box from outside.
+  late final handed = Handed(say, folder, asItWas: _asItWas)..addListener(tell);
 
   /// What it runs with: unless its person chooses, an account's model in whichever runs them.
   String harness = chosenRunner;
@@ -371,12 +404,42 @@ class StartDraft extends ChangeNotifier {
   _Made? _made;
   final _prompt = Draft();
 
+  /// Files that go with the first words.
+  Enclosures get enclosed => _prompt.enclosed;
+
+  /// Whether they can.
+  bool get attaches => true;
+
   /// The agent that was made last.
   String? last;
 
   void change(VoidCallback f) {
     f();
     tell();
+  }
+
+  /// What was being written when the window closed last, and for which folder.
+  void restore(String words, String where) {
+    say.text = words;
+    _where = where;
+  }
+
+  String _where = '';
+
+  /// What it runs with and what it may do, to be had again: another folder can bring its own.
+  VoidCallback _asItWas() {
+    final (h, c, a, m) = (harness, connection, account, model.text);
+    final (e, s, may, picked) = (effort, speed, access, _picked);
+    return () => change(() {
+      harness = h;
+      connection = c;
+      account = a;
+      model.text = m;
+      effort = e;
+      speed = s;
+      access = may;
+      _picked = picked;
+    });
   }
 
   bool _recalled = false;
@@ -388,7 +451,9 @@ class StartDraft extends ChangeNotifier {
     if (_recalled || m == null && store.sessions.isEmpty) return;
     _recalled = true;
     if (into == null && folder.text.isEmpty) {
-      folder.text = m?.workspace ?? recentFolders(store.sessions, most: 1).firstOrNull ?? '';
+      folder.text = _where.isNotEmpty
+          ? _where
+          : m?.workspace ?? recentFolders(store.sessions, most: 1).firstOrNull ?? '';
     }
     final x = m?.agents.values.where((a) => a.access != null).firstOrNull?.execution;
     if (x == null || harness != chosenRunner || connection != null || model.text.isNotEmpty) {
@@ -411,6 +476,48 @@ class StartDraft extends ChangeNotifier {
   void tell() {
     if (!_gone) notifyListeners();
   }
+
+  /// As something was set up before.
+  void take(
+    Execution x, {
+    required String at,
+    required Access access,
+    required bool trust,
+    required bool apart,
+  }) {
+    _recalled = _picked = true;
+    folder.text = at;
+    if (runsAccounts(store, x.harness)) {
+      harness = runnerOf(store, x.harness)?.chosen ?? true ? chosenRunner : x.harness;
+      connection = x.connection;
+    } else {
+      harness = x.harness;
+      account = x.connection;
+    }
+    model.text = x.model ?? '';
+    effort = x.effort ?? '';
+    speed = x.speed ?? '';
+    this
+      ..access = access
+      ..apart = apart
+      ..trust = trust;
+  }
+
+  /// What it runs on, as it is set up now; [c] is the account of an account's model.
+  Execution execution(Connection? c) {
+    final other = !ofAccounts, written = model.text.trim();
+    return Execution(
+      harness: harness,
+      provider: other ? null : c!.provider,
+      model: written.isEmpty ? null : written,
+      connection: other ? account : c!.id,
+      effort: efforts.contains(effort) ? effort : null,
+      speed: (info?.speeds.contains(speed) ?? false) ? speed : null,
+    );
+  }
+
+  /// Whether the folder's own settings may take effect, where that is a question.
+  bool get trusted => (needsTrust || !ofAccounts) && trust;
 
   Timer? _named;
 
@@ -482,22 +589,19 @@ class StartDraft extends ChangeNotifier {
       problem = null;
     });
     try {
-      final text = say.text.trim(), where = wholePath(folder.text.trim());
-      final other = !ofAccounts, written = model.text.trim();
+      final files = enclosed.all, names = await enclosed.names(files);
+      final text = told, where = wholePath(folder.text.trim());
       // As it was when Start was pressed.
-      final trusted = (needsTrust || other) && trust;
-      final x = Execution(
-        harness: harness,
-        provider: other ? null : c!.provider,
-        model: written.isEmpty ? null : written,
-        connection: other ? account : c!.id,
-        effort: efforts.contains(effort) ? effort : null,
-        speed: (info?.speeds.contains(speed) ?? false) ? speed : null,
-      );
+      final trusted = this.trusted, x = execution(c);
       final as = [harness, '$trusted', '$worksApart'].join('\n');
       var m = _made;
       if (m == null || m.folder != where || (m.agent != null && m.follows != as)) {
-        final session = into ?? await store.create(oneLine(text, 80), workspace: where);
+        final session =
+            into ??
+            await store.create(
+              oneLine(text.isEmpty && files.isNotEmpty ? files.first.name : text, 80),
+              workspace: where,
+            );
         m = _Made(session, where);
         _made = m;
       }
@@ -519,12 +623,16 @@ class StartDraft extends ChangeNotifier {
         m.how = how;
       }
       if (shown() && into == null) await store.open(m.session);
-      if (text.isNotEmpty) {
-        await store.prompt(m.session, m.agent!, text, key: _prompt.keyFor('${m.session} $text'));
+      if (text.isNotEmpty || names.isNotEmpty) {
+        final key = _prompt.keyFor('${m.session} $text', with_: names);
+        await (names.isEmpty
+            ? store.prompt(m.session, m.agent!, text, key: key)
+            : store.promptWith(m.session, m.agent!, text, names, key: key));
       }
       last = m.agent;
       _made = null;
       _prompt.heard();
+      enclosed.sent(files);
       say.clear();
       name.clear();
       return m.session;
@@ -541,6 +649,7 @@ class StartDraft extends ChangeNotifier {
   void dispose() {
     _gone = true;
     _named?.cancel();
+    handed.dispose();
     say.dispose();
     folder.dispose();
     model.dispose();
@@ -669,6 +778,7 @@ class _AccountsPageState extends State<AccountsPage> {
           (!region || _region.text.trim().isNotEmpty) &&
           (from == null || _key.text.trim().isNotEmpty);
       return PageFrame(problem: _problem, [
+        PlansPart(widget.store),
         if (widget.store.connections.isNotEmpty) ...[
           Card([
             for (final x in widget.store.connections)

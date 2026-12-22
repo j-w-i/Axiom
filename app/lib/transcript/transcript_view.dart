@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -5,18 +7,26 @@ import 'package:flutter/widgets.dart';
 
 import '../host/proto.dart';
 import '../host/session_model.dart';
+import '../patterns/attached.dart';
 import '../patterns/highlight.dart';
+import '../patterns/languages.dart';
 import '../patterns/transcript_parts.dart';
+import '../ui/commands.dart';
 import '../ui/controls.dart';
 import '../ui/editable.dart';
 import '../ui/icons.dart';
 import '../ui/press.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
+import 'afterwards.dart';
+import 'asked.dart';
 import 'inline.dart';
+import 'links.dart';
 import 'markdown.dart';
 import 'safe_text.dart';
 import 'taking.dart';
+
+export '../patterns/attached.dart' show bytesOf;
 
 /// A row: one closed block, or the end of a passage: its last blocks and the work that followed it.
 class TranscriptRow {
@@ -62,6 +72,7 @@ class TranscriptRows {
   final AgentModel agent;
   final List<TranscriptRow> rows = [];
   int _items = 0;
+  int _gone = 0;
   final List<_Group> _live = [];
 
   /// How many blocks stand beside the work they led to, and how much work stands in one row.
@@ -81,6 +92,15 @@ class TranscriptRows {
   /// Adds what is new. True if anything must be built again.
   bool sync() {
     changedFrom = rows.length;
+    // Something that was shown stands elsewhere now. Rare: it takes a break between saying that
+    // somebody spoke and saying that it was not heard.
+    if (agent.gone != _gone) {
+      _gone = agent.gone;
+      _items = changedFrom = 0;
+      rows.clear();
+      _live.clear();
+      _was = true;
+    }
     while (_items < agent.items.length) {
       final i = agent.items[_items++];
       if (i.rich || _live.isEmpty) {
@@ -165,8 +185,22 @@ class TranscriptRows {
 /// block being written rebuilds alone, at most once per frame. What is being read stays where it is;
 /// at the end, the view follows.
 class TranscriptView extends StatefulWidget {
-  const TranscriptView(this.agent, {super.key, this.onLink, this.onQuote, this.takes = false});
+  const TranscriptView(
+    this.agent, {
+    super.key,
+    this.onLink,
+    this.onQuote,
+    this.takes = false,
+    this.after,
+    this.foot,
+  });
   final AgentModel agent;
+
+  /// Stands under how its last run ended.
+  final Widget? after;
+
+  /// What stands after everything else, and scrolls with it.
+  final Widget? foot;
 
   /// What was said can be copied whole, and quoted if somebody takes it.
   final bool takes;
@@ -231,6 +265,9 @@ class TranscriptViewState extends State<TranscriptView> {
   void _open() {
     _rest();
     _rows = TranscriptRows(widget.agent);
+    showsIn(widget.agent, this);
+    _asked = null;
+    _said = '';
     widget.agent.addListener(_changed);
     _listen();
     _atEnd = true;
@@ -244,6 +281,8 @@ class TranscriptViewState extends State<TranscriptView> {
   }
 
   void _close(AgentModel a) {
+    _unmark?.cancel();
+    showsIn(a, null, was: this);
     a.removeListener(_changed);
     for (final i in _listening) {
       i.removeListener(_changed);
@@ -296,13 +335,14 @@ class TranscriptViewState extends State<TranscriptView> {
   }
 
   /// The first row in view and where its top is, from the last layout.
-  (TranscriptRow, double)? _firstVisible() {
+  /// With [of], where that one is, if it is in view.
+  (TranscriptRow, double)? _firstVisible([TranscriptRow? of]) {
     final view = context.findRenderObject();
     if (view is! RenderBox || !view.hasSize) return null;
     (TranscriptRow, double)? best;
     void visit(RenderObject o) {
       if (o is RenderMetaData && o.metaData is TranscriptRow) {
-        if (!o.hasSize || !o.attached) return;
+        if (!o.hasSize || !o.attached || of != null && !identical(o.metaData, of)) return;
         final y = o.localToGlobal(Offset.zero, ancestor: view).dy;
         if (y + o.size.height > 0 && y < view.size.height && (best == null || y < best!.$2)) {
           best = (o.metaData as TranscriptRow, y);
@@ -376,8 +416,71 @@ class TranscriptViewState extends State<TranscriptView> {
   /// What was searched for and is gone to.
   TranscriptRow? _found;
 
+  /// The prompt that was gone to last, and how it is said to who does not see it.
+  ItemModel? _asked;
+  String _said = '';
+  Timer? _unmark;
+
+  /// Goes to what was asked before, or with 1 after, what is read now. After the newest is the end,
+  /// and it is followed again.
+  void prompt(int by) {
+    final all = promptsIn(_rows.rows);
+    if (all.isEmpty) return;
+    final (before, after) = _around(all);
+    final to = by < 0 ? before : after;
+    if (to >= all.length) {
+      if (_atEnd) return;
+      toEnd();
+      setState(() => _said = 'The end');
+      return;
+    }
+    _goTo(all, to < 0 ? 0 : to);
+  }
+
+  /// Goes to one that was chosen.
+  void goTo(ItemModel i) {
+    final all = promptsIn(_rows.rows), at = all.indexWhere((a) => identical(a.$1, i));
+    if (at >= 0) _goTo(all, at);
+  }
+
+  /// Goes to a part of what was said and points to it for a moment. False: it has no place here.
+  bool goToPart(ItemModel i, int part) {
+    if (!_rows.rows.any((r) => identical(r.item, i))) return false;
+    mark(i, part);
+    setState(() => _said = 'What was found');
+    _unmark = Timer(AxMotion.pointed, () => mark(null, 0));
+    return true;
+  }
+
+  void _goTo(List<(ItemModel, TranscriptRow)> all, int at) {
+    final i = all[at].$1;
+    mark(i, 0);
+    setState(() {
+      _asked = i;
+      _said = 'Prompt ${at + 1} of ${all.length}';
+    });
+    _unmark = Timer(AxMotion.pointed, () => mark(null, 0));
+  }
+
+  /// The prompts before and after what is read: the one that was gone to, while it is in view, or
+  /// else what stands first in it.
+  (int, int) _around(List<(ItemModel, TranscriptRow)> all) {
+    final at = all.indexWhere((a) => identical(a.$1, _asked));
+    if (at >= 0 && (_firstVisible(all[at].$2)?.$2 ?? -1) >= 0) return (at - 1, at + 1);
+    final first = _atEnd ? null : _firstVisible();
+    if (first == null) return (all.length - 1, all.length);
+    final (row, y) = first;
+    final after = all.indexWhere((a) => a.$2.ordinal > row.ordinal);
+    return (
+      // One that is cut off above is gone back to.
+      all.lastIndexWhere((a) => a.$2.ordinal < row.ordinal || identical(a.$2, row) && y < 0),
+      after < 0 ? all.length : after,
+    );
+  }
+
   /// Goes to a part of an item and marks it; with null marks nothing.
   void mark(ItemModel? i, int part) {
+    _unmark?.cancel();
     if (i == null) {
       if (_found != null) setState(() => _found = null);
       return;
@@ -433,6 +536,7 @@ class TranscriptViewState extends State<TranscriptView> {
 
   void toEnd() => setState(() {
     _rest();
+    _asked = null;
     _epoch++;
     _pivot = _fromEnd();
     _atEnd = true;
@@ -446,7 +550,13 @@ class TranscriptViewState extends State<TranscriptView> {
   }
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
+  Widget build(BuildContext context) => OnCommand(
+    Command.askedBefore,
+    () => prompt(-1),
+    child: OnCommand(Command.askedNext, () => prompt(1), child: _sized(context)),
+  );
+
+  Widget _sized(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
       final ahead = box.maxHeight.isFinite ? (box.maxHeight / 18).ceil() + 24 : 80;
       if (ahead > _ahead) {
@@ -472,7 +582,10 @@ class TranscriptViewState extends State<TranscriptView> {
           // Clear of where what scrolls goes out of sight.
           padding: EdgeInsets.only(top: k == 0 ? 16 : 0),
           child: _Marked(
-            identical(rows[k], _found),
+            identical(rows[k], _found) ||
+                // Of a prompt that was gone to, the whole tile.
+                (_unmark?.isActive ?? false) && identical(rows[k].item, _asked),
+            tile: rows[k].item?.kind == ItemKind.prompt && !rows[k].isEnd,
             child: _RowView(
               rows,
               k,
@@ -515,6 +628,7 @@ class TranscriptViewState extends State<TranscriptView> {
         label: 'Transcript of ${a.name}',
         child: Stack(
           children: [
+            Semantics(liveRegion: true, label: _said, child: const SizedBox.square(dimension: 1)),
             Positioned.fill(
               child: Listener(
                 onPointerDown: (_) => _pressed++,
@@ -566,9 +680,18 @@ class TranscriptViewState extends State<TranscriptView> {
                       SliverPadding(
                         padding: side.copyWith(bottom: 28),
                         sliver: SliverToBoxAdapter(
-                          child: ListenableBuilder(
-                            listenable: a,
-                            builder: (context, _) => _Ending(a),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              ListenableBuilder(
+                                listenable: a,
+                                builder: (context, _) => Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [_Ending(a), ?widget.after],
+                                ),
+                              ),
+                              ?widget.foot,
+                            ],
                           ),
                         ),
                       ),
@@ -663,7 +786,7 @@ class _EndPosition extends ScrollPositionWithSingleContext {
   }
 }
 
-/// How the run ended, if not well.
+/// How the run ended; if well, what it changed and what it ran after that.
 class _Ending extends StatelessWidget {
   const _Ending(this.agent);
   final AgentModel agent;
@@ -676,7 +799,7 @@ class _Ending extends StatelessWidget {
       Outcome.cancelled => 'Stopped.',
       _ => null,
     };
-    if (words == null) return const SizedBox.shrink();
+    if (words == null) return AfterwardsLine(agent);
     final failed = agent.ended == Outcome.failed;
     return Padding(
       padding: const EdgeInsets.only(top: 14),
@@ -701,19 +824,25 @@ class _Ending extends StatelessWidget {
 /// Reading width, and the width of what was asked.
 const _measure = AxSpace.column, _asked = 600.0;
 
-/// Where a search has come to.
-class _Marked extends StatelessWidget {
-  const _Marked(this.on, {required this.child});
+/// Where a search has come to. What stands on a [tile] has that marked, and nothing beside it.
+class _Marked extends InheritedWidget {
+  _Marked(this.on, {required Widget child, bool tile = false})
+    : super(
+        child: Builder(
+          builder: (context) => DecoratedBox(
+            decoration: BoxDecoration(
+              color: on && !tile ? Ax.of(context).colors.selected : null,
+              borderRadius: BorderRadius.circular(AxRadius.key),
+            ),
+            child: child,
+          ),
+        ),
+      );
   final bool on;
-  final Widget child;
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_Marked>()?.on ?? false;
   @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(
-      color: on ? Ax.of(context).colors.selected : null,
-      borderRadius: BorderRadius.circular(AxRadius.key),
-    ),
-    child: child,
-  );
+  bool updateShouldNotify(_Marked old) => old.on != on;
 }
 
 final _views = Expando<BlockView>('block views');
@@ -742,6 +871,7 @@ class _RowView extends StatelessWidget {
       : Taking(
           text: () => i.source,
           onQuote: onQuote == null ? null : () => onQuote!(i),
+          links: stops ? (root) => linksOf(i, root) : null,
           stops: stops,
           child: w,
         );
@@ -769,6 +899,7 @@ class _RowView extends StatelessWidget {
               old.afterTool == afterTool &&
               old.goesOn == goesOn &&
               old.closes == closes &&
+              old.wordless == i.wordless &&
               old.onLink == onLink
           ? old
           : _views[b] = BlockView(
@@ -779,6 +910,8 @@ class _RowView extends StatelessWidget {
               afterTool: afterTool,
               goesOn: goesOn,
               closes: closes,
+              attached: i.attached,
+              wordless: i.wordless,
               whole: () => wholeCode([...i.doc.closed, ...i.doc.tail], at),
               onLink: onLink,
             );
@@ -900,10 +1033,108 @@ class _ProseState extends State<_Prose> {
       afterTool: from + k == 0 && widget.after,
       goesOn: goesOn,
       closes: last,
+      attached: i.attached,
+      wordless: i.wordless,
       whole: () => wholeCode([...i.doc.closed, ...i.doc.tail], from + k),
       onLink: widget.onLink,
     );
   }
+}
+
+/// The beginning of something that was said, on its tile: for what is not among the rows. Built whole,
+/// so not all of it.
+class PromptTile extends StatelessWidget {
+  const PromptTile(this.item, {super.key});
+  final ItemModel item;
+  static const most = 12;
+  @override
+  Widget build(BuildContext context) {
+    final t = Ax.of(context);
+    final all = [...item.doc.closed.take(most + 1), ...item.doc.tail];
+    final blocks = all.take(most).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final (k, b) in blocks.indexed)
+          BlockView(
+            b,
+            voice: item.kind,
+            by: item.name,
+            opens: k == 0,
+            goesOn: k + 1 < blocks.length && blocks[k + 1].continues,
+            closes: k + 1 == blocks.length,
+            attached: item.attached,
+            wordless: item.wordless,
+          ),
+        if (all.length > most)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              'The rest is shown once it is heard',
+              textAlign: TextAlign.right,
+              style: t.type.label.ink(t.colors.ink3),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// One text with what is in it, as a cell of a table has it: its links are taken as others are.
+class InlineText extends StatefulWidget {
+  const InlineText(this.source, this.style, this.code, {super.key, this.textAlign});
+  final String source;
+  final TextStyle style, code;
+  final TextAlign? textAlign;
+  @override
+  State<InlineText> createState() => _InlineTextState();
+}
+
+class _InlineTextState extends State<InlineText> {
+  final _recognizers = <GestureRecognizer>[];
+  void _clear() {
+    for (final r in _recognizers) {
+      r.dispose();
+    }
+    _recognizers.clear();
+  }
+
+  @override
+  void dispose() {
+    _clear();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _clear();
+    return Text.rich(
+      inlineSpan(
+        widget.source,
+        widget.style,
+        widget.code,
+        Ax.of(context).colors,
+        links: LinkScope.maybeOf(context),
+        recognizers: _recognizers,
+      ),
+      textAlign: widget.textAlign,
+    );
+  }
+}
+
+/// The links of what an item says, each once: for the keyboard, which stops at no words.
+List<Link> linksOf(ItemModel i, String? root) {
+  if (!i.rich) return const [];
+  final out = <String, Link>{};
+  for (final b in [...i.doc.closed, ...i.doc.tail]) {
+    if (b.kind == BlockKind.code || b.kind == BlockKind.rule) continue;
+    for (final (words, url, _) in linkedRuns(inlineRuns(b.text))) {
+      if (url == null || out.containsKey(url)) continue;
+      if (linkOf(url, words, root: root) case final l?) out[url] = l;
+      if (out.length >= 100) return out.values.toList();
+    }
+  }
+  return out.values.toList();
 }
 
 /// All of a code block that was cut into parts, from any of them.
@@ -931,7 +1162,13 @@ class BlockView extends StatefulWidget {
     this.closes = false,
     this.whole,
     this.onLink,
+    this.attached = const [],
+    this.wordless = false,
   });
+
+  /// What came with it, over its first words; there may be none of them.
+  final List<Attached> attached;
+  final bool wordless;
   final String Function()? whole;
   final Block block;
   final ItemKind voice;
@@ -978,6 +1215,7 @@ class _BlockViewState extends State<BlockView> {
         code,
         c,
         onLink: widget.onLink,
+        links: LinkScope.maybeOf(context),
         recognizers: _recognizers,
       );
       final w = ConstrainedBox(
@@ -1079,6 +1317,17 @@ class _BlockViewState extends State<BlockView> {
         ],
       );
     }
+    final gave = asked && widget.opens && widget.attached.isNotEmpty;
+    if (gave) {
+      child = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SelectionContainer.disabled(child: AttachedList(widget.attached)),
+          if (!widget.wordless) ...[const SizedBox(height: 8), child],
+        ],
+      );
+    }
     if (asked) {
       child = _Voice(
         child,
@@ -1159,6 +1408,7 @@ class _Voice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = Ax.of(context).colors;
+    final tile = _Marked.of(context) ? c.slab : c.plate;
     final inner = SizedBox(
       width: fits ? null : double.infinity,
       child: Padding(
@@ -1166,12 +1416,12 @@ class _Voice extends StatelessWidget {
         child: child,
       ),
     );
-    if (opens && closes) return Surface(c.plate, radius: AxRadius.card, child: inner);
+    if (opens && closes) return Surface(tile, radius: AxRadius.card, child: inner);
     // Parts of one tile, each a row of its own: they make one shape, without its edges.
     const r = Radius.circular(AxRadius.card);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: c.plate.fill,
+        color: tile.fill,
         borderRadius: BorderRadius.vertical(
           top: opens ? r : Radius.zero,
           bottom: closes ? r : Radius.zero,
@@ -1258,8 +1508,11 @@ class _CodeBlockState extends State<CodeBlock> {
   Widget build(BuildContext context) {
     final t = Ax.of(context), c = t.colors, b = widget.block;
     final style = t.type.code;
+    final said = b.text.split('\n');
+    final language = languageOf(b.language), plain = isPlain(b.language);
+    final open = language == null ? null : opens(language, said);
     final lines = [
-      for (final l in b.text.split('\n'))
+      for (final l in said)
         l.length > CodeBlock.maxColumns
             ? '${literal(cutTo(l, CodeBlock.maxColumns))} … ${l.length - CodeBlock.maxColumns} more'
             : literal(l),
@@ -1292,7 +1545,15 @@ class _CodeBlockState extends State<CodeBlock> {
                       children: [
                         for (final (i, l) in lines.indexed) ...[
                           if (i > 0) const TextSpan(text: '\n'),
-                          highlight(l, style, c),
+                          plain
+                              ? TextSpan(text: l, style: style.ink(c.codePlain))
+                              : highlight(
+                                  l,
+                                  style,
+                                  c,
+                                  language: language,
+                                  open: open?[i] ?? nothingOpen,
+                                ),
                         ],
                       ],
                     ),
@@ -1402,14 +1663,10 @@ class TableBlock extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Flexible(
-                            child: Text.rich(
-                              inlineSpan(
-                                k < r.length ? r[k] : '',
-                                head && i == 0 ? t.type.labelStrong : t.type.ui.ink(c.ink2),
-                                t.type.codeSmall,
-                                c,
-                              ),
-                              style: head && i == 0 ? t.type.labelStrong : t.type.ui,
+                            child: InlineText(
+                              k < r.length ? r[k] : '',
+                              head && i == 0 ? t.type.labelStrong : t.type.ui.ink(c.ink2),
+                              t.type.codeSmall,
                               textAlign: k < align.length ? align[k] : TextAlign.left,
                             ),
                           ),
@@ -1425,12 +1682,6 @@ class TableBlock extends StatelessWidget {
     );
   }
 }
-
-String _bytes(int n) => n < 1000
-    ? '$n B'
-    : n < 1000000
-    ? '${(n / 1000).round()} kB'
-    : '${(n / 1000000).toStringAsFixed(1)} MB';
 
 /// What a call changed, file by file.
 class _Changes extends StatelessWidget {
@@ -1450,7 +1701,7 @@ class _Changes extends StatelessWidget {
               padding: const EdgeInsets.only(top: 4, bottom: 4),
               child: Text(oneLine(literal(f.path), 200), style: t.type.codeSmall.ink(c.ink3)),
             ),
-          DiffLines(f.lines),
+          DiffLines(f.lines, path: f.path),
         ],
         if (left > 0)
           Padding(
@@ -1551,11 +1802,11 @@ class ToolRow extends StatelessWidget {
         ? ''
         : detailOf(args);
     final shown = item.argsCut > 0 && !patch
-        ? '${_bytes(item.argsCut)} of arguments, not kept'
+        ? '${bytesOf(item.argsCut)} of arguments, not kept'
         : oneLine(literal(cutTo(detail, 800)), 400);
     final result = item.result;
     final summary = item.resultCut > 0
-        ? '${_bytes(item.resultCut)}, not kept'
+        ? '${bytesOf(item.resultCut)}, not kept'
         : result is Map
         ? oneLine('${result['summary'] ?? ''}', 160)
         : '';

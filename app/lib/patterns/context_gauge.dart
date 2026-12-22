@@ -55,13 +55,19 @@ class ContextGauge extends StatelessWidget {
     final share = given == null || !given.isFinite ? null : given.clamp(0.0, 1.0);
     final high = share != null && share >= .85;
     final about = v.provenance == Provenance.estimated ? 'about ' : '';
-    final percent = share == null ? 'not reported' : '$about${(share * 100).round()}%';
+    // Without its size, how much is in it is all that can be said.
+    final count = given == null && v.used != null && v.provenance != Provenance.unknown;
+    final percent = count
+        ? '$about${tokens(v.used!)}'
+        : share == null
+        ? 'not reported'
+        : '$about${(share * 100).round()}%';
     final amount = share != null && v.used != null && v.window != null
         ? '$about${tokens(v.used!)} of ${tokens(v.window!)}'
         : null;
     final spoken =
-        'Context, ${amount == null ? percent : '$percent, $amount'}'
-        '${share == null ? '' : ', ${v.provenance.words}'}';
+        'Context, ${amount == null ? percent : '$percent, $amount'}${count ? ' tokens' : ''}'
+        '${share == null && !count ? '' : ', ${v.provenance.words}'}';
     final strong = t.type.labelStrong.ink(high ? c.attentionText : c.ink1);
     final quiet = t.type.label.ink(c.ink3);
     final scaler = MediaQuery.textScalerOf(context);
@@ -87,7 +93,7 @@ class ContextGauge extends StatelessWidget {
           return true;
         }
 
-        final ring = fits(8 + 16);
+        final ring = !count && fits(8 + 16);
         final label = fits(8 + wide('Context', quiet));
         final more = amount != null && fits(8 + wide(amount, quiet));
         return Row(

@@ -52,7 +52,7 @@ pub struct Said {
 }
 
 /// What the system says a folder is.
-fn identity(p: &Path) -> io::Result<(u64, u64)> {
+pub(crate) fn identity(p: &Path) -> io::Result<(u64, u64)> {
     let m = std::fs::metadata(p)?;
     if !m.is_dir() {
         return Err(io::Error::other("it is not a folder"));
@@ -66,7 +66,7 @@ fn identity(p: &Path) -> io::Result<(u64, u64)> {
     Ok((0, 0))
 }
 
-fn plain(s: &str, most: usize, what: &str) -> Result<(), WireError> {
+pub(crate) fn plain(s: &str, most: usize, what: &str) -> Result<(), WireError> {
     if s.trim().is_empty() || s.len() > most || s.chars().any(char::is_control) {
         return Err(bad(format!("{what} must be a line of at most {most} bytes")));
     }

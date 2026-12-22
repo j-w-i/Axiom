@@ -2,6 +2,24 @@
 /// decodes what it writes, so the two cannot drift apart unnoticed.
 library;
 
+import 'arranged.dart';
+import 'earlier.dart';
+import 'filled.dart';
+import 'limits.dart';
+import 'terminal_modes.dart';
+import 'told.dart';
+
+export 'awake.dart';
+export 'limits.dart';
+export 'terminal_modes.dart';
+export 'told.dart';
+export 'report.dart';
+export 'usage.dart';
+
+part 'attached.dart';
+part 'prompts.dart';
+part 'questions.dart';
+
 const int protocol = 1;
 
 T _enum<T extends Enum>(List<T> all, Object? v, T other) =>
@@ -113,6 +131,7 @@ class Changes {
     this.diff = '',
     this.whole = true,
     this.repositories = const [],
+    this.shown,
     this.upstream,
     this.ahead,
     this.behind,
@@ -131,6 +150,7 @@ class Changes {
             (f! as Json)['path']! as String,
             (f as Json)['what']! as String,
             digest: f['digest'] as String?,
+            kept: f['kept'] as String?,
           ),
       ],
       diff = j['diff']! as String,
@@ -138,6 +158,7 @@ class Changes {
       repositories = [
         for (final r in j['repositories'] as List<Object?>? ?? const []) r! as String,
       ],
+      shown = j['shown'] as String?,
       upstream = j['upstream'] as String?,
       ahead = j['ahead'] as int?,
       behind = j['behind'] as int?,
@@ -153,6 +174,9 @@ class Changes {
 
   /// The repositories in the folder: `''` is its own.
   final List<String> repositories;
+
+  /// Which of them this is of.
+  final String? shown;
 
   /// What the branch follows, and how far apart they were at the last fetch.
   final String? upstream;
@@ -258,11 +282,14 @@ class Suggested {
 }
 
 class Changed {
-  const Changed(this.path, this.what, {this.digest});
+  const Changed(this.path, this.what, {this.digest, this.kept});
   final String path, what;
 
   /// Of what is there now; none if there is nothing, or it is too large to commit from here.
   final String? digest;
+
+  /// Why what is in it is given to no model, if it is not.
+  final String? kept;
 }
 
 /// A file of a folder, for its person to read.
@@ -599,6 +626,9 @@ class Screen {
     this.mostBack = 0,
     this.appCursor = false,
     this.bracketed = false,
+    this.alternate = false,
+    this.mouse = Mouse.none,
+    this.sgr = false,
     this.ended,
   });
   Screen.decode(Json j)
@@ -618,6 +648,9 @@ class Screen {
       mostBack = j['most_back'] as int? ?? 0,
       appCursor = j['app_cursor'] == true,
       bracketed = j['bracketed'] == true,
+      alternate = j['alternate'] == true,
+      mouse = Mouse.of(j['mouse']),
+      sgr = j['sgr'] == true,
       ended = j['ended'] as String?;
   final String terminal, title;
   final int version, cols, back, mostBack;
@@ -628,6 +661,13 @@ class Screen {
 
   /// Arrow keys as an application has them; pasted text marked.
   final bool appCursor, bracketed;
+
+  /// A program has the whole screen: there is nothing to scroll back through.
+  final bool alternate;
+
+  /// What the program wants to be told of the mouse; and whether without a limit of columns.
+  final Mouse mouse;
+  final bool sgr;
   final String? ended;
 
   /// Its text, a line for each row.
@@ -686,6 +726,7 @@ class CopyFile extends Changed {
     super.path,
     super.what, {
     super.digest,
+    super.kept,
     this.run = false,
     this.there,
     this.diff,
@@ -704,7 +745,12 @@ class CopyFile extends Changed {
       never = j['never'] as String?,
       runs = j['runs'] as bool? ?? false,
       others = [for (final o in j['others'] as List<Object?>? ?? const []) o! as String],
-      super(j['path']! as String, j['what']! as String, digest: j['digest'] as String?);
+      super(
+        j['path']! as String,
+        j['what']! as String,
+        digest: j['digest'] as String?,
+        kept: j['kept'] as String?,
+      );
 
   /// What the folder has now; null if it has none. The copy's is [digest].
   final String? there;
@@ -753,8 +799,9 @@ class Moved {
   final List<(String, String)> left;
 }
 
-/// What it is that waits: a question, or what an agent came to that nobody has seen.
-enum Need { asks, failed, limit, finished, unknown }
+/// What it is that waits: whether an agent may do something, what one wants to know, or what one came
+/// to that nobody has seen.
+enum Need { asks, question, failed, limit, cut, finished, unknown }
 
 /// Something that waits for a person, wherever it is.
 class Waits {
@@ -768,6 +815,10 @@ class Waits {
     this.subject,
     this.at, {
     this.need = Need.asks,
+    this.resetsAt,
+    this.question = '',
+    this.run,
+    this.snoozed = false,
   });
   Waits.decode(Json j)
     : need = _enum(Need.values, j['need'] ?? 'asks', Need.unknown),
@@ -776,13 +827,29 @@ class Waits {
       agent = j['agent']! as String,
       name = j['name']! as String,
       request = j['request'] as String? ?? '',
+      question = j['question'] as String? ?? '',
       what = j['what'] as String? ?? '',
       subject = j['subject']! as String,
-      at = j['at']! as int;
+      at = j['at']! as int,
+      resetsAt = j['resets_at'] as int?,
+      run = j['run'] as String?,
+      snoozed = j['snoozed'] as bool? ?? false;
   final Need need;
 
+  /// Of a limit: when it resets, if that is known.
+  final int? resetsAt;
+
+  /// An answer is waited for.
+  bool get open => need == Need.asks || need == Need.question;
+
+  /// Of what was cut short: the run that can be gone on with.
+  final String? run;
+
+  /// Its person wants to hear of it later.
+  final bool snoozed;
+
   /// [subject]: how it begins. All of it is where it is asked.
-  final String session, title, agent, name, request, what, subject;
+  final String session, title, agent, name, request, question, what, subject;
   final int at;
 }
 
@@ -798,10 +865,12 @@ class HarnessInfo {
     this.access = const [],
     this.accounts,
     this.effort = false,
+    this.tellsLimits = false,
     this.own = false,
     this.runs = const [],
     this.chosen = false,
     this.install,
+    this.asks = false,
   });
   HarnessInfo.decode(Json j)
     : id = j['id']! as String,
@@ -812,10 +881,12 @@ class HarnessInfo {
       accountsNeedTrust = j['accounts_need_trust'] as bool? ?? true,
       accounts = j['accounts'] as String?,
       effort = j['effort'] as bool? ?? false,
+      tellsLimits = j['tells_limits'] as bool? ?? false,
       own = j['own'] as bool? ?? false,
       runs = [for (final p in j['runs'] as List<Object?>? ?? const []) p! as String],
       chosen = j['chosen'] as bool? ?? false,
       install = j['install'] as String?,
+      asks = j['asks'] as bool? ?? false,
       access = [
         for (final a in j['access'] as List<Object?>? ?? const [])
           _enum(Access.values, a, Access.unknown),
@@ -825,11 +896,17 @@ class HarnessInfo {
   /// Null if it is not there or may not be started; then [problem] says why.
   final String? program, problem;
 
+  /// It can ask its person something, whatever its access.
+  final bool asks;
+
   /// Its person added it themself.
   final bool own;
 
   /// It can be told how hard to try.
   final bool effort;
+
+  /// It may say how much of its account's plan is used, while it runs.
+  final bool tellsLimits;
 
   /// What an account of it beside the first is called as a provider, if there can be any.
   final String? accounts;
@@ -1074,11 +1151,17 @@ sealed class Body {
           j['agent']! as String,
           _enum(AgentPhase.values, j['state'], AgentPhase.unknown),
         ),
-        'run.started' => RunStarted(j['run']! as String, j['agent']! as String),
+        'run.started' => RunStarted(
+          j['run']! as String,
+          j['agent']! as String,
+          why: Why.decode(j['why']),
+        ),
+        'run.stopping' => RunStopping(j['run']! as String),
         'run.ended' => RunEnded(
           j['run']! as String,
           _enum(Outcome.values, j['outcome'], Outcome.unknown),
           j['error'] as String?,
+          limit: j['limit'] == null ? null : LimitStop.decode(j['limit']! as Json),
         ),
         'item.started' => ItemStarted(
           j['item']! as String,
@@ -1088,6 +1171,8 @@ sealed class Body {
           j['name'] as String? ?? '',
           j['args'],
           argsCut: j['args_cut'] as int? ?? 0,
+          key: j['key'] as String?,
+          attached: Attached.all(j['with']),
         ),
         'item.delta' => ItemDelta(j['item']! as String, j['text']! as String),
         'item.ended' => ItemEnded(
@@ -1109,6 +1194,18 @@ sealed class Body {
           session: j['session'] as bool? ?? false,
         ),
         'request.closed' => RequestClosed(j['request']! as String, j['answer']! as String),
+        'question.opened' => QuestionOpened(
+          j['question']! as String,
+          j['agent']! as String,
+          [for (final a in j['asks']! as List<Object?>) Ask.decode(a! as Json)],
+          digest: j['digest'] as String? ?? '',
+          run: j['run'] as String?,
+        ),
+        'question.closed' => QuestionClosed(
+          j['question']! as String,
+          _enum(Put.values, j['how'], Put.unknown),
+          [for (final p in j['said'] as List<Object?>? ?? const []) Pick.decode(p! as Json)],
+        ),
         'usage' => UsageReported(
           j['agent']! as String,
           Usage.decode(j['usage']! as Json),
@@ -1124,12 +1221,23 @@ sealed class Body {
           cut: j['cut'] as bool? ?? false,
           aside: j['aside'] as bool? ?? false,
         ),
+        'agent.context' => AgentContext(
+          j['agent']! as String,
+          j['used'] as int?,
+          j['window'] as int?,
+          _enum(Known.values, j['provenance'], Known.unknown),
+        ),
         'todo' => TodoSaid(
           j['agent']! as String,
           [for (final s in (j['steps'] as List<Object?>?) ?? const []) Todo.decode(s! as Json)],
           run: j['run'] as String?,
           text: j['text'] as String?,
         ),
+        'session.brought' => SessionBrought(BroughtIn.decode(j)),
+        'prompt.waits' => PromptWaits._decode(j),
+        'prompt.heard' => PromptHeard._decode(j),
+        'prompt.taken' => PromptTaken._decode(j),
+        'agent.hears' => AgentHears._decode(j),
         _ => UnknownBody('$type'),
       };
     } on TypeError {
@@ -1144,14 +1252,23 @@ sealed class Body {
     'agent.changed',
     'agent.state',
     'run.started',
+    'run.stopping',
     'run.ended',
     'item.started',
     'item.delta',
     'item.ended',
     'request.opened',
     'request.closed',
+    'question.opened',
+    'question.closed',
     'usage',
+    'agent.context',
     'todo',
+    'session.brought',
+    'prompt.waits',
+    'prompt.heard',
+    'prompt.taken',
+    'agent.hears',
   };
 }
 
@@ -1211,15 +1328,27 @@ class AgentStateChanged extends Body {
 }
 
 class RunStarted extends Body {
-  const RunStarted(this.run, this.agent);
+  const RunStarted(this.run, this.agent, {this.why});
   final String run, agent;
+
+  /// Null: something was said to it.
+  final Why? why;
+}
+
+/// Its person has asked for it to stop. How it ends is said when it has.
+class RunStopping extends Body {
+  const RunStopping(this.run);
+  final String run;
 }
 
 class RunEnded extends Body {
-  const RunEnded(this.run, this.outcome, this.error);
+  const RunEnded(this.run, this.outcome, this.error, {this.limit});
   final String run;
   final Outcome outcome;
   final String? error;
+
+  /// It failed because what it runs on is spent.
+  final LimitStop? limit;
 }
 
 class ItemStarted extends Body {
@@ -1231,7 +1360,15 @@ class ItemStarted extends Body {
     this.name,
     this.args, {
     this.argsCut = 0,
+    this.key,
+    this.attached = const [],
   });
+
+  /// Of what a person said: what they gave with it.
+  final List<Attached> attached;
+
+  /// Of what a person said: the name their client gave it.
+  final String? key;
 
   /// How many bytes of arguments were too many to keep; then there are none.
   final int argsCut;
@@ -1314,6 +1451,16 @@ class UsageReported extends Body {
   final bool aside;
 }
 
+/// How full an agent's context is, in tokens, in place of what was said before.
+class AgentContext extends Body {
+  const AgentContext(this.agent, this.used, this.window, this.provenance);
+  final String agent;
+
+  /// Null: not known any more. [window] is null until it is known.
+  final int? used, window;
+  final Known provenance;
+}
+
 enum TodoState { todo, doing, done, unknown }
 
 /// One of the things an agent means to do.
@@ -1335,6 +1482,12 @@ class TodoSaid extends Body {
 
   /// Markdown.
   final String? text;
+}
+
+/// The beginning of the session is from elsewhere (decision 0026).
+class SessionBrought extends Body {
+  const SessionBrought(this.from);
+  final BroughtIn from;
 }
 
 class UnknownBody extends Body {
@@ -1360,11 +1513,13 @@ class SessionInfo {
       created = j['created']! as int,
       updated = j['updated']! as int,
       lastSeq = j['last_seq']! as int,
-      running = j['running']! as bool;
+      running = j['running']! as bool,
+      arranged = Arranged.decode(j);
   final String id, title;
   final String? workspace;
   final int created, updated, lastSeq;
   final bool running;
+  final Arranged arranged;
 }
 
 sealed class Message {
@@ -1376,7 +1531,12 @@ sealed class Message {
     if (j case {'session': final String s, 'resync': final int n}) return Resync(s, n);
     if (j case {'session': final String s, 'fault': final String f}) return Fault(s, f);
     if (j case {'waiting': final int n}) return WaitingChanged(n);
-    if (j case {'open': final String path}) return FolderOpened(path);
+    if (j case {'open': final String path}) {
+      final f = j['filled'] as Json?;
+      return FolderOpened(path, f == null ? null : Filled.decode(f));
+    }
+    if (j case {'limits': final int n}) return LimitsChanged(n);
+    if (j case {'sessions': final int n}) return SessionsChanged(n);
     if (j case {'id': final int id, 'error': final Json e}) {
       return Failed(id, e['code'] as String? ?? 'unknown', e['message'] as String? ?? '');
     }
@@ -1394,12 +1554,27 @@ class Events extends Message {
 /// What waits for a person is something else now.
 /// A person asked in a terminal for a folder to be shown.
 class FolderOpened extends Message {
-  const FolderOpened(this.path);
+  const FolderOpened(this.path, [this.filled]);
   final String path;
+
+  /// Words for the box there.
+  final Filled? filled;
 }
 
 class WaitingChanged extends Message {
   const WaitingChanged(this.count);
+  final int count;
+}
+
+/// What is known of accounts' plans is something else now.
+class LimitsChanged extends Message {
+  const LimitsChanged(this.count);
+  final int count;
+}
+
+/// The list of sessions is another now.
+class SessionsChanged extends Message {
+  const SessionsChanged(this.count);
   final int count;
 }
 

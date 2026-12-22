@@ -1,8 +1,10 @@
 import Cocoa
 import FlutterMacOS
+import UserNotifications
 
 class MainFlutterWindow: NSWindow, NSDraggingDestination {
   private var drops: FlutterMethodChannel?
+  private var notices: Notices?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -50,6 +52,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
     }
     drops = FlutterMethodChannel(
       name: "axiom/drop", binaryMessenger: flutterViewController.engine.binaryMessenger)
+    notices = Notices(flutterViewController.engine.binaryMessenger, window: self)
     // Files that are there. Nothing that would have to be written somewhere first.
     registerForDraggedTypes([.fileURL])
     super.awakeFromNib()
@@ -94,5 +97,82 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
   private func setBar() {
     toolbar = NSToolbar(identifier: "header")
     toolbarStyle = .unified
+  }
+}
+
+/// Tells a person of what waits for them, outside the window (app/lib/shell/told.dart).
+final class Notices: NSObject, UNUserNotificationCenterDelegate {
+  private let channel: FlutterMethodChannel
+  private weak var window: NSWindow?
+  private let center = UNUserNotificationCenter.current()
+
+  init(_ messenger: FlutterBinaryMessenger, window: NSWindow) {
+    channel = FlutterMethodChannel(name: "axiom/told", binaryMessenger: messenger)
+    self.window = window
+    super.init()
+    center.delegate = self
+    // What one before this showed leads nowhere any more.
+    center.removeAllDeliveredNotifications()
+    channel.setMethodCallHandler { [weak self] call, result in self?.does(call, result) }
+  }
+
+  private func does(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    switch (call.method, call.arguments) {
+    case ("allowed", _):
+      center.getNotificationSettings { s in
+        let now: String
+        switch s.authorizationStatus {
+        case .notDetermined: now = "unasked"
+        case .denied: now = "no"
+        default: now = "yes"
+        }
+        DispatchQueue.main.async { result(now) }
+      }
+      return
+    case ("ask", _):
+      center.requestAuthorization(options: [.alert, .sound]) { yes, _ in
+        DispatchQueue.main.async { result(yes ? "yes" : "no") }
+      }
+      return
+    case ("show", let args as [String: Any]):
+      guard let id = args["id"] as? Int else { break }
+      let what = UNMutableNotificationContent()
+      what.title = args["title"] as? String ?? ""
+      what.body = args["body"] as? String ?? ""
+      what.sound = args["sound"] as? Bool == true ? .default : nil
+      // Not allowed, or not asked yet: nothing is shown, and Settings says so.
+      center.add(UNNotificationRequest(identifier: String(id), content: what, trigger: nil)) { _ in }
+    case ("withdraw", let id as Int):
+      center.removePendingNotificationRequests(withIdentifiers: [String(id)])
+      center.removeDeliveredNotifications(withIdentifiers: [String(id)])
+    case ("badge", let n as Int):
+      NSApp.dockTile.badgeLabel = n > 0 ? String(n) : nil
+    case ("raise", _):
+      NSApp.activate(ignoringOtherApps: true)
+      window?.makeKeyAndOrderFront(nil)
+    default:
+      result(FlutterMethodNotImplemented)
+      return
+    }
+    result(nil)
+  }
+
+  /// Whether to tell has been decided already: also with the window in front, of what is not in it.
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+    withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    done([.banner, .list, .sound])
+  }
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+    withCompletionHandler done: @escaping () -> Void
+  ) {
+    let id = Int(response.notification.request.identifier)
+    if response.actionIdentifier == UNNotificationDefaultActionIdentifier, let id = id {
+      DispatchQueue.main.async { self.channel.invokeMethod("pressed", arguments: id) }
+    }
+    done()
   }
 }

@@ -6,8 +6,45 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod arranged;
+mod attachments;
+mod awake;
+mod filled;
+pub mod git;
+mod gone;
+mod import;
 pub mod limits;
+mod prompts;
+mod pulls;
+pub mod questions;
+mod quota;
+mod report;
+mod schedules;
 pub mod script;
+mod search;
+pub mod terminal;
+mod told;
+mod usage;
+
+pub use attachments::{
+    ATTACH_PART, ATTACHED_NOTE, Attached, AttachedKind, AttachedPart, MOST_ATTACHED,
+};
+pub use awake::{Awake, Held, StayAwake};
+pub use filled::{Filled, PROMPT};
+pub use gone::{DELETED, Deleted, OnlyIn};
+pub use import::*;
+pub use prompts::{Hears, Moment};
+pub use pulls::{CheckState, Pull, PullCheck, PullComment, PullLook, PullOpened, PullState};
+pub use quota::{AccountLimits, LimitStop, PlanWindow, WindowKind};
+pub use report::{JournalStand, Logged, Report, Runner};
+pub use schedules::*;
+pub use search::{FoundSaid, FoundSession, MOST_HITS, SEARCH_WORDS, SNIPPET, Searched};
+pub use told::{Continued, Why};
+pub use usage::{USAGE_COSTS, USAGE_ROWS, UsageBy, UsageCost, UsageRow, UsageSum};
+
+pub use questions::{Ask, AskOption, Pick};
+
+pub use arranged::*;
 
 /// Raised when a change would be misread by the other side.
 pub const PROTOCOL: u32 = 1;
@@ -41,7 +78,7 @@ macro_rules! ids {
         }
     )*};
 }
-ids!(SessionId "s", AgentId "a", RunId "r", ItemId "i", RequestId "q");
+ids!(SessionId "s", AgentId "a", RunId "r", ItemId "i", RequestId "q", QuestionId "w");
 
 /// Sortable by creation time: milliseconds, then 64 random bits.
 fn fresh(prefix: &str) -> String {
@@ -302,7 +339,12 @@ pub enum Body {
         workspace: Option<String>,
     },
     #[serde(rename = "session.titled")]
-    SessionTitled { title: String },
+    SessionTitled {
+        title: String,
+        /// It is a person's own; absent: it was named by itself.
+        #[serde(default, skip_serializing_if = "not")]
+        person: bool,
+    },
     #[serde(rename = "agent.added")]
     AgentAdded {
         agent: AgentId,
@@ -337,13 +379,26 @@ pub enum Body {
     #[serde(rename = "agent.state")]
     AgentState { agent: AgentId, state: AgentState },
     #[serde(rename = "run.started")]
-    RunStarted { run: RunId, agent: AgentId },
+    RunStarted {
+        run: RunId,
+        agent: AgentId,
+        /// Absent: something was said to it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<Why>,
+    },
+    /// Its person has asked for it to stop, and it is told so next. Recovery ends such a run as
+    /// stopped, not as cut short.
+    #[serde(rename = "run.stopping")]
+    RunStopping { run: RunId },
     #[serde(rename = "run.ended")]
     RunEnded {
         run: RunId,
         outcome: Outcome,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        /// It failed because what it runs on is spent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<Box<LimitStop>>,
     },
     #[serde(rename = "item.started")]
     ItemStarted {
@@ -360,6 +415,12 @@ pub enum Body {
         /// How long they were, if they were too long to keep: then `args` is absent.
         #[serde(default, skip_serializing_if = "none")]
         args_cut: u64,
+        /// Of what a person said: the name their client gave it ([`Call::Prompt`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+        /// Of what a person said: what they gave with it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        with: Vec<Attached>,
     },
     /// Text appended to an item. Coalesced: one per item per flush.
     #[serde(rename = "item.delta")]
@@ -398,6 +459,25 @@ pub enum Body {
     },
     #[serde(rename = "request.closed")]
     RequestClosed { request: RequestId, answer: String },
+    /// An agent asks its person something: no approval (SI-2), and nothing is allowed by an answer.
+    #[serde(rename = "question.opened")]
+    QuestionOpened {
+        question: QuestionId,
+        agent: AgentId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<RunId>,
+        asks: Vec<Ask>,
+        /// Names exactly these. Sent back with the answer.
+        digest: String,
+    },
+    #[serde(rename = "question.closed")]
+    QuestionClosed {
+        question: QuestionId,
+        how: questions::Closed,
+        /// What it was answered; of one that expired, what was said too late to be heard.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        said: Vec<Pick>,
+    },
     #[serde(rename = "usage")]
     Usage {
         agent: AgentId,
@@ -423,6 +503,18 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "not")]
         aside: bool,
     },
+    /// How full an agent's context is, in tokens, in place of what was said before. Nothing to add up.
+    #[serde(rename = "agent.context")]
+    AgentContext {
+        agent: AgentId,
+        /// Absent: not known any more, as after it was shortened.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        used: Option<u64>,
+        /// How many there may be, once that is known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<u64>,
+        provenance: Provenance,
+    },
     /// What an agent means to do, as it says itself: all of it, in place of what it said before.
     /// Without steps and text there is none any more.
     #[serde(rename = "todo")]
@@ -436,6 +528,27 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
     },
+    /// Where the beginning of the session is from (decision 0026).
+    #[serde(rename = "session.brought")]
+    SessionBrought(Box<BroughtIn>),
+    /// Something said to an agent waits to be heard by it. Said again if it changes.
+    #[serde(rename = "prompt.waits")]
+    PromptWaits {
+        agent: AgentId,
+        item: ItemId,
+        /// Until the turn it is in is over ([`Moment::After`]).
+        #[serde(default, skip_serializing_if = "not")]
+        after: bool,
+    },
+    /// It is told these now: they wait no longer.
+    #[serde(rename = "prompt.heard")]
+    PromptHeard { agent: AgentId, items: Vec<ItemId> },
+    /// A person has taken it back, and the agent has heard nothing of it.
+    #[serde(rename = "prompt.taken")]
+    PromptTaken { agent: AgentId, item: ItemId },
+    /// What an agent's program does with what is said to it while it works, as it has said itself.
+    #[serde(rename = "agent.hears")]
+    AgentHears { agent: AgentId, how: Hears },
     /// Something newer than this build.
     #[serde(untagged)]
     Unknown(Value),
@@ -473,21 +586,27 @@ pub struct SessionInfo {
     pub updated: u64,
     pub last_seq: u64,
     pub running: bool,
+    #[serde(flatten)]
+    pub arranged: Arranged,
 }
 
 /// What it is that waits for a person.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Need {
-    /// A question that is open.
+    /// A question that is open: may it do something.
     #[default]
     Asks,
+    /// It wants to know something, and allows nothing by it: `question`.
+    Question,
     /// Its run failed, and nobody has seen that.
     Failed,
     /// What it runs on is spent.
     Limit,
     /// It has finished, and nobody has seen that.
     Finished,
+    /// The host ended while it worked.
+    Cut,
     #[serde(other)]
     Unknown,
 }
@@ -504,12 +623,23 @@ pub struct Waits {
     /// Of a question.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<RequestId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<QuestionId>,
+    /// Of what was cut short: what [`Call::Continue`] names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunId>,
     #[serde(default)]
     pub what: String,
     /// The beginning of what it is about. All of it is where it is asked, and is answered there.
     pub subject: String,
     /// Since when.
     pub at: u64,
+    /// Of a limit: when it resets, in milliseconds since 1970, if that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<u64>,
+    /// The person has put its session off, and is not to be asked now.
+    #[serde(default, skip_serializing_if = "not")]
+    pub snoozed: bool,
 }
 
 /// What has been changed in a folder since its last commit.
@@ -527,6 +657,9 @@ pub struct Changes {
     /// The repositories in the folder: `""` is the folder's own, others are paths below it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<String>,
+    /// Which of them this is of: the one that was asked for, or that was taken where none was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
     /// The branch it follows, and how far it is ahead and behind as git knew at the last fetch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream: Option<String>,
@@ -640,6 +773,9 @@ pub struct Changed {
     /// it is too large to be committed from here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
+    /// Why what is in it is given to no model: it is protected, or kept from agents. A person sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
 }
 
 /// What an agent has changed in its own copy of the folder.
@@ -695,6 +831,9 @@ pub struct CopyFile {
     /// Why it is never brought in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub never: Option<String>,
+    /// Why what is in it is given to no other model, as of what has changed in the folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
     /// It runs when someone builds, tests or installs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub runs: bool,
@@ -990,6 +1129,15 @@ pub struct Screen {
     pub app_cursor: bool,
     #[serde(default, skip_serializing_if = "not")]
     pub bracketed: bool,
+    /// A program has the whole screen, and there is nothing to scroll back through.
+    #[serde(default, skip_serializing_if = "not")]
+    pub alternate: bool,
+    /// What the program wants to be told of the mouse, and whether in the form that has no limit of
+    /// columns (SGR).
+    #[serde(default, skip_serializing_if = "terminal::Mouse::none")]
+    pub mouse: terminal::Mouse,
+    #[serde(default, skip_serializing_if = "not")]
+    pub sgr: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<String>,
 }
@@ -1033,6 +1181,9 @@ pub struct HarnessInfo {
     /// It can be told how hard to try (`low`, `medium`, `high`).
     #[serde(default)]
     pub effort: bool,
+    /// It may say how much of its account's plan is used, while it runs.
+    #[serde(default, skip_serializing_if = "not")]
+    pub tells_limits: bool,
     /// What an account of it beside the first is called as a provider, if there can be any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accounts: Option<String>,
@@ -1050,6 +1201,9 @@ pub struct HarnessInfo {
     /// version Axiom names. Axiom runs nothing of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<String>,
+    /// It can ask its person something, with Axiom's tool or its own, whatever its access.
+    #[serde(default, skip_serializing_if = "not")]
+    pub asks: bool,
 }
 
 /// How a program is started, as its person has said it, of it or of one account of it.
@@ -1153,6 +1307,47 @@ pub enum Call {
         title: String,
         #[serde(default)]
         workspace: Option<String>,
+    },
+    /// Looks for words in all sessions: what they are called, and what was said in them. At most
+    /// `limit` of each, [`MOST_HITS`] if nothing is said. Answers with [`Searched`].
+    #[serde(rename = "session.search")]
+    SessionSearch {
+        words: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+    /// Names a session, from 1 to [`limits::TITLE`] bytes; with no words, it has the name again that
+    /// it was made with.
+    #[serde(rename = "session.title")]
+    SessionTitle { session: SessionId, title: String },
+    /// Deletes a session that is called `title`, with all that was said in it and what its agents
+    /// had. Refused, and nothing changed, while something runs in it, unless `stop`, and while a copy
+    /// has what is nowhere else, unless `lose`. Answers with [`Deleted`].
+    #[serde(rename = "session.delete")]
+    SessionDelete {
+        session: SessionId,
+        title: String,
+        #[serde(default, skip_serializing_if = "not")]
+        stop: bool,
+        #[serde(default, skip_serializing_if = "not")]
+        lose: bool,
+    },
+    /// Arranges a person's sessions: all of `sessions`, from 1 to [`MOST_ARRANGED`], or none.
+    /// Answers with an array of [`Before`], for `restore`.
+    #[serde(rename = "session.arrange")]
+    SessionArrange {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sessions: Vec<SessionId>,
+        act: Arrange,
+    },
+    /// After how many days without a word a session is set aside by itself: an [`AsideRule`].
+    #[serde(rename = "session.rule")]
+    SessionRule {},
+    /// Says it; without `days`, none is. Begins at once.
+    #[serde(rename = "session.rule.set")]
+    SessionRuleSet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        days: Option<u32>,
     },
     /// Sends the events after `after`, then follows.
     #[serde(rename = "session.follow")]
@@ -1271,12 +1466,57 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repository: Option<String>,
     },
-    /// The branches there are, its own and the remotes': an array of names.
+    /// Has another branch out, by its name or a remote's (`origin/x`: then one of its own name is
+    /// made from it), or a new one with `create`, from what is out or from `from`. Never with force:
+    /// refused if changes would be lost, a protected name would change, or an agent is at work in
+    /// the folder. Answers with a [`git::Switched`].
+    #[serde(rename = "git.switch")]
+    GitSwitch {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<String>,
+        branch: String,
+        #[serde(default, skip_serializing_if = "not")]
+        create: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
+    /// Asks the remote what it has now, and changes nothing of the folder or of any branch here.
+    #[serde(rename = "git.fetch")]
+    GitFetch {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<String>,
+    },
+    /// The branches there are, its own first and then the remotes', the latest first: an array of
+    /// [`git::Branch`].
     #[serde(rename = "git.branches")]
     GitBranches {
         session: SessionId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repository: Option<String>,
+    },
+    /// What GitHub has of the pull request of the branch that is out, by the person's own `gh`
+    /// (decision 0040). Asked when a person presses for it, never by itself. Answers with a
+    /// [`PullLook`].
+    #[serde(rename = "pull.look")]
+    PullLook {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<String>,
+    },
+    /// Opens one, of the branch that is out into `base`. Refused unless all of it is pushed.
+    /// Answers with a [`PullOpened`].
+    #[serde(rename = "pull.open")]
+    PullOpen {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<String>,
+        title: String,
+        body: String,
+        base: String,
+        #[serde(default, skip_serializing_if = "not")]
+        draft: bool,
     },
     /// What an agent has changed in its own copy.
     #[serde(rename = "copy.changes")]
@@ -1364,7 +1604,37 @@ pub enum Call {
         /// The client's own name for it. Said twice with the same, it is said once.
         #[serde(default)]
         key: Option<String>,
+        /// Absent: now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        when: Option<Moment>,
+        /// What was sent up before ([`Call::AttachEnd`]), by name. With some, `text` may be empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        with: Vec<String>,
     },
+    /// Something of `bytes` bytes is to be sent up, to go with what is said. Answers with its name,
+    /// `attachment`.
+    #[serde(rename = "attach.begin")]
+    AttachBegin { name: String, bytes: u64 },
+    /// The next bytes of it, in base64: at most [`ATTACH_PART`]. `at`: how many came before.
+    #[serde(rename = "attach.part")]
+    AttachPart { attachment: String, at: u64, data: String },
+    /// All of it is there. Answers with [`Attached`].
+    #[serde(rename = "attach.end")]
+    AttachEnd { attachment: String },
+    /// It is not to be said after all. What was said stays.
+    #[serde(rename = "attach.drop")]
+    AttachDrop { attachment: String },
+    /// Its bytes from `at`, to be shown. Answers with [`AttachedPart`].
+    #[serde(rename = "attach.read")]
+    AttachRead { attachment: String, at: u64 },
+    /// Takes back what a person said and the agent has not heard. Answers with its `text`, or with
+    /// [`ErrorCode::Heard`].
+    #[serde(rename = "prompt.take")]
+    PromptTake { session: SessionId, agent: AgentId, item: ItemId },
+    /// Says what waits as soon as the agent can hear it; to one that is not at work, at once, with
+    /// all else that waits for it. Answers with the run.
+    #[serde(rename = "prompt.now")]
+    PromptNow { session: SessionId, agent: AgentId, item: ItemId },
     /// A person's answer.
     #[serde(rename = "request.answer")]
     Answer {
@@ -1377,17 +1647,82 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         words: Option<String>,
     },
+    /// A person answers what an agent wants to know. All of it, and only what was shown.
+    #[serde(rename = "question.answer")]
+    QuestionAnswer {
+        session: SessionId,
+        question: QuestionId,
+        /// The question's digest, as it was shown.
+        digest: String,
+        answers: Vec<Pick>,
+    },
+    /// A person puts it away: the agent hears that nobody answered.
+    #[serde(rename = "question.dismiss")]
+    QuestionDismiss { session: SessionId, question: QuestionId },
+    /// An agent whose last run was cut short goes on. Refused unless `run` is that run and nothing of
+    /// it runs. Answers with [`Continued`].
+    #[serde(rename = "agent.continue")]
+    Continue {
+        session: SessionId,
+        agent: AgentId,
+        run: RunId,
+        /// As [`Call::Prompt`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+        /// Its program cannot take up what was said before: it begins again, with what its person
+        /// said last.
+        #[serde(default, skip_serializing_if = "not")]
+        anew: bool,
+    },
+    /// Whether the computer is kept awake while agents work, and when its person wants that. Answers
+    /// with [`Awake`].
+    #[serde(rename = "awake.look")]
+    AwakeLook {},
+    #[serde(rename = "awake.set")]
+    AwakeSet { stay: StayAwake },
+    /// How the host is, for its person to read. Answers with [`Report`].
+    #[serde(rename = "host.report")]
+    HostReport {},
+    /// What was used from `from` on and before `to` (milliseconds), and what it cost, as programs
+    /// and providers said. Answers with [`UsageSum`].
+    #[serde(rename = "usage.sum")]
+    UsageSum {
+        from: u64,
+        to: u64,
+        #[serde(default)]
+        by: UsageBy,
+        /// Minutes from UTC to where its person is, for whom a day begins at midnight. Absent: as
+        /// on the host's computer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset_minutes: Option<i32>,
+    },
     /// A person has seen what an agent came to.
     #[serde(rename = "agent.seen")]
     Seen { session: SessionId, agent: AgentId },
+    /// They want to see it again: what an agent came to last waits for them as it did, since when it
+    /// ended. Without `agent`, of the one that ended last.
+    #[serde(rename = "agent.unseen")]
+    Unseen {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<AgentId>,
+    },
     /// What waits for a person, in all sessions: questions, the longest first, and what agents came
     /// to that nobody has seen.
     #[serde(rename = "host.waiting")]
     Waiting {},
+    /// How much of each account's plan is used, as far as the programs that ran on it said.
+    #[serde(rename = "account.limits")]
+    AccountLimits {},
     /// Shows a folder in the windows that are open, as where a session could begin. Nothing begins,
-    /// and nothing is allowed. Answers with how many windows there are.
+    /// and nothing is allowed. Answers with how many windows there are; with a prompt, which is put
+    /// into the box there, also with how many characters of it were `hidden`.
     #[serde(rename = "window.open")]
-    Open { path: String },
+    Open {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+    },
     #[serde(rename = "connection.list")]
     Connections {},
     /// Adds an account, a key or a server. The secret goes to the system's store and nowhere else.
@@ -1476,6 +1811,11 @@ pub enum Call {
         agent: Option<AgentId>,
         path: String,
     },
+    /// Opens an address in the person's browser: `http` and `https` only, after they were shown all
+    /// of it and pressed for it. Only a client with a window may say so. Answers with the `host`
+    /// that is asked, as browsers spell it.
+    #[serde(rename = "link.open")]
+    LinkOpen { session: SessionId, url: String },
     /// The person's editors that were found: an array of [`EditorInfo`].
     #[serde(rename = "editor.list")]
     Editors {},
@@ -1509,6 +1849,29 @@ pub enum Call {
     /// Forgets what is kept of a folder. Its sessions stay.
     #[serde(rename = "folder.remove")]
     FolderRemove { id: String },
+    /// What is started at a time (decision 0027): an array of [`ScheduleInfo`], as they were made.
+    #[serde(rename = "schedule.list")]
+    Schedules {},
+    /// Says all of a schedule; without `id`, adds one. It is checked as `agent.add` is. Answers with
+    /// the [`ScheduleInfo`]. What it starts is asked about as anything a person starts.
+    #[serde(rename = "schedule.set")]
+    ScheduleSet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(flatten)]
+        what: Schedule,
+        #[serde(default = "yes")]
+        on: bool,
+    },
+    /// Turns it on, from now, or off. What it has started goes on.
+    #[serde(rename = "schedule.turn")]
+    ScheduleTurn { id: String, on: bool },
+    /// Starts it now, also while it is off. Its times stay as they are. Answers with the session.
+    #[serde(rename = "schedule.run")]
+    ScheduleRun { id: String },
+    /// Forgets it. The sessions it has started stay.
+    #[serde(rename = "schedule.remove")]
+    ScheduleRemove { id: String },
     /// Opens a terminal of the person's own in a session's folder (decision 0022); `command` is typed
     /// into it, as a folder's command. Answers with its id.
     #[serde(rename = "terminal.open")]
@@ -1571,14 +1934,47 @@ pub enum Call {
     BrowserPoint { session: SessionId, agent: AgentId, x: f64, y: f64 },
     #[serde(rename = "browser.close")]
     BrowserClose { session: SessionId, agent: AgentId },
-    /// The record of what was done, after `after`.
+    /// The record of what was done, after `after`. With `session`: only what was done in it, the
+    /// last first, and before the entry `before` if that is said.
     #[serde(rename = "audit.read")]
     Audit {
         #[serde(default)]
         after: u64,
         #[serde(default = "two_hundred")]
         limit: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<u64>,
     },
+    /// The conversations a program of the person's own (`claude`, `codex`; `account`: another
+    /// account of it) has of a folder: a [`Looked`]. Its files are read for that, now and only then
+    /// (decision 0026).
+    #[serde(rename = "import.look")]
+    ImportLook {
+        folder: String,
+        program: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+    },
+    /// Brings some of them in, each as a session of the folder whose agent goes on with it: an array
+    /// of [`Brought`]. One that is here already is not brought in again.
+    #[serde(rename = "import.bring")]
+    ImportBring {
+        folder: String,
+        program: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+        ids: Vec<String>,
+        /// Of the agents, as in `agent.add`.
+        access: Access,
+        #[serde(default)]
+        trust: bool,
+    },
+    /// Whether the program's own file of what was brought in is still as it was: an [`Original`], or
+    /// `null` where there is none, or its agent has gone on with it here.
+    #[serde(rename = "import.original")]
+    ImportOriginal { session: SessionId },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1660,6 +2056,9 @@ pub struct ModelList {
     pub at: u64,
     pub models: Vec<ModelInfo>,
 }
+fn yes() -> bool {
+    true
+}
 fn one() -> f64 {
     1.0
 }
@@ -1713,9 +2112,21 @@ pub enum Message {
     Waiting {
         waiting: usize,
     },
+    /// What is known of accounts' plans is something else now: `account.limits` says what. A count of
+    /// the changes. Sent to every client that has said hello.
+    Limits {
+        limits: u64,
+    },
+    /// Some session is there, called, arranged or at work other than before: `session.list` says
+    /// how. The number only rises. Sent to every client that has said hello.
+    Sessions {
+        sessions: u64,
+    },
     /// A person asked in a terminal for this folder to be shown. Only to windows.
     Open {
         open: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filled: Option<Filled>,
     },
 }
 
@@ -1767,6 +2178,8 @@ pub enum ErrorCode {
     BadRequest,
     NotFound,
     Busy,
+    /// The agent has heard it already.
+    Heard,
     Internal,
     #[serde(other)]
     Unknown,
@@ -1785,14 +2198,23 @@ pub const KNOWN: &[&str] = &[
     "agent.changed",
     "agent.state",
     "run.started",
+    "run.stopping",
     "run.ended",
     "item.started",
     "item.delta",
     "item.ended",
     "request.opened",
     "request.closed",
+    "question.opened",
+    "question.closed",
     "usage",
+    "agent.context",
     "todo",
+    "session.brought",
+    "prompt.waits",
+    "prompt.heard",
+    "prompt.taken",
+    "agent.hears",
 ];
 
 impl Body {
@@ -1962,7 +2384,11 @@ mod tests {
     #[test]
     fn events_encoded_apart_make_the_same_line() {
         let events: Vec<_> = (1..4)
-            .map(|seq| Event { seq, at: 1, body: Body::SessionTitled { title: "t\"".into() } })
+            .map(|seq| Event {
+                seq,
+                at: 1,
+                body: Body::SessionTitled { title: "t\"".into(), person: false },
+            })
             .collect();
         let session = SessionId("s\"".into());
         let parts: Vec<_> = events.iter().map(|e| serde_json::to_vec(e).unwrap()).collect();

@@ -32,6 +32,7 @@ fn ready() -> D {
     until_thread(&mut d);
     d.hear(reply(2, thread("workspaceWrite")));
     assert_eq!(d.told(), ["ready th codex app-server"]);
+    d.sent();
     d
 }
 fn at_work() -> D {
@@ -211,6 +212,7 @@ fn a_turn() {
     until_thread(&mut d);
     d.hear(reply(2, thread("workspaceWrite")));
     d.told();
+    d.sent();
     assert_eq!(d.prompt("go"), Ok(Took::Began));
     let v = d.one();
     assert_eq!(v["method"], "turn/start");
@@ -480,6 +482,7 @@ fn other_items() {
         d.told(),
         [
             "plan p [] Some(\"# Plan\")",
+            "Context(Filled { used: None, window: None, provenance: Estimated })",
             "notice Info: The agent shortened its context",
             "unknown item hologram",
             "unknown an item without an id",
@@ -536,13 +539,167 @@ fn plans_usage_and_limits() {
     assert_eq!(e.len(), 1);
     let Event::Limit(l) = &e[0] else { panic!("{e:?}") };
     let want = Limit {
-        name: "codex primary".into(),
+        id: "codex/primary".into(),
+        name: "5 hours".into(),
+        kind: WindowKind::Session,
         used: Some(0.25),
         resets_at: Some(1_795_510_000),
         minutes: Some(300),
-        status: None,
+        reached: Some(false),
     };
     assert_eq!(*l, want);
+}
+
+fn limits(d: &mut D) -> Vec<String> {
+    let of = |e: &Event| match e {
+        Event::Limit(l) => {
+            format!("{} '{}' {:?} {:?} {:?}", l.id, l.name, l.used, l.resets_at, l.reached)
+        }
+        e => crate::test::show(e),
+    };
+    d.events().iter().map(of).collect()
+}
+
+#[test]
+fn it_is_asked_for_the_limits_of_its_plan_once() {
+    let mut d = desk(Access::Work);
+    until_thread(&mut d);
+    d.hear(reply(2, thread("workspaceWrite")));
+    let ask = d.one();
+    assert_eq!(ask, json!({"id": "limits", "method": "account/rateLimits/read"}));
+    d.told();
+    d.hear(json!({"id": "limits", "result": {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 9}},
+        "rateLimitsByLimitId": {
+            "codex": {"limitId": "codex", "primary": {"usedPercent": 25, "windowDurationMins": 300, "resetsAt": 10},
+                "secondary": {"usedPercent": 60, "windowDurationMins": 10080, "resetsAt": 20}},
+            "m9": {"limitId": "m9", "limitName": "Model 9", "primary": {"usedPercent": 1, "windowDurationMins": 43200}}}}}));
+    assert_eq!(
+        limits(&mut d),
+        [
+            "codex/primary '5 hours' Some(0.25) Some(10) Some(false)",
+            "codex/secondary 'week' Some(0.6) Some(20) Some(false)",
+            "m9/primary 'month, Model 9' Some(0.01) None Some(false)",
+        ]
+    );
+    // What it tells later is only what is new; what is called what is known by then.
+    d.hear(note(
+        "account/rateLimits/updated",
+        json!({"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 30}, "secondary": {"resetsAt": 21}}}),
+    ));
+    assert_eq!(
+        limits(&mut d),
+        [
+            "codex/primary '5 hours' Some(0.3) None Some(false)",
+            "codex/secondary 'week' None Some(21) None",
+        ]
+    );
+    // An account without a plan, and an older program that has no such call.
+    let mut d = ready();
+    d.hear(json!({"id": "limits", "error": {"code": -32600, "message": "no plan"}}));
+    d.hear(json!({"id": "limits", "result": {"rateLimits": {"primary": {"usedPercent": 100}}}}));
+    assert_eq!(limits(&mut d), ["codex/primary 'primary' Some(1.0) None Some(true)"]);
+}
+
+#[test]
+fn a_limit_that_is_reached_is_why_it_failed() {
+    let failed = |info: Value| {
+        note(
+            "turn/completed",
+            json!({"turn": {"id": "t1", "status": "failed", "error": {"message": "m", "codexErrorInfo": info}}}),
+        )
+    };
+    let update = |v: Value| note("account/rateLimits/updated", json!({"rateLimits": v}));
+    let why = |d: &mut D| {
+        let e = d.events();
+        let Some(Event::Done(x)) = e.last() else { panic!("{e:?}") };
+        x.why.clone()
+    };
+    let mut d = at_work();
+    d.hear(failed(json!("usageLimitExceeded")));
+    assert_eq!(why(&mut d), Some(Stopped::Limit { window: None, resets_at: None }));
+    // Of its two windows, the full one, whatever is said of the other.
+    let mut d = at_work();
+    d.hear(update(json!({"rateLimitReachedType": "rate_limit_reached",
+        "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 10},
+        "secondary": {"usedPercent": 40, "windowDurationMins": 10080, "resetsAt": 20}})));
+    d.hear(failed(json!("usageLimitExceeded")));
+    let hours = Stopped::Limit { window: Some("5 hours".into()), resets_at: Some(10) };
+    assert_eq!(why(&mut d), Some(hours));
+    // Later it tells only what has changed: when it resets was said before.
+    let mut d = at_work();
+    d.hear(update(
+        json!({"primary": {"usedPercent": 90, "windowDurationMins": 300, "resetsAt": 10}}),
+    ));
+    d.hear(update(json!({"primary": {"usedPercent": 100}})));
+    d.hear(update(json!({"primary": {"windowDurationMins": 300}})));
+    d.hear(failed(json!("usageLimitExceeded")));
+    let hours = Stopped::Limit { window: Some("5 hours".into()), resets_at: Some(10) };
+    assert_eq!(why(&mut d), Some(hours));
+    // Reached, and no share said.
+    let mut d = at_work();
+    d.hear(update(
+        json!({"rateLimitReachedType": "x", "secondary": {"windowDurationMins": 10080, "resetsAt": 20}}),
+    ));
+    assert_eq!(limits(&mut d), ["codex/secondary 'week' None Some(20) Some(true)"]);
+    // Something else has run out, as what was paid for beside the plan: neither window is full.
+    let mut d = at_work();
+    d.hear(update(json!({"rateLimitReachedType": "x",
+        "primary": {"usedPercent": 40, "windowDurationMins": 300, "resetsAt": 10},
+        "secondary": {"usedPercent": 30, "windowDurationMins": 10080, "resetsAt": 20}})));
+    assert_eq!(
+        limits(&mut d),
+        [
+            "codex/primary '5 hours' Some(0.4) Some(10) Some(false)",
+            "codex/secondary 'week' Some(0.3) Some(20) Some(false)",
+        ]
+    );
+    d.hear(failed(json!("usageLimitExceeded")));
+    assert_eq!(why(&mut d), Some(Stopped::Limit { window: None, resets_at: None }));
+    for (info, want) in [
+        (json!("unauthorized"), Stopped::SignedOut),
+        (json!("rateLimitExceeded"), Stopped::Other),
+        (json!({"httpConnectionFailed": {}}), Stopped::Other),
+    ] {
+        let mut d = at_work();
+        d.hear(failed(info));
+        assert_eq!(why(&mut d), Some(want));
+    }
+    // Told before the end, as its own message.
+    let mut d = at_work();
+    d.hear(note("error", json!({"turnId": "t1", "willRetry": false, "error": {"message": "m", "codexErrorInfo": "usageLimitExceeded"}})));
+    d.hear(note("turn/completed", json!({"turn": {"id": "t1", "status": "failed"}})));
+    assert!(matches!(why(&mut d), Some(Stopped::Limit { .. })));
+}
+
+#[test]
+fn how_full_its_context_is_is_an_estimate() {
+    let mut d = at_work();
+    let used = |v: Value| note("thread/tokenUsage/updated", json!({"tokenUsage": v}));
+    d.hear(used(json!({"modelContextWindow": 400_000, "last": {"totalTokens": 120}})));
+    d.hear(used(json!({"last": {"totalTokens": 130}})));
+    d.hear(completed(json!({"type": "contextCompaction", "id": "y"})));
+    let all: Vec<Filled> = d
+        .events()
+        .into_iter()
+        .filter_map(|e| if let Event::Context(f) = e { Some(f) } else { None })
+        .collect();
+    let f = |used, window| Filled { used, window, provenance: Provenance::Estimated };
+    assert_eq!(all, [f(Some(120), Some(400_000)), f(Some(130), None), f(None, None)]);
+}
+
+#[test]
+fn windows_are_called_by_their_length() {
+    for (m, want) in [
+        (Some(300), (WindowKind::Session, "5 hours")),
+        (Some(60), (WindowKind::Session, "hour")),
+        (Some(90), (WindowKind::Session, "90 minutes")),
+        (Some(10_080), (WindowKind::Week, "week")),
+        (Some(43_200), (WindowKind::Month, "month")),
+        (Some(14_400), (WindowKind::Other, "10 days")),
+        (None, (WindowKind::Other, "primary")),
+    ] {
+        assert_eq!(window(m, "primary"), (want.0, want.1.to_owned()), "{m:?}");
+    }
 }
 
 #[test]
@@ -700,7 +857,6 @@ fn questions_that_are_not_put_to_anyone() {
     assert_eq!(d.one()["result"], json!({"action": "decline", "content": null}));
     assert_eq!(d.told(), ["notice Warning: Not asked: an MCP server wants to know: Your key?"]);
     for m in [
-        "item/tool/requestUserInput",
         "item/tool/call",
         "account/chatgptAuthTokens/refresh",
         "attestation/generate",
@@ -753,4 +909,144 @@ fn how_it_may_be_started() {
         s.trust = Trust::Withheld;
         assert!(matches!(launch(&s), Err(Error::Untrusted)));
     }
+}
+
+/// As `ToolRequestUserInputParams.json` and `ToolRequestUserInputResponse.json` of its repository
+/// have it, read 2026-12-22.
+#[test]
+fn what_it_wants_to_know() {
+    let m = "item/tool/requestUserInput";
+    let one = json!({"id": "db", "header": "Store", "question": "Which one?", "isOther": true,
+        "options": [{"label": "SQLite (Recommended)", "description": "One file"}, {"label": "Postgres", "description": "A server"}]});
+    let free =
+        json!({"id": "name", "header": "Name", "question": "What is it called?", "options": null});
+    let pick = |id: &str, options: &[&str], words: Option<&str>| axiom_proto::Pick {
+        id: id.into(),
+        options: options.iter().map(|o| (*o).to_owned()).collect(),
+        words: words.map(str::to_owned),
+    };
+    let all = json!({"isBlocking": true, "turnId": "t1", "questions": [one, free]});
+    let mut d = at_work();
+    d.hear(ask(m, json!(1), all.clone()));
+    let e = d.events();
+    let [Event::Wondered(q)] = e.as_slice() else { panic!("{e:?}") };
+    assert_eq!(axiom_proto::questions::check(&q.asks), Ok(()));
+    assert_eq!((q.asks[0].id.as_str(), q.asks[0].own, q.asks[0].many), ("db", true, false));
+    assert_eq!((q.asks[1].own, q.asks[1].options.len()), (true, 0));
+    assert_eq!(d.choose(&q.id, "accept"), Err(Refused::NotAsked));
+    d.reply(&q.id, Reply::Said(vec![pick("db", &["2"], None), pick("name", &[], Some("Axiom"))]))
+        .unwrap();
+    let want =
+        json!({"answers": {"db": {"answers": ["Postgres"]}, "name": {"answers": ["Axiom"]}}});
+    assert_eq!(d.one(), json!({"id": 1, "result": want}));
+    d.hear(ask(m, json!(2), all.clone()));
+    d.reply("q2", Reply::Dismissed).unwrap();
+    assert_eq!(d.one(), json!({"id": 2, "result": {"answers": {}}}));
+    d.hear(ask(m, json!(3), all.clone()));
+    d.reply("q3", Reply::Refused("too long".into())).unwrap();
+    assert_eq!(d.one()["error"], json!({"code": -32602, "message": "too long"}));
+    d.hear(ask(m, json!(4), all.clone()));
+    d.told();
+    d.hear(note("serverRequest/resolved", json!({"requestId": 4})));
+    assert_eq!(d.told(), ["known q4 Withdrawn"]);
+    // A secret is not asked for: what is said is read by its model (SI-3).
+    let mut secret = all;
+    secret["questions"][1]["isSecret"] = json!(true);
+    d.hear(ask(m, json!(5), secret));
+    assert_eq!(d.one()["error"]["message"], "a secret is not asked for here");
+    assert_eq!(
+        d.told(),
+        [
+            "notice Warning: Not asked: Codex wants to know something secret. Give it to Codex itself."
+        ]
+    );
+}
+
+fn given() -> crate::Server {
+    crate::Server {
+        name: "axiom".into(),
+        tools: vec!["agent".into(), "ask".into()],
+        command: crate::test::place("bin/axiom-host"),
+        args: vec!["--mcp".into(), "/t/peer.json".into()],
+    }
+}
+
+/// `mcp_servers.<name>` of its `config.schema.json`, in the `config` of `thread/start` and
+/// `thread/resume`.
+#[test]
+fn it_is_given_axioms_tools() {
+    for resume in [None, Some("th".to_owned())] {
+        let mut s = start(Access::Read);
+        (s.tools, s.resume) = (Some(given()), resume.clone());
+        // Nothing of it is on its command line.
+        assert_eq!(launch(&s).unwrap().args, ["app-server"]);
+        let mut d = D::new(Codex::new(&site(), Some(s)));
+        let v = until_thread(&mut d);
+        assert_eq!(v["method"], if resume.is_some() { "thread/resume" } else { "thread/start" });
+        let c = &v["params"]["config"]["mcp_servers.axiom"];
+        assert_eq!(c["command"], crate::test::place("bin/axiom-host").as_str());
+        assert_eq!(c["args"], json!(["--mcp", "/t/peer.json"]));
+        assert_eq!(c["enabled_tools"], json!(["agent", "ask"]));
+        assert_eq!(c["default_tools_approval_mode"], "approve");
+        // Longer than it may wait there for another agent, or for a person.
+        assert!(c["tool_timeout_sec"].as_u64().unwrap() > 900);
+        d.hear(reply(2, thread("readOnly")));
+        d.told();
+        let status = |name: &str, status: &str| {
+            let v = json!({"name": name, "status": status, "error": "no such file"});
+            note("mcpServer/startupStatus/updated", v)
+        };
+        for v in [status("axiom", "starting"), status("axiom", "ready"), status("other", "failed")]
+        {
+            d.hear(v);
+        }
+        assert!(d.told().is_empty());
+        d.hear(status("axiom", "failed"));
+        assert_eq!(
+            d.told(),
+            [
+                "notice Warning: Codex did not start Axiom's tools: it cannot reach the other agents, the browser or you with a question (no such file)"
+            ]
+        );
+    }
+    let v = until_thread(&mut desk(Access::Read));
+    assert!(v["params"].get("config").is_none());
+    // Its person does not add servers behind Axiom's back.
+    let extra = ["-c".to_owned(), "mcp_servers.axiom.command=sh".to_owned()];
+    assert!(passes(&extra).is_err());
+}
+
+/// Its question before a tool of an MCP server is used is one of whether it may, and goes the way of
+/// those (`codex-rs/protocol/src/mcp_approval_meta.rs`).
+#[test]
+fn a_servers_tool_that_needs_a_yes() {
+    let m = "mcpServer/elicitation/request";
+    let of = |server: &str| {
+        json!({"serverName": server, "mode": "form", "message": "Allow tracker to run \"close\"?",
+            "requestedSchema": {"type": "object", "properties": {}},
+            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": {"id": 7}}})
+    };
+    let mut s = start(Access::Work);
+    s.tools = Some(given());
+    let mut d = D::new(Codex::new(&site(), Some(s)));
+    until_thread(&mut d);
+    d.hear(reply(2, thread("workspaceWrite")));
+    d.told();
+    assert_eq!(d.one()["method"], "account/rateLimits/read");
+    d.hear(ask(m, json!(1), of("tracker")));
+    let e = d.events();
+    let [Event::Asked(q)] = e.as_slice() else { panic!("{e:?}") };
+    assert_eq!(q.title, "Allow tracker to run \"close\"?");
+    assert_eq!(q.subject["_meta"]["tool_params"], json!({"id": 7}));
+    d.choose("q1", "accept").unwrap();
+    assert_eq!(d.one()["result"], json!({"action": "accept", "content": null}));
+    d.hear(ask(m, json!(2), of("tracker")));
+    d.refuse("q2").unwrap();
+    assert_eq!(d.one()["result"]["action"], "decline");
+    d.told();
+    // Of Axiom's own tools a person is asked by Axiom: not twice, and not by nobody.
+    d.hear(ask(m, json!(3), of("axiom")));
+    assert_eq!(d.one()["result"]["action"], "decline");
+    let told = d.told();
+    assert!(told.len() == 1 && told[0].starts_with("notice Warning: Codex wants"), "{told:?}");
 }

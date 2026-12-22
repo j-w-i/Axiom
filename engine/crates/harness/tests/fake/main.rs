@@ -2,7 +2,8 @@
 //! own, and finds there what to do: `script.jsonl`, a step on each line. What it was started with goes
 //! to `seen.json`, what it was told to `heard.jsonl`. A step `{"mcp": {"name", "arguments"}}` uses a
 //! tool of the first MCP server it was given with its session, or, as Pi is, in its folder's
-//! `mcp.json`, as a harness would: started as it was told, once. The answer, `{"text", "ok"}`, is known as the step's `as` and goes to `used.jsonl`.
+//! `mcp.json`, as a harness would: started as it was told, once; with `"quits": ms` it gives up on it
+//! after that long. The answer, `{"text", "ok"}`, is known as the step's `as` and goes to `used.jsonl`.
 //! A step `{"sh": command}` changes files as a harness's own tool would: `/bin/sh` runs the command
 //! in the folder the program was started in, with nothing of its input or output, and is waited
 //! for; with `"wait": false` it is left to run. The command can be what was heard (`"$p/..."`), but
@@ -69,6 +70,11 @@ fn main() {
                 if let Some(m) = v["params"]["mcpServers"].as_array().and_then(|m| m.first()) {
                     given = m.clone();
                 }
+                // As Codex is, with its thread.
+                let of = &v["params"]["config"]["mcp_servers.axiom"];
+                if of.is_object() {
+                    given = json!({"command": of["command"], "args": of["args"], "env": []});
+                }
                 if fits(p, &v) {
                     known.insert(name.clone(), v);
                     break;
@@ -82,7 +88,11 @@ fn main() {
         if let Some(c) = s.get("mcp") {
             let mut c = c.clone();
             fill(&mut c, &known, 0);
-            let r = server.get_or_insert_with(|| Server::start(&pi_given(&given, &env))).call(&c);
+            let server = server.get_or_insert_with(|| Server::start(&pi_given(&given, &env)));
+            let r = match s["quits"].as_u64() {
+                Some(ms) => server.quit(&c, ms),
+                None => server.call(&c),
+            };
             let line = json!({"call": c, "text": r["text"], "ok": r["ok"]});
             let mut used = std::fs::OpenOptions::new()
                 .create(true)
@@ -222,6 +232,16 @@ impl Server {
                 return v;
             }
         }
+    }
+    /// Uses a tool and waits no longer than that for it, as a client with a limit of its own.
+    fn quit(&mut self, c: &Value, ms: u64) -> Value {
+        self.n += 1;
+        let id = self.n;
+        self.say(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": c}));
+        std::thread::sleep(Duration::from_millis(ms));
+        let params = json!({"requestId": id, "reason": "it takes too long"});
+        self.say(json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": params}));
+        json!({"text": "it took too long", "ok": false})
     }
     fn call(&mut self, c: &Value) -> Value {
         let v = self.ask("tools/call", c.clone());

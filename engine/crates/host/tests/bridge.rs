@@ -199,8 +199,14 @@ fn script() -> Vec<Value> {
 async fn started() -> (T, AgentId, RunId) {
     let mut t = T::new(&script()).await;
     let lead = t.add("Lead", "goose", Access::Ask).await;
-    let call =
-        Call::Prompt { session: t.s.clone(), agent: lead.clone(), text: "go".into(), key: None };
+    let call = Call::Prompt {
+        session: t.s.clone(),
+        agent: lead.clone(),
+        text: "go".into(),
+        key: None,
+        when: None,
+        with: Vec::new(),
+    };
     let run = RunId(t.c.call(call).await.unwrap()["run"].as_str().unwrap().into());
     let (id, digest, _) = t.question().await;
     t.answer(id, Answer::Once, digest).await;
@@ -286,7 +292,8 @@ async fn a_program_gives_others_work_and_is_told_what_came_of_it() {
     let told = std::fs::read_to_string(builder.join("heard.jsonl")).unwrap();
     assert_eq!((told.matches("Build.").count(), told.matches("More.").count()), (1, 0));
     // On record, in order: what it asked for under its own name.
-    let v = t.c.call(Call::Audit { after: 0, limit: 20 }).await.unwrap();
+    let v =
+        t.c.call(Call::Audit { after: 0, limit: 20, session: None, before: None }).await.unwrap();
     let log: Vec<axiom_policy::audit::Entry> = serde_json::from_value(v).unwrap();
     let of: Vec<_> = log.iter().map(|e| (e.tool.as_str(), e.answered.is_some())).collect();
     assert_eq!(of.len(), 5, "{of:?}");
@@ -316,10 +323,37 @@ async fn its_key_opens_one_tool_and_dies_with_it() {
         Call::SessionList { limit: 1, offset: 0 },
         Call::Shutdown { force: true },
         Call::Connections {},
+        // No agent makes itself a next time (decision 0027).
+        Call::Schedules {},
+        Call::ScheduleRun { id: "k_1".into() },
+        Call::ScheduleTurn { id: "k_1".into(), on: true },
+        Call::ScheduleRemove { id: "k_1".into() },
+        Call::ScheduleSet {
+            id: None,
+            what: Schedule {
+                name: "Again".into(),
+                workspace: "/".into(),
+                execution: Execution::default(),
+                access: Access::Work,
+                trust: true,
+                apart: false,
+                text: "Go on.".into(),
+                when: When::Every { minutes: 15 },
+            },
+            on: true,
+        },
         Call::Cancel { session: t.s.clone(), run: run.clone() },
         Call::Follow { session: t.s.clone(), after: 0 },
-        Call::Audit { after: 0, limit: 1 },
+        Call::Audit { after: 0, limit: 1, session: None, before: None },
         Call::PeerHello { grant: grant.clone() },
+        // It asks its person; it does not answer for them (0025).
+        Call::QuestionAnswer {
+            session: t.s.clone(),
+            question: QuestionId("w".into()),
+            digest: String::new(),
+            answers: vec![],
+        },
+        Call::QuestionDismiss { session: t.s.clone(), question: QuestionId("w".into()) },
     ];
     for call in refused {
         let e = c.call(call.clone()).await.unwrap_err();
@@ -425,10 +459,20 @@ async fn a_program_keeps_its_own_tools() {
     }
     let v = t.c.call(good).await.unwrap();
     let a = AgentId(v["agent"].as_str().unwrap().into());
-    let call = Call::Prompt { session: t.s.clone(), agent: a, text: "go".into(), key: None };
+    let call = Call::Prompt {
+        session: t.s.clone(),
+        agent: a,
+        text: "go".into(),
+        key: None,
+        when: None,
+        with: Vec::new(),
+    };
     t.c.call(call).await.unwrap();
     let (id, digest, subject) = t.question().await;
-    assert!(subject.contains("--allowedTools mcp__axiom__agent,mcp__axiom__browser"), "{subject}");
+    assert!(
+        subject.contains("--allowedTools mcp__axiom__agent,mcp__axiom__ask,mcp__axiom__browser"),
+        "{subject}"
+    );
     for not in ["--tools", "mcp__axiom__*", "--strict-mcp-config", "--append-system"] {
         assert!(!subject.contains(not), "{not}: {subject}");
     }
@@ -465,7 +509,7 @@ async fn a_program_keeps_its_own_tools() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     // What only Axiom can do (decision 0023).
-    assert_eq!(names, ["agent", "browser"]);
+    assert_eq!(names, ["agent", "ask", "browser"]);
     b.say(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
         "params": {"name": "shell", "arguments": {"command": "true"}}}))
         .await;
@@ -486,6 +530,8 @@ async fn a_programs_own_server_is_what_its_browser_reaches() {
             agent: lead.clone(),
             text: "go".into(),
             key: None,
+            when: None,
+            with: Vec::new(),
         };
         t.c.call(call).await.unwrap();
         let (id, digest, _) = t.question().await;

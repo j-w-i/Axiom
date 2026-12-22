@@ -58,8 +58,13 @@ class Asked extends HostStore {
   }
 
   @override
-  Future<void> prompt(String session, String agent, String text, {String? key}) async =>
-      did.add('prompt');
+  Future<void> prompt(
+    String session,
+    String agent,
+    String text, {
+    String? key,
+    bool after = false,
+  }) async => did.add('prompt');
   @override
   Future<void> open(String id) async => did.add('open');
 }

@@ -459,6 +459,9 @@ abstract final class AxMotion {
 
   /// How long something new under a resting pointer cannot be pressed: a double click.
   static const Duration settle = Duration(milliseconds: 500);
+
+  /// How long what was gone to is marked.
+  static const Duration pointed = Duration(seconds: 1);
   static const Duration turn = Duration(milliseconds: 1400);
   static const Duration blink = Duration(milliseconds: 1060);
 }

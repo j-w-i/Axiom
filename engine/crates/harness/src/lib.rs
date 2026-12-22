@@ -191,11 +191,9 @@ impl Harness {
     /// Whether it can be given a server of Axiom's own, by what it documents, started with `given`.
     pub fn takes_tools(&self, given: &given::Given) -> bool {
         match self {
-            // The form of what it takes at a thread's start is nowhere documented.
-            Harness::Codex => false,
             // By a file of its folder, which is Axiom's only where Axiom gave it one.
             Harness::Pi => given.tools.is_some(),
-            Harness::Acp(_) | Harness::Claude(_) => true,
+            Harness::Acp(_) | Harness::Claude(_) | Harness::Codex => true,
         }
     }
 
@@ -209,6 +207,11 @@ impl Harness {
     pub fn takes_effort(&self) -> bool {
         // `--effort` and `model_reasoning_effort`: code.claude.com/docs/en/cli-reference and the
         // app-server's `turn/start`, read 2026-11-25. Of an ACP agent it is known once it runs.
+        matches!(self, Harness::Claude(_) | Harness::Codex)
+    }
+
+    /// Whether it may say how much of a plan is used ([`Caps::quota`]), before it is started.
+    pub fn tells_limits(&self) -> bool {
         matches!(self, Harness::Claude(_) | Harness::Codex)
     }
 

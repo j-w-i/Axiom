@@ -1,23 +1,33 @@
 import 'dart:async';
+import 'dart:math';
 
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../host/git.dart';
 import '../host/host_store.dart';
 import '../host/proto.dart';
 import '../host/session_model.dart';
+import '../patterns/model_name.dart';
 import '../patterns/models.dart';
 import '../patterns/session_panel.dart';
 import '../patterns/transcript_parts.dart';
 import '../transcript/safe_text.dart';
+import '../ui/commands.dart';
 import '../ui/controls.dart';
 import '../ui/icons.dart';
+import '../ui/keymap.dart';
 import '../ui/overlay.dart';
 import '../ui/prefs.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
+import 'branches.dart';
+import 'check.dart';
 import 'drafts.dart';
+import 'find_in_diff.dart';
+import 'pulls.dart';
+import 'remarks.dart';
 import 'start.dart';
+import 'texts.dart';
 
 /// What has been changed in the session's folder since its last commit. Looked at when it is shown,
 /// when a run ends while it is, and when its person asks.
@@ -32,8 +42,13 @@ class FolderChanges extends ChangeNotifier {
   Changes? all;
   List<(Changed, FileDiff)> files = const [];
 
-  /// Which repository of the folder, and what it is compared with: the last commit if null.
+  /// Which repository of the folder was chosen, and what it is compared with: the last commit if
+  /// null.
   String? repository, against;
+
+  /// Which repository is shown, and what is done is done in: the one that was chosen, or the one
+  /// the host took where none was.
+  String? get shown => repository ?? all?.shown;
   bool base = false;
 
   void compare({String? repository, String? against, bool base = false}) {
@@ -134,7 +149,16 @@ class ChangesView extends StatefulWidget {
     this.lead = const [],
     this.tail = const [],
     this.onRead,
+    this.of,
+    this.onCheck,
+    this.onAgent,
   });
+
+  /// The identifier of the agent the panel stands beside; has another look over what has changed;
+  /// and shows an agent.
+  final String? of;
+  final VoidCallback? onCheck;
+  final ValueChanged<String>? onAgent;
 
   /// What stands over it in the panel, and under it.
   final List<Widget> lead, tail;
@@ -150,14 +174,70 @@ class ChangesView extends StatefulWidget {
   State<ChangesView> createState() => _ChangesViewState();
 }
 
-class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
+class _ChangesViewState extends State<ChangesView>
+    with _Remarks<ChangesView>, _Finds<ChangesView>, _Checked<ChangesView> {
+  @override
+  late final find = FindInDiff(
+    isOpen: (p) => !_now.folded && _now.opened.contains(p),
+    setOpen: (p, {required open}) {
+      if (open && _now.folded) _now.fold();
+      if (_now.opened.contains(p) != open) _now.toggle(p);
+    },
+    at: (p) => (_scroll, _now.files.indexWhere((f) => f.$1.path == p) * _Remarks._rowHeight),
+  );
+
+  Object? _searched;
+
+  /// What is searched is what is shown.
+  void _search(DiffShape shape) {
+    final now = (_now.files, shape.space);
+    if (now == _searched) return;
+    _searched = now;
+    final whole = _now.all?.whole ?? true;
+    scheduleMicrotask(() {
+      if (mounted) find.take([for (final f in now.$1) f.$2], whole: whole, space: now.$2);
+    });
+  }
+
   @override
   (String, Draft) get told => (widget.agent, widget.draft);
 
   @override
+  String get checkedIn => _now.shown ?? '';
+  @override
+  ValueChanged<String>? get showsAgent => widget.onAgent;
+  @override
+  void openFor(String path) {
+    if (_now.folded) _now.fold();
+    if (!_now.opened.contains(path)) _now.toggle(path);
+  }
+
+  @override
+  double before(String path) =>
+      max(0, _now.files.indexWhere((f) => f.$1.path == path)) * _Remarks._rowHeight;
+  @override
+  List<DiffLine> linesOf(String path) =>
+      _now.files.where((f) => f.$1.path == path).firstOrNull?.$2.lines ?? const [];
+
+  @override
   void initState() {
     super.initState();
+    follow(widget.changes.session, widget.of);
+    widget.changes.addListener(_settle);
+    scheduleMicrotask(_settle);
     unawaited(widget.changes.lookOnce());
+  }
+
+  List<(Changed, FileDiff)>? _settled;
+
+  /// The folder was looked at again: what is said about lines is where they are now.
+  void _settle() {
+    if (!mounted) return;
+    final files = _now.files;
+    if (identical(files, _settled) || _now.all == null) return;
+    _settled = files;
+    final by = {for (final (f, d) in files) f.path: (d.lines, f.digest)};
+    _remarks.settle((path) => by[path]);
   }
 
   /// Files a person has taken out of what is committed.
@@ -166,12 +246,16 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
   final _name = TextEditingController(), _email = TextEditingController();
   bool _busy = false, _onto = false, _who = false;
   String? _said, _failed;
-  List<String> _branches = const [];
+  List<Branch> _branches = const [];
+  final _branchFocus = FocusNode(debugLabel: 'new branch');
 
   @override
   void dispose() {
+    widget.changes.removeListener(_settle);
     _message.dispose();
     _branch.dispose();
+    _branchFocus.dispose();
+    _scroll.dispose();
     _name.dispose();
     _email.dispose();
     super.dispose();
@@ -186,14 +270,123 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
       _failed = null;
     });
     try {
-      final words = await f();
-      if (mounted) setState(() => _said = words);
+      try {
+        final words = await f();
+        if (mounted) setState(() => _said = words);
+      } on Object catch (e) {
+        if (mounted) setState(() => _failed = '$what: ${wordsOf(e)}');
+      }
+      // Also after what went wrong: what is shown is what there is.
       await _now.look();
-    } on Object catch (e) {
-      if (mounted) setState(() => _failed = '$what: ${wordsOf(e)}');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// Another branch, or a new one, is to be out.
+  Future<void> _switch(Wanted w) => _git('The branch was not changed', () async {
+    final s = await _now.store.switchBranch(
+      _now.session.id,
+      w.name,
+      repository: _now.shown,
+      create: w.fresh,
+    );
+    return '${_upper(s.said)}.';
+  });
+
+  @override
+  final _scroll = ScrollController();
+
+  /// To the field for a new branch, which stands under all files.
+  Future<void> _toBranch() async {
+    // How long a list is that is not built is a guess until its end is.
+    for (var i = 0; i < 8 && mounted && _branchFocus.context == null; i++) {
+      if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      await WidgetsBinding.instance.endOfFrame;
+    }
+    final at = _branchFocus.context;
+    if (!mounted || at == null || !at.mounted) return;
+    _branchFocus.requestFocus();
+    await Scrollable.ensureVisible(at);
+  }
+
+  /// The branches there are now: one may have been made since.
+  Future<List<Branch>> _askBranches() async {
+    final of = _now.shown;
+    final all = await _now.store.gitBranches(_now.session.id, repository: of);
+    if (mounted && of == _now.shown) setState(() => _branches = all);
+    return all;
+  }
+
+  /// What was suggested, for which chosen files, and what stood in the box before it.
+  Suggested? _suggested;
+  String _before = '';
+  bool _asking = false;
+  String? _notSuggested;
+
+  /// A message for the chosen files, from the model its person chose for short texts. It goes into
+  /// the box to be changed; what was written there can be had back.
+  Future<void> _suggest(List<Changed> chosen) async {
+    setState(() {
+      _asking = true;
+      _notSuggested = null;
+    });
+    final of = (_now, _now.shown);
+    try {
+      final s = await _now.store.suggest(_now.session.id, [
+        for (final f in chosen) (f.path, f.digest),
+      ], repository: _now.shown);
+      // Another repository is shown by now: this is not about it.
+      if (!mounted || of != (_now, _now.shown)) return;
+      setState(() {
+        _suggested = s;
+        // What was written while it was asked is kept as well.
+        _before = _message.text;
+        _message.text = s.message;
+      });
+    } on Object catch (e) {
+      if (mounted) setState(() => _notSuggested = 'Nothing suggested: ${wordsOf(e)}');
+    } finally {
+      if (mounted) setState(() => _asking = false);
+    }
+  }
+
+  /// Who wrote the message, from what, and what it was not shown.
+  Widget _suggestion(AxTheme t) {
+    final c = t.colors, s = _suggested!;
+    final left = s.left.length;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              [
+                'Written by ${modelName(s.to.model)} through ${textsGoTo(s.to)}.',
+                if (!s.whole) 'The diff was too long: it saw only the first of it.',
+                if (left > 0)
+                  'Not sent: ${[for (final l in s.left.take(3)) '${literal(l.path)} (${visible(l.why)})'].join(', ')}'
+                      '${left > 3 ? ', and ${left - 3} more' : ''}.',
+              ].join(' '),
+              style: t.type.small.ink(c.ink3),
+            ),
+          ),
+          if (_before.trim().isNotEmpty)
+            AxButton(
+              label: 'Put mine back',
+              tone: AxTone.quiet,
+              onPressed: () => setState(() {
+                _message.text = _before;
+                _suggested = null;
+              }),
+            ),
+        ],
+      ),
+    );
   }
 
   bool _can(Changed f) => f.digest != null || f.what == 'removed';
@@ -209,20 +402,25 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
     final who = _who && _name.text.trim().isNotEmpty
         ? (_name.text.trim(), _email.text.trim())
         : null;
+    final message = _message.text, named = _branch.text;
     await _git('Nothing was committed', () async {
       final done = await _now.store.commit(
         _now.session.id,
         [for (final f in chosen) (f.path, f.digest)],
-        _message.text,
-        repository: _now.repository,
+        message,
+        repository: _now.shown,
         branch: branch.isEmpty ? null : branch,
         ontoDefault: onDefault,
         author: who,
       );
-      _message.clear();
-      _branch.clear();
-      _onto = false;
-      _left.clear();
+      if (mounted) {
+        // What was written meanwhile is for the next one.
+        if (_message.text == message) _message.clear();
+        if (_branch.text == named) _branch.clear();
+        _suggested = null;
+        _onto = false;
+        _left.clear();
+      }
       return [
         'Committed ${done.commit.id.substring(0, done.commit.id.length.clamp(0, 8))}'
             '${done.branch == null ? '' : ' on ${done.branch}'}.',
@@ -237,13 +435,24 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
   @override
   void didUpdateWidget(ChangesView old) {
     super.didUpdateWidget(old);
+    follow(widget.changes.session, widget.of);
     // The session was made again under its name: what it changed is looked at again.
-    if (!identical(old.changes, widget.changes)) unawaited(widget.changes.lookOnce());
+    if (!identical(old.changes, widget.changes)) {
+      old.changes.removeListener(_settle);
+      widget.changes.addListener(_settle);
+      unawaited(widget.changes.lookOnce());
+    }
+    if (!identical(old.changes, widget.changes) || !identical(old.draft, widget.draft)) {
+      _settled = null;
+      scheduleMicrotask(_settle);
+    }
   }
 
   @override
-  Widget build(BuildContext context) =>
-      ListenableBuilder(listenable: widget.changes, builder: (context, _) => _build(context));
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([widget.changes, _remarks, find, ...checking]),
+    builder: (context, _) => _build(context),
+  );
 
   /// The repository, what it is compared with, and how it stands beside its remote.
   Widget _bar(AxTheme t, Changes all) {
@@ -255,8 +464,8 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
     final compare = <AxMenuItem<(String?, bool)>>[
       const AxMenuItem((null, false), 'Since the last commit'),
       for (final b in _branches.take(30)) ...[
-        AxMenuItem((b, false), 'Since $b'),
-        AxMenuItem((b, true), 'Since where $b parted'),
+        AxMenuItem((b.name, false), 'Since ${oneLine(literal(b.name), 60)}'),
+        AxMenuItem((b.name, true), 'Since where ${oneLine(literal(b.name), 60)} parted'),
       ],
     ];
     return Padding(
@@ -274,8 +483,27 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
                 for (final r in all.repositories)
                   AxMenuItem(r, r.isEmpty ? 'This folder' : oneLine(literal(r), 60)),
               ],
-              value: now.repository ?? all.repositories.first,
-              onChanged: (r) => now.compare(repository: r),
+              value: now.shown ?? all.repositories.first,
+              onChanged: (r) {
+                // Nothing that was said of the other one is said of this.
+                setState(() {
+                  _branches = const [];
+                  _said = _failed = null;
+                });
+                now.compare(repository: r);
+              },
+            ),
+          if (all.branch case final b? when all.repository)
+            BranchKey(
+              b,
+              branches: _askBranches,
+              onWanted: _busy ? null : (w) => unawaited(_switch(w)),
+              onFetch: all.remote == null
+                  ? null
+                  : () async {
+                      await now.store.fetch(now.session.id, repository: now.shown);
+                      await now.look();
+                    },
             ),
           if (all.repository)
             AxPopover(
@@ -285,16 +513,10 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
                 words: all.against == null
                     ? 'Since the last commit'
                     : 'Since ${oneLine(literal(all.against!), 40)}',
-                icon: AxIcon.branch,
                 open: open,
                 onPressed: () {
-                  if (_branches.isEmpty) {
-                    unawaited(
-                      now.store.gitBranches(now.session.id, repository: now.repository).then((b) {
-                        if (mounted) setState(() => _branches = b);
-                      }, onError: (Object _) {}),
-                    );
-                  }
+                  // Each time: one may have been made since.
+                  if (!open) unawaited(_askBranches().then((_) {}, onError: (Object _) {}));
                   toggle();
                 },
               ),
@@ -324,7 +546,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
                   : () => unawaited(
                       _git(
                         'Not pulled',
-                        () => now.store.pull(now.session.id, repository: now.repository),
+                        () => now.store.pull(now.session.id, repository: now.shown),
                       ),
                     ),
             ),
@@ -336,11 +558,13 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
                   : () => unawaited(
                       _git(
                         'Not pushed',
-                        () => now.store.push(now.session.id, repository: now.repository),
+                        () => now.store.push(now.session.id, repository: now.shown),
                       ),
                     ),
             ),
           ],
+          if (widget.onCheck case final f? when now.files.isNotEmpty)
+            AxButton(label: 'Have it checked', tone: AxTone.quiet, onPressed: f),
           if ((_failed ?? _said) case final w?)
             Semantics(
               liveRegion: true,
@@ -349,6 +573,9 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
                 style: t.type.small.ink(_failed != null ? c.faultText : c.ink2),
               ),
             ),
+          // What stands in the way of another branch can go onto one of its own.
+          if (_failed?.contains('would be lost') ?? false)
+            AxButton(label: 'Commit them on a new branch', onPressed: () => unawaited(_toBranch())),
         ],
       ),
     );
@@ -370,6 +597,15 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
             lines: 3,
           ),
           const SizedBox(height: 6),
+          if (_suggested != null) _suggestion(t),
+          if (_notSuggested case final w?)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(visible(w), style: t.type.small.ink(c.faultText)),
+              ),
+            ),
           if (_who) ...[
             Text(
               'Git does not say who you are. It is kept with this commit only.',
@@ -402,16 +638,33 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
                       ? 'New branch, if wanted'
                       : 'On $branch, or a new branch',
                   controller: _branch,
+                  focusNode: _branchFocus,
                   mono: true,
                 ),
               ),
               const SizedBox(width: 6),
+              // Only once its person has chosen who writes them.
+              if (_now.store.texts != null) ...[
+                OnCommand(
+                  Command.suggest,
+                  _busy || _asking || chosen.isEmpty ? null : () => unawaited(_suggest(chosen)),
+                  child: AxButton.icon(
+                    AxIcon.edit,
+                    label: _asking ? 'Asking for a message' : 'Suggest a message',
+                    shortcut: Keymap.of(context).labelOf(Command.suggest),
+                    onPressed: _busy || _asking || chosen.isEmpty
+                        ? null
+                        : () => unawaited(_suggest(chosen)),
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
               ListenableBuilder(
                 listenable: _message,
                 builder: (context, _) => AxButton(
                   label: chosen.length == 1 ? 'Commit 1 file' : 'Commit ${chosen.length} files',
                   tone: AxTone.primary,
-                  onPressed: _busy || chosen.isEmpty || _message.text.trim().isEmpty
+                  onPressed: _busy || _asking || chosen.isEmpty || _message.text.trim().isEmpty
                       ? null
                       : () => unawaited(_commit(all, chosen)),
                 ),
@@ -453,6 +706,13 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
 
   Widget _build(BuildContext context) {
     final now = widget.changes;
+    _search(diffShape(context));
+    if (now.all != null) {
+      _review(_scroll, (path) => now.files.indexWhere((f) => f.$1.path == path), (path) {
+        if (now.folded) now.fold();
+        if (!now.opened.contains(path) && now.files.any((f) => f.$1.path == path)) now.toggle(path);
+      });
+    }
     final all = now.all, problem = now.problem, files = now.files, looking = now.looking;
     final t = Ax.of(context), c = t.colors;
     final words = all == null
@@ -465,6 +725,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
     final n = words == null ? files.length : 0, shown = now.folded ? 0 : n;
     final head = <Widget>[
       ...widget.lead,
+      if (all != null) ...checked(),
       PanelHeading(
         switch (n) {
           0 => 'Changed files',
@@ -474,27 +735,13 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (all?.branch case final b?) ...[
-              AxGlyph(AxIcon.branch, color: c.ink4),
-              const SizedBox(width: 4),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 110),
-                child: Text(
-                  oneLine(literal(b), 80),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: t.type.small.ink(c.ink3),
-                ),
-              ),
-              const SizedBox(width: 10),
-            ],
             if (n > 0)
               ChangedBy(
                 files.fold(0, (n, f) => n + f.$2.added),
                 files.fold(0, (n, f) => n + f.$2.removed),
               ),
             const SizedBox(width: 2),
-            if (n > 0) DiffMenu(onClose: now.opened.isEmpty ? null : now.closeAll),
+            if (n > 0) ...[findKey, DiffMenu(onClose: now.opened.isEmpty ? null : now.closeAll)],
             AxButton.icon(
               AxIcon.refresh,
               label: 'Refresh',
@@ -523,6 +770,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
             style: t.type.ui.ink(problem != null && all == null ? c.faultText : c.ink3),
           ),
         ),
+      if (all != null && !now.folded) ..._strays(files.map((f) => f.$2)),
     ];
     final more = words == null && !all!.whole && !now.folded ? 1 : 0;
     final commits = all != null && all.repository && all.against == null && n > 0 && !now.folded;
@@ -532,24 +780,38 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
     ];
     final tail = [
       if (commits) _commitBox(t, all, chosen),
+      if (all != null && PullPart.of(all))
+        PullPart(
+          now,
+          all,
+          draft: widget.draft,
+          agent: widget.agent,
+          key: ValueKey((now.session.id, now.shown ?? '', all.branch, 'pull')),
+        ),
       if (all?.repository ?? false)
-        GitHistory(now, key: ValueKey((now.session.id, now.repository ?? ''))),
+        GitHistory(now, key: ValueKey((now.session.id, now.shown ?? ''))),
       if (widget.tail.isNotEmpty) const SizedBox(height: 10),
       ...widget.tail,
     ];
-    return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(8, 0, AxSpace.edge, AxSpace.edge),
-      itemCount: head.length + shown + more + tail.length,
-      itemBuilder: (context, i) => i < head.length
-          ? head[i]
-          : i < head.length + shown
-          ? _file(files[i - head.length], i - head.length, n)
-          : i < head.length + shown + more
-          ? Padding(
-              padding: const EdgeInsets.fromLTRB(AxSpace.card, 10, AxSpace.card, 0),
-              child: Text('There is more than can be shown here.', style: t.type.label.ink(c.ink3)),
-            )
-          : tail[i - head.length - shown - more],
+    return finding(
+      ListView.builder(
+        controller: _scroll,
+        padding: const EdgeInsets.fromLTRB(8, 0, AxSpace.edge, AxSpace.edge),
+        itemCount: head.length + shown + more + tail.length,
+        itemBuilder: (context, i) => i < head.length
+            ? head[i]
+            : i < head.length + shown
+            ? _file(files[i - head.length], i - head.length, n)
+            : i < head.length + shown + more
+            ? Padding(
+                padding: const EdgeInsets.fromLTRB(AxSpace.card, 10, AxSpace.card, 0),
+                child: Text(
+                  'There is more than can be shown here.',
+                  style: t.type.label.ink(c.ink3),
+                ),
+              )
+            : tail[i - head.length - shown - more],
+      ),
     );
   }
 
@@ -560,6 +822,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
       f.$1,
       f.$2,
       remarks: this,
+      find: find,
       last: i == n - 1,
       open: widget.changes.opened.contains(f.$1.path),
       onOpen: () => widget.changes.toggle(f.$1.path),
@@ -591,7 +854,7 @@ class _FileRow extends StatelessWidget {
     required this.open,
     required this.onOpen,
     required this.remarks,
-    this.digest,
+    required this.find,
     this.leading,
     this.notes = const [],
     this.tag,
@@ -610,9 +873,8 @@ class _FileRow extends StatelessWidget {
   /// Nothing can be done with it.
   final bool shut;
   final _Remarks remarks;
+  final FindInDiff find;
 
-  /// Of which content it is.
-  final String? digest;
   final Changed file;
   final FileDiff diff;
   final bool open;
@@ -648,12 +910,17 @@ class _FileRow extends StatelessWidget {
             const SizedBox(width: 8),
             ?leading,
             Expanded(child: row),
-            if (remarks._added == file.path)
+            if (remarks._added == file.path || remarks._full == file.path)
               Padding(
                 padding: const EdgeInsets.only(left: 4),
                 child: Semantics(
                   liveRegion: true,
-                  child: Text('In your message', style: t.type.small.ink(c.ink3)),
+                  child: Text(
+                    remarks._full == file.path
+                        ? '${Remarks.most} comments wait'
+                        : 'In your message',
+                    style: t.type.small.ink(c.ink3),
+                  ),
                 ),
               ),
             if (onRead case final read?)
@@ -670,7 +937,7 @@ class _FileRow extends StatelessWidget {
                 label: 'Comment on $name',
                 tone: AxTone.quiet,
                 size: 28,
-                onPressed: () => remarks.begin(file.path, null),
+                onPressed: () => remarks.begin(file.path, file.digest, DiffSide.both, const []),
               ),
             const SizedBox(width: 8),
           ],
@@ -700,10 +967,13 @@ class _FileRow extends StatelessWidget {
               children: [
                 DiffLines(
                   lines,
+                  path: file.path,
                   shape: shape,
-                  onLine: (l) => remarks.begin(file.path, l),
-                  at: remarks.lineOf(file.path, shape.space ? lines : withoutSpace(lines)),
-                  note: remarks.isOn(file.path) ? remarks.editor(context, digest) : null,
+                  name: name,
+                  lit: find.lit?.$1 == file.path ? find.lit!.$2 : null,
+                  litKey: find.place,
+                  onRange: (side, l) => remarks.begin(file.path, file.digest, side, l),
+                  notes: remarks.notes(file.path, shape.space ? lines : withoutSpace(lines)),
                 ),
                 if (left > 0)
                   Padding(
@@ -725,110 +995,200 @@ class _FileRow extends StatelessWidget {
 
 String _upper(String s) => s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
 
-/// What a person says about a line of a file: written here, and added to what they are saying to the
-/// agent. Nothing is sent. One at a time; looking again does not lose it.
-mixin _Remarks<W extends StatefulWidget> on State<W> {
-  final _remark = TextEditingController(), _remarkFocus = FocusNode(debugLabel: 'remark');
-  String? _on;
-  DiffLine? _at;
-  String? _added;
+/// Finding in the changes that are shown, with the key for finding while the panel has the keyboard.
+mixin _Finds<W extends StatefulWidget> on State<W> {
+  FindInDiff get find;
+  bool _within = false;
 
-  /// Who it is for, and what is being said to them.
-  (String, Draft) get told;
+  Widget finding(Widget list) => Focus(
+    focusNode: find.home,
+    includeSemantics: false,
+    onFocusChange: (v) => setState(() => _within = v),
+    child: OnCommand(
+      Command.findHere,
+      _within ? find.begin : null,
+      child: ListenableBuilder(
+        listenable: find,
+        builder: (context, list) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (find.open) FindInDiffBar(find),
+            Expanded(child: list!),
+          ],
+        ),
+        child: list,
+      ),
+    ),
+  );
+
+  Widget get findKey => AxButton.icon(
+    AxIcon.search,
+    label: 'Find in the changes',
+    shortcut: Keymap.of(context).labelOf(Command.findHere),
+    tone: AxTone.quiet,
+    size: 26,
+    onPressed: find.open ? find.close : find.begin,
+  );
 
   @override
   void dispose() {
-    _remark.dispose();
-    _remarkFocus.dispose();
+    find.dispose();
     super.dispose();
   }
+}
 
-  bool isOn(String path) => _on == path;
-
-  /// The line it is about, if it is there still.
-  DiffLine? lineOf(String path, List<DiffLine> lines) =>
-      _on != path || _at == null ? null : lines.where((l) => l == _at).firstOrNull;
-
-  /// [line]: null, about the whole file.
-  void begin(String path, DiffLine? line) {
-    setState(() {
-      _on = path;
-      _at = line;
-      _added = null;
+/// What a person says about lines of a file, where the lines are. It is kept with what is being said
+/// to the agent, so that it is there again when the panel has shown something else.
+mixin _Remarks<W extends StatefulWidget> on State<W> {
+  /// Its person wants to see where one is, and it is about a change: once that is on the screen.
+  void _review(ScrollController scroll, int Function(String path) at, void Function(String) open) {
+    final r = _remarks.wanted;
+    if (r == null || r.reads) return;
+    final i = max(0, at(r.path));
+    _remarks.wanted = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      open(r.path);
+      await WidgetsBinding.instance.endOfFrame;
+      if (await reach(scroll, i * _rowHeight, () => r.focus.context) != null) {
+        r.focus.requestFocus();
+      }
     });
-    _remarkFocus.requestFocus();
   }
 
-  void _leave() => setState(() {
-    _on = null;
-    _at = null;
-    _remark.clear();
-  });
+  /// Of a file that is not open, at least.
+  static const _rowHeight = 30.0;
 
-  void _add(String? digest) {
-    final words = _remark.text.trim(), path = _on, l = _at;
-    // While an input method is composing, Enter is its own.
-    final composing = _remark.value.composing;
-    if (composing.isValid && !composing.isCollapsed) return;
-    if (words.isEmpty || path == null) return;
-    final sign = switch (l?.kind) {
-      DiffKind.add => '+',
-      DiffKind.remove => '-',
-      _ => ' ',
+  String? _added, _full;
+
+  /// Who it is for, and what is being said to them.
+  (String, Draft) get told;
+  Remarks get _remarks => told.$2.remarks;
+
+  /// [lines]: none, about the whole file.
+  void begin(String path, String? digest, DiffSide side, List<DiffLine> lines) {
+    final r = _remarks.begin(path, lines, side: side, digest: digest);
+    setState(() {
+      _added = null;
+      _full = r == null ? path : null;
+    });
+  }
+
+  /// Those about files that show no lines here (any more): over the list, or nobody could read or
+  /// change what goes with the next message.
+  List<Widget> _strays(Iterable<FileDiff?> files) {
+    final here = {
+      for (final f in files)
+        if (f != null && f.lines.isNotEmpty) f.path,
     };
-    told.$2.add(
-      [
-        [
-          'On $path',
-          if (l != null) ', line ${l.number}',
-          if (digest != null) ' (as of ${digest.length > 12 ? digest.substring(0, 12) : digest})',
-          ':',
-        ].join(),
-        if (l != null) '    $sign ${l.text}',
-        words,
-      ].join('\n'),
-    );
-    _leave();
-    setState(() => _added = path);
-  }
-
-  Widget editor(BuildContext context, String? digest) {
-    final t = Ax.of(context), c = t.colors;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          CallbackShortcuts(
-            bindings: {
-              const SingleActivator(LogicalKeyboardKey.enter): () => _add(digest),
-              const SingleActivator(LogicalKeyboardKey.escape): _leave,
-            },
-            child: AxField(
-              label: 'About ${_at == null ? 'the file' : 'line ${_at!.number}'}',
-              controller: _remark,
-              focusNode: _remarkFocus,
-              placeholder: 'Comment for ${told.$1}',
-            ),
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
+    final t = Ax.of(context);
+    return [
+      for (final r in _remarks.all)
+        if (!r.reads && !here.contains(r.path))
+          Column(
+            key: ValueKey((r, 'stray')),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              AxButton(
-                label: 'Add to message',
-                tone: AxTone.primary,
-                onPressed: () => _add(digest),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(AxSpace.card, 6, AxSpace.card, 0),
+                child: Text(
+                  '${oneLine(literal(r.path), 300)} is not in this list',
+                  style: t.type.small.ink(t.colors.ink3),
+                ),
               ),
-              AxButton(label: 'Cancel', onPressed: _leave),
-              Text('Not sent yet.', style: t.type.small.ink(c.ink3)),
+              RemarkEditor(
+                r,
+                told.$2,
+                agent: told.$1,
+                onAdded: () => setState(() => _added = r.path),
+              ),
             ],
           ),
-        ],
-      ),
-    );
+    ];
+  }
+
+  /// What others have found there.
+  List<DiffNote> noted(String path, List<DiffLine> shown) => const [];
+
+  /// What stands under the lines of [path], as they are shown.
+  List<DiffNote> notes(String path, List<DiffLine> shown) => [
+    ...noted(path, shown),
+    for (final r in _remarks.all)
+      if (r.path == path && !r.reads)
+        DiffNote(
+          switch (r.among(shown)) {
+            // Shown without white space, they are not lines of their own.
+            null => [?shown.where((l) => l.number == r.lines.last.number).firstOrNull],
+            final here => here,
+          },
+          side: r.side,
+          RemarkEditor(
+            r,
+            told.$2,
+            agent: told.$1,
+            key: ValueKey(r),
+            onAdded: () => setState(() => _added = path),
+          ),
+        ),
+  ];
+}
+
+/// What others found in the work that is shown (decision 0039): over the files, and under the lines
+/// it is about.
+mixin _Checked<W extends StatefulWidget> on _Remarks<W> {
+  Checks? _checks;
+
+  /// Which repository is shown; how one is led to a file, and to an agent.
+  String get checkedIn;
+  ScrollController get _scroll;
+  void openFor(String path);
+  double before(String path);
+  List<DiffLine> linesOf(String path);
+  ValueChanged<String>? get showsAgent;
+
+  void follow(SessionModel session, String? agent) {
+    if (identical(_checks?.session, session) && _checks?.agent == agent) return;
+    _checks?.dispose();
+    _checks = agent == null ? null : Checks(session, agent);
+  }
+
+  List<Listenable> get checking => [?_checks, told.$2.decided];
+
+  Future<void> _show(Finding f) async {
+    openFor(f.path);
+    await WidgetsBinding.instance.endOfFrame;
+    if (mounted) await reach(_scroll, before(f.path), () => f.at.currentContext);
+  }
+
+  List<Widget> checked() => [
+    for (final k in _checks?.of(checkedIn) ?? const <Check>[])
+      if (CheckPart.of(k, told.$2))
+        CheckPart(
+          k,
+          told.$2,
+          agent: told.$1,
+          onAgent: showsAgent == null ? null : () => showsAgent!(k.reviewer.id),
+          onShow: (f) => unawaited(_show(f)),
+          stands: (f) => f.about!.among(linesOf(f.path)) != null,
+          key: ValueKey((k.reviewer.id, 'check')),
+        ),
+  ];
+
+  @override
+  List<DiffNote> noted(String path, List<DiffLine> shown) => [
+    for (final k in _checks?.of(checkedIn) ?? const <Check>[])
+      for (final f in k.found)
+        if (f.path == path && f.about != null && !told.$2.decided.has(k, f))
+          // Where its lines are now. If they have changed since, it stands over the files alone.
+          if (f.about!.lines.isNotEmpty)
+            if (f.about!.among(shown) case final here?)
+              DiffNote(here, side: f.about!.side, FoundNote(k, f, told.$2, key: f.at)),
+  ];
+
+  @override
+  void dispose() {
+    _checks?.dispose();
+    super.dispose();
   }
 }
 
@@ -844,7 +1204,13 @@ class CopyView extends StatefulWidget {
     this.lead = const [],
     this.tail = const [],
     this.onRead,
+    this.onCheck,
+    this.onAgent,
   });
+
+  /// Has another look over what it changed; and shows an agent.
+  final VoidCallback? onCheck;
+  final ValueChanged<String>? onAgent;
   final List<Widget> lead, tail;
 
   /// A file of the copy is to be read, by its path in it.
@@ -859,7 +1225,30 @@ class CopyView extends StatefulWidget {
   State<CopyView> createState() => _CopyViewState();
 }
 
-class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
+class _CopyViewState extends State<CopyView>
+    with _Remarks<CopyView>, _Finds<CopyView>, _Checked<CopyView> {
+  @override
+  late final find = FindInDiff(
+    isOpen: (p) => !_shut.contains(p),
+    setOpen: (p, {required open}) => setState(() => open ? _shut.remove(p) : _shut.add(p)),
+    at: (p) => (_scroll, (_all?.files.indexWhere((f) => f.path == p) ?? 0) * _Remarks._rowHeight),
+  );
+
+  Object? _searched;
+  void _search(DiffShape shape) {
+    final now = (_all, _diffs, shape.space);
+    if (now == _searched || _all == null) return;
+    _searched = now;
+    scheduleMicrotask(() {
+      if (!mounted) return;
+      find.take(
+        [for (final f in now.$1!.files) now.$2[f.path] ?? FileDiff(f.path)],
+        whole: now.$1!.whole,
+        space: now.$3,
+      );
+    });
+  }
+
   @override
   (String, Draft) get told => (widget.agent.name, widget.draft);
 
@@ -868,7 +1257,20 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
   String? _problem, _said;
   bool _busy = false, _again = false, _leaving = false, _wasAtWork = false;
   final _shut = <String>{};
+  @override
   final _scroll = ScrollController();
+
+  @override
+  String get checkedIn => '';
+  @override
+  ValueChanged<String>? get showsAgent => widget.onAgent;
+  @override
+  void openFor(String path) => setState(() => _shut.remove(path));
+  @override
+  double before(String path) =>
+      max(0, _all?.files.indexWhere((f) => f.path == path) ?? 0) * _Remarks._rowHeight;
+  @override
+  List<DiffLine> linesOf(String path) => _diffs[path]?.lines ?? const [];
 
   /// What is said stands first.
   void _up() {
@@ -884,6 +1286,7 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
   @override
   void initState() {
     super.initState();
+    follow(widget.session, widget.agent.id);
     widget.agent.addListener(_changed);
     _wasAtWork = _atWork;
     unawaited(_look());
@@ -892,6 +1295,7 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
   @override
   void didUpdateWidget(CopyView old) {
     super.didUpdateWidget(old);
+    follow(widget.session, widget.agent.id);
     if (identical(old.agent, widget.agent)) return;
     // The session was made again under its name: the agent heard from is the new one.
     old.agent.removeListener(_changed);
@@ -946,6 +1350,11 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
           };
           final now = {for (final f in c.files) (f.path, f.digest, f.run)};
           _picked.removeWhere((k, _) => !now.contains(k));
+          final by = {
+            for (final f in c.files)
+              f.path: (_diffs[f.path]?.lines ?? const <DiffLine>[], f.digest),
+          };
+          _remarks.settle((path) => by[path]);
         });
       } while (_again);
     } on Object catch (e) {
@@ -1046,7 +1455,12 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(child: _list(context, all, files, words, only)),
+        Expanded(
+          child: ListenableBuilder(
+            listenable: Listenable.merge([_remarks, find, ...checking]),
+            builder: (context, _) => finding(_list(context, all, files, words, only)),
+          ),
+        ),
         if (files.isNotEmpty && _atWork)
           Padding(
             padding: const EdgeInsets.fromLTRB(22, 8, 30, 0),
@@ -1110,8 +1524,15 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
   ) {
     final t = Ax.of(context), c = t.colors;
     final quiet = _busy || _atWork;
+    _search(diffShape(context));
+    if (all != null) {
+      _review(_scroll, (path) => files.indexWhere((f) => f.path == path), (path) {
+        if (_shut.contains(path)) setState(() => _shut.remove(path));
+      });
+    }
     final head = <Widget>[
       ...widget.lead,
+      ...checked(),
       PanelHeading(
         files.isEmpty
             ? '${widget.agent.name}\'s copy'
@@ -1119,12 +1540,16 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (files.isNotEmpty)
+            if (widget.onCheck case final f? when files.isNotEmpty)
+              AxButton(label: 'Have it checked', tone: AxTone.quiet, size: 26, onPressed: f),
+            if (files.isNotEmpty) ...[
+              findKey,
               DiffMenu(
                 onClose: files.every((f) => _shut.contains(f.path))
                     ? null
                     : () => setState(() => _shut.addAll(files.map((f) => f.path))),
               ),
+            ],
             AxButton.icon(
               AxIcon.refresh,
               label: 'Refresh',
@@ -1216,6 +1641,7 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
             style: t.type.ui.ink(_problem != null && all == null ? c.faultText : c.ink3),
           ),
         ),
+      if (all != null) ..._strays(files.map((f) => _diffs[f.path])),
     ];
     final tail = <Widget>[
       if (words == null && !all!.whole)
@@ -1261,7 +1687,7 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
       f,
       _diffs[f.path] ?? FileDiff(f.path),
       remarks: this,
-      digest: f.digest,
+      find: find,
       last: last,
       open: !_shut.contains(f.path),
       onOpen: () => setState(() {
@@ -1385,7 +1811,7 @@ class _GitHistoryState extends State<GitHistory> {
   Future<void> _load() async {
     final c = widget.changes;
     try {
-      final log = await c.store.gitLog(c.session.id, repository: c.repository);
+      final log = await c.store.gitLog(c.session.id, repository: c.shown);
       if (mounted) setState(() => _log = log);
     } on Object catch (e) {
       if (mounted) setState(() => _problem = wordsOf(e));
@@ -1406,7 +1832,7 @@ class _GitHistoryState extends State<GitHistory> {
     });
     final c = widget.changes;
     try {
-      final s = await c.store.gitShow(c.session.id, x.id, repository: c.repository);
+      final s = await c.store.gitShow(c.session.id, x.id, repository: c.shown);
       if (mounted && _open == x.id) setState(() => _shown = s);
     } on Object catch (e) {
       if (mounted) setState(() => _problem = wordsOf(e));
@@ -1460,7 +1886,7 @@ class _GitHistoryState extends State<GitHistory> {
                           style: t.type.smallStrong.ink(c.ink2),
                         ),
                       ),
-                      DiffLines(f.lines, shape: diffShape(context)),
+                      DiffLines(f.lines, path: f.path, shape: diffShape(context)),
                     ],
                   ],
                 ),

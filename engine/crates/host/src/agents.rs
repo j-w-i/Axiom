@@ -1,10 +1,13 @@
 //! Agents of this host: how they are set up, what they run on, where they work, and who is asked.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque, hash_map},
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak, atomic::AtomicU32},
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
+        atomic::{AtomicU32, Ordering::Relaxed},
+    },
     time::Duration,
 };
 
@@ -14,8 +17,8 @@ use axiom_policy::{
     rules::Source,
 };
 use axiom_proto::{
-    AgentId, AgentState, Body, ErrorCode, Execution, HarnessInfo, ItemId, Outcome, RunId,
-    SessionId, WireError, limits, now_ms,
+    AgentId, AgentState, Body, ErrorCode, Execution, HarnessInfo, Hears, ItemId, LimitStop,
+    Outcome, RunId, SessionId, Why, WireError, limits, now_ms,
 };
 use axiom_tools::{Output, Site, browse};
 use serde::{Deserialize, Serialize};
@@ -31,8 +34,11 @@ use crate::{
     mcp,
     paths::{Paths, private_dir, private_file},
     programs::{How, Programs, Said},
+    questions::Questions,
+    quota::Quota,
     said::{Deed, Ended, Refused, Say, Word},
     session::{self, Session},
+    standing::Standing,
     store::Store,
 };
 
@@ -58,6 +64,10 @@ pub struct Setup {
     /// Of a delegated agent: its program has run.
     #[serde(default)]
     pub began: bool,
+    /// Of one that was brought in (decision 0026), until it is gone on with here: what it was read
+    /// from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brought: Option<Earlier>,
     /// It works in a copy of the folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apart: Option<Apart>,
@@ -84,6 +94,17 @@ pub struct Origin {
     pub turns: u64,
 }
 
+/// The program's own file of a conversation, below the folder it keeps them in, and how it stood when
+/// it was read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Earlier {
+    pub file: String,
+    pub size: u64,
+    /// Milliseconds.
+    pub changed: u64,
+}
+
 /// Of which folder, and whether there is one yet: then that is its workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,6 +129,8 @@ const WORKSPACES: u32 = 10_000;
 #[derive(Default)]
 struct Party {
     desk: Desk,
+    /// What its agents want to know. Another desk: nothing is allowed there.
+    questions: Questions,
     agents: HashMap<AgentId, Arc<Slot>>,
     /// Counts who has joined: those that can reach the others are told (`peers::news`).
     roster: watch::Sender<u64>,
@@ -124,15 +147,31 @@ pub struct Slot {
     pub last: watch::Sender<Option<Arc<Finished>>>,
     /// Who began its run, from the session's own agent down, and itself.
     pub chain: Mutex<Vec<AgentId>>,
-    /// Runs it began by telling others, whose end it has not been told. As the journal has them, once
-    /// it has been in a run.
+    /// Runs of others it has told something, whose end it has not been told. As the journal has them,
+    /// once it has been in a run.
     pub owed: Mutex<HashMap<RunId, Debt>>,
+    /// How often it was stopped, under the lock of `owed`.
+    stops: AtomicU32,
     /// The journal has been asked.
     owes: tokio::sync::OnceCell<()>,
     /// Runs of it that others' ends began, since a person spoke to it.
     pub wakes: AtomicU32,
     /// Who it waits for now.
     pub waits: Mutex<Vec<AgentId>>,
+    /// Held while it is decided what of what waits is told it: nothing is taken back meanwhile.
+    pub telling: tokio::sync::Mutex<()>,
+    /// Held from when something is in the journal until it is kept that it waits: before that nobody
+    /// can tell it from something that was lost. Taken after `telling`, if both are.
+    pub saying: tokio::sync::Mutex<()>,
+    /// What waits until the turn that is on is over. Only while the host runs: over a restart all
+    /// that waits goes with what is said next.
+    later: Mutex<HashSet<ItemId>>,
+    /// What its program does with what is said while it works, as the journal has it from this host.
+    pub hears: Mutex<Option<Hears>>,
+    /// What its session was last told of it.
+    pub standing: Standing,
+    /// What others wait for a person for, that it was told of: each once.
+    pub heard_of: Mutex<HashSet<String>>,
     /// Of a delegated agent: what it said last in this run.
     pub said: Mutex<String>,
     /// Of a delegated agent: its program, if it runs.
@@ -141,6 +180,8 @@ pub struct Slot {
     pub stays: watch::Sender<usize>,
     /// Its program that was started last: what it runs, as `job.list` shows it.
     program: Mutex<Option<Program>>,
+    /// What Axiom has to tell it before the next thing it is told; the last of it.
+    note: Mutex<Option<String>>,
 }
 
 /// A program, as it was started.
@@ -166,6 +207,12 @@ pub struct Running {
 #[derive(Debug, Clone)]
 pub struct Debt {
     pub child: AgentId,
+    /// The telling began the run: it is stopped with who told it (SI-24). One that was on, begun by
+    /// a person or by another agent, is theirs. Not in the journal: no run outlives its host.
+    pub began: bool,
+    /// What it was told in a run that was on, and how that begins: until it is heard, it can be
+    /// taken back.
+    pub said: Vec<(ItemId, String)>,
     /// What it came to, if that is known from the journal.
     pub ended: Option<Arc<Finished>>,
 }
@@ -176,6 +223,9 @@ pub struct Finished {
     pub runs: Vec<RunId>,
     pub outcome: Outcome,
     pub error: Option<String>,
+    /// It failed because what it runs on is spent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<LimitStop>,
     /// What it said last.
     pub text: String,
 }
@@ -208,8 +258,24 @@ pub trait Switch: Send + Sync {
         session: SessionId,
         agent: AgentId,
         told: Told,
-    ) -> Pin<Box<dyn Future<Output = Result<RunId, WireError>> + Send>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Took, WireError>> + Send>>;
     fn stop(&self, run: &RunId);
+    /// Whether it is on.
+    fn on(&self, run: &RunId) -> bool;
+    /// Says something to an agent as its person does. Under the same `key` it is said once.
+    fn say(
+        self: Arc<Self>,
+        session: SessionId,
+        agent: AgentId,
+        text: String,
+        key: String,
+    ) -> Pin<Box<dyn Future<Output = Result<(), WireError>> + Send>>;
+    /// An agent's program works by itself: a run for it, that can be stopped as any, or why not.
+    fn goes_on(
+        self: Arc<Self>,
+        session: SessionId,
+        agent: AgentId,
+    ) -> Pin<Box<dyn Future<Output = Result<RunId, WireError>> + Send>>;
     /// Adds an agent to the session, as a person would.
     fn add(
         self: Arc<Self>,
@@ -226,6 +292,13 @@ pub struct New {
     pub trust: bool,
     pub apart: bool,
     pub parent: Option<AgentId>,
+}
+
+/// Where what one agent said to another went.
+pub struct Took {
+    pub run: RunId,
+    /// In a run that was on: where it waits to be heard. Otherwise it began the run.
+    pub item: Option<ItemId>,
 }
 
 /// What one agent says to another.
@@ -256,6 +329,10 @@ pub const LOOP: &str = "axiom";
 pub const NO_LOOP: &str = "this agent ran in Axiom's own loop, which is no more (decision 0023): what it did can be read, and it cannot be spoken to; add another agent";
 
 impl Slot {
+    pub fn later(&self) -> MutexGuard<'_, HashSet<ItemId>> {
+        self.later.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// What it asks of its browser (decision 0021), by its program, through Axiom's MCP server.
     pub async fn browse(&self, act: browse::Act) -> Output {
         self.browser.act(act).await
@@ -269,19 +346,30 @@ impl Slot {
         self.browser.theirs(std::sync::Arc::new(move || p.now()));
     }
 
+    /// What Axiom has to tell it, or that it has been told.
+    pub fn note(&self, text: Option<String>) -> Option<String> {
+        std::mem::replace(&mut *self.note.lock().unwrap_or_else(PoisonError::into_inner), text)
+    }
+
+    /// Whether it is in a run, or one is about to begin.
+    pub fn working(&self) -> bool {
+        self.live.try_lock().map_or(true, |l| l.as_ref().is_some_and(|n| !n.tx.is_closed()))
+    }
+
     /// Nobody uses it, or is about to, and nothing runs in it.
     fn idle(self: &Arc<Self>) -> bool {
         Arc::strong_count(self) == 1
             && self.live.try_lock().is_ok_and(|l| l.is_none())
             && !self.browser.open()
             && self.owed.lock().is_ok_and(|o| o.is_empty())
+            && self.note.lock().is_ok_and(|n| n.is_none())
             && self.attempt.try_lock().is_ok_and(|a| a.as_ref().is_none_or(|a| a.is_closed()))
     }
 }
 
 /// Forgetting costs no more than asking, and reading, once more.
 fn forget_idle(all: &mut HashMap<SessionId, Party>) {
-    all.retain(|_, p| !p.agents.values().all(Slot::idle));
+    all.retain(|_, p| !p.questions.none() || !p.agents.values().all(Slot::idle));
 }
 
 type Live = Option<Now>;
@@ -303,6 +391,8 @@ pub struct Agents {
     parties: Mutex<HashMap<SessionId, Party>>,
     audit: tokio::sync::Mutex<Option<Entry>>,
     pub switch: OnceLock<Weak<dyn Switch>>,
+    /// Runs the end of the host stops, and no person: they are cut short.
+    pub cut: OnceLock<HashSet<RunId>>,
     /// What opens the tool `agent` for an installed program, while its attempt lives.
     grants: Mutex<HashMap<String, Holder>>,
     data: PathBuf,
@@ -313,8 +403,12 @@ pub struct Agents {
     scratch: PathBuf,
     pub programs: Programs,
     pub catalogue: Catalogue,
+    /// How much of each account's plan is used.
+    pub quota: Arc<Quota>,
     rules: PathBuf,
     pub copies: Copies,
+    /// Repositories a person has git at work in (decision 0018).
+    pub repositories: crate::repos::Locks,
 }
 
 pub fn bad(words: impl Into<String>) -> WireError {
@@ -342,6 +436,7 @@ impl Agents {
             parties: Mutex::default(),
             audit: tokio::sync::Mutex::default(),
             switch: OnceLock::new(),
+            cut: OnceLock::new(),
             grants: Mutex::default(),
             data: paths.data.clone(),
             bridge: bridge.and_then(|b| real_file(&b)),
@@ -351,7 +446,9 @@ impl Agents {
             scratch,
             programs,
             catalogue: Catalogue::open(&paths.data.join("models.json")),
+            quota: Arc::new(Quota::open(&paths.data.join("quota.json"))),
             rules: paths.data.join("policy.toml"),
+            repositories: Default::default(),
         }
     }
 
@@ -365,6 +462,11 @@ impl Agents {
             forget_idle(&mut all);
         }
         f(all.entry(s.clone()).or_default())
+    }
+
+    /// Whether the end of the host stops this run, and nobody asked for that.
+    pub fn cut_short(&self, run: &RunId) -> bool {
+        self.cut.get().is_some_and(|all| all.contains(run))
     }
 
     /// Somebody joined the session.
@@ -381,6 +483,15 @@ impl Agents {
         self.party(s, |p| p.desk.clone())
     }
 
+    /// Whether an agent of any session waits to know something.
+    pub fn wonder(&self) -> bool {
+        self.parties().values().any(|p| !p.questions.none())
+    }
+
+    pub fn questions(&self, s: &SessionId) -> Questions {
+        self.party(s, |p| p.questions.clone())
+    }
+
     pub fn slot(&self, s: &SessionId, a: &AgentId) -> Arc<Slot> {
         let slot = self.party(s, |p| p.agents.entry(a.clone()).or_default().clone());
         // Its browser's profile is Axiom's own, one for each agent of each session (decision 0021).
@@ -393,15 +504,20 @@ impl Agents {
         slot
     }
 
+    /// The agents this host has had to do with, in every session.
+    pub fn known(&self) -> Vec<(SessionId, AgentId, Arc<Slot>)> {
+        let all = self.parties();
+        let of = |(s, p): (&SessionId, &Party)| {
+            let s = s.clone();
+            let one = |(a, slot): (&AgentId, &Arc<Slot>)| (s.clone(), a.clone(), slot.clone());
+            p.agents.iter().map(one).collect::<Vec<_>>()
+        };
+        all.iter().flat_map(of).collect()
+    }
+
     /// The browsers agents have open, in every session this host has open.
     pub async fn browsers(&self) -> Vec<axiom_proto::BrowserInfo> {
-        let all: Vec<(SessionId, AgentId, Arc<Slot>)> = self
-            .parties()
-            .iter()
-            .flat_map(|(s, p)| {
-                p.agents.iter().map(|(a, slot)| (s.clone(), a.clone(), slot.clone()))
-            })
-            .collect();
+        let all = self.known();
         #[cfg(unix)]
         {
             let mut out = Vec::new();
@@ -536,6 +652,7 @@ impl Agents {
             trust,
             resume,
             began,
+            brought: s.brought,
             apart,
             from,
             plan,
@@ -564,6 +681,7 @@ impl Agents {
             trust: false,
             resume: None,
             began: false,
+            brought: None,
             apart: None,
             from: None,
             plan: false,
@@ -571,6 +689,24 @@ impl Agents {
             parent: None,
         };
         self.site(&s, who, true)
+    }
+
+    /// Where a program keeps what is its own, of one account of it: where it says it does if nobody
+    /// tells it otherwise, which Axiom never does for the person's first (decision 0026). None: it is
+    /// not there.
+    pub fn keeps(&self, harness: &str, account: Option<&str>) -> Result<Option<Place>, WireError> {
+        let at = match (account, harness) {
+            (Some(a), _) => self.connections.account(a, harness)?,
+            (None, "claude" | "codex") => {
+                let home = self.home.as_deref().ok_or_else(|| bad("there is no home folder"))?;
+                home.join(format!(".{harness}"))
+            }
+            (None, _) => return Ok(None),
+        };
+        if !at.is_dir() {
+            return Ok(None);
+        }
+        real(&at).map(Some)
     }
 
     /// What agents' programs run now, in every session this host has open (W-38).
@@ -607,10 +743,40 @@ impl Agents {
         Ok(crate::editor::Where { path, home, written, tmp, apps })
     }
 
+    /// Nothing is kept of a session that is no more, but for what is on the drive.
+    pub fn forget(&self, s: &SessionId) {
+        self.parties().remove(s);
+    }
+
+    /// Removes what agents of a deleted session had: copies, what is known of them, browsers'
+    /// profiles and their own folders. It may have been begun before, and be gone in part.
+    pub async fn erase(self: &Arc<Self>, s: &SessionId, of: Vec<AgentId>) -> Result<(), WireError> {
+        self.copies.erase(s, of.clone()).await?;
+        let browsers = self.data.join("browsers").join(plain(&s.0));
+        // No name for a folder would be the folder of all of them.
+        let names = || of.iter().map(|a| plain(&a.0)).filter(|a| !a.is_empty());
+        let mut all: Vec<_> = names().map(|a| browsers.join(a)).collect();
+        all.extend(names().map(|a| self.scratch.join(a)));
+        tokio::task::spawn_blocking(move || {
+            for d in all {
+                removed(std::fs::remove_dir_all(d))?;
+            }
+            // Only if it is empty.
+            let _ = std::fs::remove_dir(browsers);
+            Ok(())
+        })
+        .await
+        .map_err(internal)?
+    }
+
     /// Programs of delegated agents end.
     pub async fn end(&self) {
-        let slots: Vec<Arc<Slot>> =
-            self.parties().values().flat_map(|p| p.agents.values().cloned()).collect();
+        let slots: Vec<Arc<Slot>> = {
+            let all = self.parties();
+            // Those that are still open hold their session.
+            all.values().for_each(|p| p.questions.end());
+            all.values().flat_map(|p| p.agents.values().cloned()).collect()
+        };
         for s in slots {
             *s.attempt.lock().await = None;
             s.browser.end().await;
@@ -673,6 +839,23 @@ impl Agents {
         Ok(Keep::new(real(home)?, own))
     }
 
+    /// An agent's scratch folder. `make`: it is there.
+    pub fn scratch_of(&self, agent: &AgentId, make: bool) -> Result<Place, WireError> {
+        // By its long name, on a system where folders have two.
+        private_dir(&self.scratch).map_err(internal)?;
+        let scratch =
+            real(&self.scratch)?.join(&plain(&agent.0)).map_err(|e| bad(e.to_string()))?;
+        if make {
+            private_dir(scratch.as_path()).map_err(internal)?;
+            // The agent writes there, and could have put a link in its place: what it may write
+            // would be what that leads to.
+            if real(scratch.as_path())? != scratch {
+                return Err(bad("the agent's own folder leads elsewhere"));
+            }
+        }
+        Ok(scratch)
+    }
+
     /// Where an agent works and what it may. `make`: with its scratch folder.
     fn site(&self, s: &Setup, agent: &AgentId, make: bool) -> Result<Site, WireError> {
         let access = match s.access {
@@ -687,18 +870,7 @@ impl Agents {
         if workspace.as_str() != s.workspace {
             return Err(bad("the workspace leads elsewhere now"));
         }
-        // By its long name, on a system where folders have two.
-        private_dir(&self.scratch).map_err(internal)?;
-        let scratch =
-            real(&self.scratch)?.join(&plain(&agent.0)).map_err(|e| bad(e.to_string()))?;
-        if make {
-            private_dir(scratch.as_path()).map_err(internal)?;
-            // The agent writes there, and could have put a link in its place: what it may write
-            // would be what that leads to.
-            if real(scratch.as_path())? != scratch {
-                return Err(bad("the agent's own folder leads elsewhere"));
-            }
-        }
+        let scratch = self.scratch_of(agent, make)?;
         let (path, system) = axiom_tools::system(&home);
         let write =
             if access == Access::Read { Reach::none() } else { Reach::of([workspace.clone()]) };
@@ -873,6 +1045,14 @@ impl Agents {
     }
 }
 
+/// What is not there need not be removed.
+pub fn removed(r: std::io::Result<()>) -> Result<(), WireError> {
+    match r {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(internal(e)),
+        _ => Ok(()),
+    }
+}
+
 /// A name for a folder, from an id that may be anybody's.
 pub fn plain(id: &str) -> String {
     id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(64).collect()
@@ -960,14 +1140,35 @@ impl Floor {
             .await
             .map_err(|e| Refused::This(e.to_string()))
     }
-    /// Those that still waited.
-    pub async fn heard(&self, items: Vec<ItemId>) -> Result<Vec<ItemId>, Refused> {
+    /// Those that still waited, each with its place. Whoever reads along knows it before the agent is
+    /// told: what the journal has no word of was not heard.
+    pub async fn heard(&self, items: Vec<ItemId>) -> Result<Vec<(u64, ItemId)>, Refused> {
         let (s, a) = (self.session.id.clone(), self.agent.clone());
-        self.store.heard(s, a, items).await.map_err(|e| Refused::This(e.to_string()))
+        let waited =
+            self.store.heard(s, a, items).await.map_err(|e| Refused::This(e.to_string()))?;
+        if !waited.is_empty() {
+            let items = waited.iter().map(|(_, i)| i.clone()).collect();
+            let agent = self.agent.clone();
+            self.say(vec![Say::Event(Body::PromptHeard { agent, items })]).await?;
+            self.sync().await?;
+        }
+        Ok(waited)
+    }
+    /// It did not take them: they wait again, where they stood.
+    pub async fn unheard(&self, items: Vec<(u64, ItemId, String)>) -> Result<(), Refused> {
+        let (s, a) = (self.session.id.clone(), self.agent.clone());
+        let again = items.iter().map(|(_, i, _)| waiting(&self.agent, i, false)).collect();
+        self.store.unheard(s, a, items).await.map_err(|e| Refused::This(e.to_string()))?;
+        self.say(again).await
     }
     /// Keeps what a delegated agent is to be gone on with. If that fails it begins anew, some day.
     pub async fn resume(&self, with: Option<String>) {
-        self.keep(|s| s.resume = with).await;
+        self.keep(|s| {
+            s.resume = with;
+            // From here on it is written to from here.
+            s.brought = None;
+        })
+        .await;
     }
     pub async fn began(&self) {
         self.keep(|s| s.began = true).await;
@@ -985,6 +1186,10 @@ impl Floor {
             let _ = self.store.put_agent(self.session.id.clone(), self.agent.clone(), text).await;
         }
     }
+}
+
+pub fn waiting(agent: &AgentId, item: &ItemId, after: bool) -> Say {
+    Say::Event(Body::PromptWaits { agent: agent.clone(), item: item.clone(), after })
 }
 
 /// An agent ready to run: its program, as it is to be started.
@@ -1075,16 +1280,18 @@ impl Worker {
             bridge: agents.bridge.clone(),
             inbox,
             waits,
+            adopts: false,
         })))
     }
 
     pub async fn begin(
         &mut self,
         run: &RunId,
+        why: Option<Why>,
         before: Vec<Say>,
         prompt: Option<Word>,
     ) -> Result<(), Refused> {
-        self.0.begin(run, before, prompt).await
+        self.0.begin(run, why, before, prompt).await
     }
 
     /// Runs, and gives back what is still to be heard, how it ended and what it said last.
@@ -1134,12 +1341,20 @@ pub struct Ear {
 }
 
 impl Ear {
-    pub fn tell(mut self, text: String, item: ItemId, chain: Option<Vec<AgentId>>) -> RunId {
+    pub fn tell(
+        mut self,
+        text: String,
+        item: ItemId,
+        chain: Option<Vec<AgentId>>,
+        after: bool,
+    ) -> RunId {
         // Only what is said counts as said: whoever merely looks for room says nothing.
         if let Some(now) = self.slot.as_mut() {
             now.late |= *now.cancel.borrow();
         }
-        self.permit.send(Word { text, item: Some(item), shown: None, chain });
+        // It is in the journal, with what came with it.
+        let (item, with) = (Some(item), Vec::new());
+        self.permit.send(Word { text, item, shown: None, chain, key: None, after, with });
         self.run
     }
 }
@@ -1199,9 +1414,30 @@ impl Slot {
         Ok(Spoken::Start(Box::new(Turnstile { slot: live })))
     }
 
-    /// What it began is nobody's any more.
-    pub fn forgive(&self) -> Vec<RunId> {
-        self.owed().drain().map(|(r, _)| r).collect()
+    /// It was stopped, and is owed nothing any more: what it was.
+    pub fn forgive(&self) -> Vec<(RunId, Debt)> {
+        let mut owed = self.owed();
+        self.stops.fetch_add(1, Relaxed);
+        owed.drain().collect()
+    }
+
+    /// How often it has been stopped.
+    pub fn stops(&self) -> u32 {
+        self.stops.load(Relaxed)
+    }
+
+    /// It is owed the end of a run, once however often it speaks to it; or not, if it has been
+    /// stopped more than `stops` times.
+    pub fn owe(&self, run: RunId, debt: Debt, stops: u32) -> Result<(), Debt> {
+        let mut owed = self.owed();
+        if self.stops() != stops {
+            return Err(debt);
+        }
+        match owed.entry(run) {
+            hash_map::Entry::Occupied(mut o) => o.get_mut().said.extend(debt.said),
+            hash_map::Entry::Vacant(v) => drop(v.insert(debt)),
+        }
+        Ok(())
     }
 
     pub fn owed(&self) -> MutexGuard<'_, HashMap<RunId, Debt>> {
@@ -1228,10 +1464,16 @@ impl Slot {
                             runs: vec![run.clone()],
                             outcome: Outcome::Interrupted,
                             error: Some("the host ended meanwhile".into()),
+                            limit: None,
                             text: String::new(),
                         }),
                     };
-                    self.owed().entry(run).or_insert(Debt { child, ended: ended.map(Arc::new) });
+                    self.owed().entry(run).or_insert(Debt {
+                        child,
+                        began: false,
+                        said: Vec::new(),
+                        ended: ended.map(Arc::new),
+                    });
                 }
                 Ok(())
             })
@@ -1242,6 +1484,11 @@ impl Slot {
     /// Of a delegated agent: its program runs.
     pub async fn has_program(&self) -> bool {
         self.attempt.lock().await.as_ref().is_some_and(|a| !a.is_closed())
+    }
+
+    /// The run it is in.
+    pub async fn run(&self) -> Option<RunId> {
+        self.live.lock().await.as_ref().filter(|n| !n.tx.is_closed()).map(|n| n.run.clone())
     }
 
     /// Whether it is in a run.
@@ -1274,8 +1521,13 @@ impl Slot {
     }
 
     /// After a run: whether something was said too late for it that is to begin another. If not,
-    /// the place is free.
-    pub async fn after(&self, rx: &mut mpsc::Receiver<Word>, stopped: bool) -> bool {
+    /// the place is free. `waits`: whether anything waits still; it may have been taken back.
+    pub async fn after(
+        &self,
+        rx: &mut mpsc::Receiver<Word>,
+        stopped: bool,
+        waits: impl Future<Output = bool>,
+    ) -> bool {
         let mut live = self.live.lock().await;
         let mut left = 0;
         while rx.try_recv().is_ok() {
@@ -1283,7 +1535,7 @@ impl Slot {
         }
         let late = live.as_ref().is_some_and(|n| n.late);
         // Stopped by a person: what they had said before waits for the next time they speak.
-        if left == 0 || (stopped && !late) {
+        if left == 0 || (stopped && !late) || !waits.await {
             rx.close();
             *live = None;
             return false;
@@ -1355,15 +1607,25 @@ mod tests {
             let slot = Slot::default();
             let (tx, mut rx) = mpsc::channel(4);
             let (_stop, cancel) = watch::channel(true);
-            let before = Word { text: "before".into(), item: None, shown: None, chain: None };
+            let before = Word {
+                text: "before".into(),
+                item: None,
+                shown: None,
+                chain: None,
+                key: None,
+                after: false,
+                with: Vec::new(),
+            };
             tx.send(before).await.unwrap();
             *slot.live.lock().await = Some(Now { run: RunId::new(), tx, cancel, late: false });
             match slot.speak().await {
-                Ok(Spoken::Heard(ear)) if speaks => drop(ear.tell("x".into(), ItemId::new(), None)),
+                Ok(Spoken::Heard(ear)) if speaks => {
+                    drop(ear.tell("x".into(), ItemId::new(), None, false))
+                }
                 Ok(Spoken::Heard(ear)) => drop(ear),
                 _ => unreachable!(),
             }
-            assert_eq!(slot.after(&mut rx, true).await, goes_on);
+            assert_eq!(slot.after(&mut rx, true, async { true }).await, goes_on);
         }
     }
 
@@ -1394,6 +1656,22 @@ mod tests {
         left.sort();
         assert_eq!(left, ["spoken to", "wanted", "works"]);
         drop(wanted);
+        forget_idle(&mut all);
+        assert_eq!(all.len(), 2);
+        // What one wants to know waits for its answer, also after its run.
+        let mut asks = Party::default();
+        asks.agents.insert(AgentId("asks".into()), Arc::default());
+        let ask = axiom_proto::Ask {
+            id: "1".into(),
+            text: "?".into(),
+            own: true,
+            ..axiom_proto::Ask::default()
+        };
+        let open = asks.questions.open(&AgentId("asks".into()), vec![ask]).unwrap();
+        all.insert(SessionId("asks".into()), asks);
+        forget_idle(&mut all);
+        assert_eq!(all.len(), 3);
+        drop(open);
         forget_idle(&mut all);
         assert_eq!(all.len(), 2);
     }

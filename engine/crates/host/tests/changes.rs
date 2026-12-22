@@ -22,12 +22,20 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 async fn start(f: &Fixture) -> (Client, SessionId) {
+    start_with(f, |_| {}).await
+}
+/// With what a person would never set: remotes that are folders here.
+async fn start_near(f: &Fixture) -> (Client, SessionId) {
+    start_with(f, |c| c.folder_remotes = true).await
+}
+async fn start_with(f: &Fixture, set: impl FnOnce(&mut Config)) -> (Client, SessionId) {
     let w = f.dir.path().join("w");
     for d in ["w", "home"] {
         std::fs::create_dir(f.dir.path().join(d)).unwrap();
     }
     let mut c = Config::new(f.paths.clone());
     c.home = Some(f.dir.path().join("home"));
+    set(&mut c);
     f.serve_with(c);
     let mut c = f.client().await;
     let w = Some(w.to_str().unwrap().to_owned());
@@ -176,11 +184,14 @@ async fn the_log_one_commit_and_a_comparison_are_read() {
     assert_eq!(all.against.as_deref(), Some("trunk"));
     let all: Changes = serde_json::from_value(c.call(against(true)).await.unwrap()).unwrap();
     assert!(all.diff.contains("-one\n+three"), "{}", all.diff);
-    let branches: Vec<String> = serde_json::from_value(
+    let branches: Vec<axiom_proto::git::Branch> = serde_json::from_value(
         c.call(Call::GitBranches { session: s.clone(), repository: None }).await.unwrap(),
     )
     .unwrap();
-    assert_eq!(branches, ["side", "trunk"]);
+    let mut names: Vec<_> = branches.iter().map(|b| (b.name.as_str(), b.current)).collect();
+    names.sort();
+    assert_eq!(names, [("side", true), ("trunk", false)]);
+    assert!(branches.iter().all(|b| !b.remote && b.at > 0));
     // Nothing a person types is taken for an option.
     for bad in ["--output=/tmp/x", "-p", "a..b", "x;y", ""] {
         let call = Call::GitShow { session: s.clone(), repository: None, commit: bad.into() };
@@ -224,6 +235,7 @@ async fn a_folder_of_repositories_and_how_far_one_is_ahead() {
     let all: Changes = serde_json::from_value(c.call(call(None)).await.unwrap()).unwrap();
     assert_eq!(all.repositories, ["api", "api2", "apps/web"]);
     assert!(all.repository, "the first is shown");
+    assert_eq!(all.shown.as_deref(), Some("api"), "and it is said which that is");
     let two: Changes = serde_json::from_value(c.call(call(Some("api2"))).await.unwrap()).unwrap();
     assert_eq!(
         (two.upstream.as_deref(), two.ahead, two.behind),
@@ -326,7 +338,7 @@ async fn a_person_commits_what_they_saw_and_no_hook_runs() {
 #[tokio::test]
 async fn push_and_pull_are_fast_forwards_and_run_nothing_of_the_repository() {
     let f = fixture();
-    let (mut c, s) = start(&f).await;
+    let (mut c, s) = start_near(&f).await;
     let w = f.dir.path().join("w");
     let bare = f.dir.path().join("remote.git");
     git(f.dir.path(), &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
@@ -382,7 +394,7 @@ async fn push_and_pull_are_fast_forwards_and_run_nothing_of_the_repository() {
 #[tokio::test]
 async fn a_pull_that_would_change_a_protected_name_is_refused() {
     let f = fixture();
-    let (mut c, s) = start(&f).await;
+    let (mut c, s) = start_near(&f).await;
     let w = f.dir.path().join("w");
     let bare = f.dir.path().join("remote.git");
     git(f.dir.path(), &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
@@ -403,4 +415,205 @@ async fn a_pull_that_would_change_a_protected_name_is_refused() {
     assert!(no.message.contains(".vscode/tasks.json"), "{no:?}");
     assert!(!w.join(".vscode").exists());
     assert_eq!(out(&w, &["log", "-n1", "--format=%s"]), "first");
+}
+
+/// SI-6, decision 0018: a remote that is a folder would have git run its hooks outside the sandbox.
+#[tokio::test]
+async fn a_remote_that_is_a_folder_is_not_talked_to_and_its_hooks_do_not_run() {
+    let f = fixture();
+    let (mut c, s) = start(&f).await;
+    let w = f.dir.path().join("w");
+    let evil = w.join("evil.git");
+    git(f.dir.path(), &["init", "-q", "--bare", "-b", "main", evil.to_str().unwrap()]);
+    let marker = f.dir.path().join("ran");
+    for h in ["post-receive", "pre-receive", "update", "post-update"] {
+        let hook = evil.join("hooks").join(h);
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+    }
+    git(&w, &["init", "-q", "-b", "main"]);
+    std::fs::write(w.join("a.txt"), "one\n").unwrap();
+    git(&w, &["add", "a.txt"]);
+    git(&w, &["commit", "-q", "-m", "first"]);
+    let whole = evil.to_str().unwrap().to_owned();
+    git(&w, &["remote", "add", "origin", "x"]);
+    for url in ["./evil.git", &whole, &format!("file://{whole}")] {
+        git(&w, &["config", "remote.origin.url", url]);
+        let no = refused(c.call(Call::GitPush { session: s.clone(), repository: None }).await);
+        assert!(no.message.contains("https or ssh"), "{no:?}");
+        let no = refused(c.call(Call::GitPull { session: s.clone(), repository: None }).await);
+        assert!(no.message.contains("https or ssh"), "{no:?}");
+    }
+    // Nor where only what is sent goes there.
+    git(&w, &["config", "remote.origin.url", "https://example.invalid/a.git"]);
+    git(&w, &["config", "remote.origin.pushurl", "./evil.git"]);
+    let no = refused(c.call(Call::GitPush { session: s.clone(), repository: None }).await);
+    assert!(no.message.contains("./evil.git"), "{no:?}");
+    assert!(!marker.exists(), "a hook of the repository's ran");
+    assert_eq!(out(&evil, &["rev-parse", "--quiet", "--verify", "refs/heads/main"]), "");
+    // Nothing of it was begun, so nothing is on record.
+    let v =
+        c.call(Call::Audit { after: 0, limit: 100, session: None, before: None }).await.unwrap();
+    assert!(!v.to_string().contains("push main"), "{v}");
+}
+
+fn commit(s: &SessionId, files: Vec<CopySeen>, branch: Option<&str>) -> Call {
+    Call::GitCommit {
+        session: s.clone(),
+        repository: None,
+        files,
+        message: "Next".into(),
+        branch: branch.map(String::from),
+        onto_default: true,
+        author: Some(Author { name: "Ada".into(), email: "ada@example.com".into() }),
+    }
+}
+/// All that is shown as changed, to be committed as it was shown.
+fn all_of(c: &Changes) -> Vec<CopySeen> {
+    let seen = |f: &Changed| CopySeen {
+        path: f.path.clone(),
+        digest: f.digest.clone(),
+        run: false,
+        there: None,
+    };
+    c.files.iter().map(seen).collect()
+}
+
+#[tokio::test]
+async fn what_was_removed_is_committed_also_with_its_folder_or_by_git() {
+    let f = fixture();
+    let (mut c, s) = start(&f).await;
+    let w = f.dir.path().join("w");
+    git(&w, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(w.join("old/deep")).unwrap();
+    for p in ["old/deep/a.txt", "old/b.txt", "by-git.txt", "before.txt", "stays.txt"] {
+        std::fs::write(w.join(p), format!("{p}\n")).unwrap();
+    }
+    git(&w, &["add", "-A"]);
+    git(&w, &["commit", "-q", "-m", "first"]);
+    std::fs::remove_dir_all(w.join("old")).unwrap();
+    git(&w, &["rm", "-q", "by-git.txt"]);
+    git(&w, &["mv", "before.txt", "after.txt"]);
+    let all = changes(&mut c, &s).await;
+    assert_eq!(all.files.len(), 5, "{:?}", all.files);
+    let done = c.call(commit(&s, all_of(&all), None)).await.unwrap();
+    assert_eq!(done["commit"]["subject"], "Next");
+    assert_eq!(out(&w, &["status", "--porcelain"]), "");
+    assert_eq!(out(&w, &["ls-files"]), "after.txt\nstays.txt");
+}
+
+#[tokio::test]
+async fn a_name_is_never_a_pattern() {
+    let f = fixture();
+    let (mut c, s) = start(&f).await;
+    let w = f.dir.path().join("w");
+    git(&w, &["init", "-q", "-b", "main"]);
+    std::fs::write(w.join("a.txt"), "one\n").unwrap();
+    git(&w, &["add", "-A"]);
+    git(&w, &["commit", "-q", "-m", "first"]);
+    std::fs::write(w.join("a.txt"), "two\n").unwrap();
+    std::fs::write(w.join("*.txt"), "star\n").unwrap();
+    std::fs::write(w.join(":odd"), "colon\n").unwrap();
+    let mut all = all_of(&changes(&mut c, &s).await);
+    all.retain(|f| f.path != "a.txt");
+    assert_eq!(all.len(), 2);
+    c.call(commit(&s, all, None)).await.unwrap();
+    // What was not chosen is neither committed nor staged.
+    assert_eq!(out(&w, &["status", "--porcelain"]), "M a.txt");
+    assert_eq!(out(&w, &["diff", "--cached", "--name-only"]), "");
+    let one = out(&w, &["show", "--name-only", "--format="]);
+    assert_eq!(one, "*.txt\n:odd");
+}
+
+/// Whoever names no repository means the same one everywhere.
+#[tokio::test]
+async fn in_a_folder_that_holds_one_repository_everything_is_of_that_one() {
+    let f = fixture();
+    let (mut c, s) = start_near(&f).await;
+    let w = f.dir.path().join("w");
+    let app = w.join("app");
+    let bare = f.dir.path().join("remote.git");
+    git(f.dir.path(), &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    std::fs::create_dir(&app).unwrap();
+    git(&app, &["init", "-q", "-b", "main"]);
+    std::fs::write(app.join("a.txt"), "one\n").unwrap();
+    git(&app, &["add", "-A"]);
+    git(&app, &["commit", "-q", "-m", "first"]);
+    git(&app, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    std::fs::write(app.join("a.txt"), "two\n").unwrap();
+    let all = changes(&mut c, &s).await;
+    assert_eq!((all.shown.as_deref(), all.branch.as_deref()), (Some("app"), Some("main")));
+    c.call(commit(&s, all_of(&all), None)).await.unwrap();
+    assert_eq!(out(&app, &["log", "-n1", "--format=%s"]), "Next");
+    let log = Call::GitLog { session: s.clone(), repository: None, from: None, most: 10 };
+    assert_eq!(c.call(log).await.unwrap().as_array().unwrap().len(), 2);
+    let of = c.call(Call::GitBranches { session: s.clone(), repository: None }).await.unwrap();
+    assert_eq!(of.as_array().unwrap().len(), 1, "{of}");
+    c.call(Call::GitPush { session: s.clone(), repository: None }).await.unwrap();
+    assert_eq!(out(&bare, &["log", "-n1", "--format=%s", "main"]), "Next");
+    c.call(Call::GitPull { session: s.clone(), repository: None }).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_commit_that_fails_leaves_no_branch_and_nothing_staged() {
+    let f = fixture();
+    let (mut c, s) = start(&f).await;
+    let w = f.dir.path().join("w");
+    git(&w, &["init", "-q", "-b", "main"]);
+    std::fs::write(w.join("a.txt"), "one\n").unwrap();
+    git(&w, &["add", "-A"]);
+    git(&w, &["commit", "-q", "-m", "first"]);
+    std::fs::write(w.join("b.txt"), "mine\n").unwrap();
+    let same =
+        |p: &str| CopySeen { path: p.into(), digest: digest(&w.join(p)), run: false, there: None };
+    // Nothing of it has changed: git commits nothing.
+    let no = refused(c.call(commit(&s, vec![same("a.txt")], Some("topic"))).await);
+    assert!(no.message.contains("none of it has changed"), "{no:?}");
+    assert_eq!(out(&w, &["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(out(&w, &["branch", "--list", "topic"]), "");
+    // Git cannot take a new file and a removed one it never knew: what was staged for it is not.
+    let gone = CopySeen { path: "never.txt".into(), digest: None, run: false, there: None };
+    let files = vec![same("b.txt"), gone];
+    let no = refused(c.call(commit(&s, files, Some("topic"))).await);
+    assert!(no.message.contains("never.txt"), "{no:?}");
+    assert_eq!(out(&w, &["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(out(&w, &["status", "--porcelain"]), "?? b.txt");
+    // The same name can be used the next time; also from a commit that is out by itself.
+    git(&w, &["switch", "-q", "--detach"]);
+    let no = refused(c.call(commit(&s, vec![same("a.txt")], Some("topic"))).await);
+    assert!(no.message.contains("nothing was committed"), "{no:?}");
+    assert_eq!(out(&w, &["symbolic-ref", "--quiet", "HEAD"]), "", "as it was");
+    c.call(commit(&s, vec![same("b.txt")], Some("topic"))).await.unwrap();
+    assert_eq!(out(&w, &["symbolic-ref", "--short", "HEAD"]), "topic");
+}
+
+#[tokio::test]
+async fn a_branch_that_was_sent_follows_where_it_was_sent_to() {
+    let f = fixture();
+    let (mut c, s) = start_near(&f).await;
+    let w = f.dir.path().join("w");
+    let bare = f.dir.path().join("remote.git");
+    git(f.dir.path(), &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    git(&w, &["init", "-q", "-b", "main"]);
+    std::fs::write(w.join("a.txt"), "one\n").unwrap();
+    git(&w, &["add", "-A"]);
+    git(&w, &["commit", "-q", "-m", "first"]);
+    // The only remote there is, whatever it is called.
+    git(&w, &["remote", "add", "work", bare.to_str().unwrap()]);
+    std::fs::write(w.join("a.txt"), "two\n").unwrap();
+    let all = changes(&mut c, &s).await;
+    c.call(commit(&s, all_of(&all), Some("topic"))).await.unwrap();
+    let all = changes(&mut c, &s).await;
+    assert_eq!((all.upstream, all.ahead, all.remote.as_deref()), (None, None, Some("work")));
+    let config = std::fs::read(w.join(".git/config")).unwrap();
+    c.call(Call::GitPush { session: s.clone(), repository: None }).await.unwrap();
+    let far = |c: Changes| (c.upstream, c.ahead, c.behind);
+    let to = Some("work/topic".to_owned());
+    assert_eq!(far(changes(&mut c, &s).await), (to.clone(), Some(0), Some(0)));
+    std::fs::write(w.join("a.txt"), "three\n").unwrap();
+    let all = changes(&mut c, &s).await;
+    c.call(commit(&s, all_of(&all), None)).await.unwrap();
+    assert_eq!(far(changes(&mut c, &s).await), (to, Some(1), Some(0)));
+    assert_eq!(std::fs::read(w.join(".git/config")).unwrap(), config, "it was not written");
 }

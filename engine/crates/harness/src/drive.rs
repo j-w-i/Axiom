@@ -19,7 +19,7 @@ use tokio::{
 };
 
 use crate::{
-    event::{Answer, By, Done, Event, Gone, Level, Probe, Refused, Settled, Took, Why},
+    event::{Answer, By, Done, Event, Gone, Level, Probe, Refused, Reply, Settled, Took, Why},
     frames::{Frame, Frames, Tail, Way, cut, frame},
     ledger::{Ledger, MOST_ASKED, size, weight},
     talk::{Out, Talk, Word},
@@ -70,12 +70,13 @@ impl Default for Limits {
     }
 }
 
-type Reply<T> = oneshot::Sender<Result<T, Refused>>;
+type Back<T> = oneshot::Sender<Result<T, Refused>>;
 
 #[derive(Debug)]
 pub(crate) enum Command {
-    Prompt(String, By, Reply<Took>),
-    Answer(String, Answer, Reply<()>),
+    Prompt(String, By, Back<Took>),
+    Answer(String, Answer, Back<()>),
+    Reply(String, Reply, Back<()>),
     /// Ends the turn; with `true`, everything after it.
     Stop(bool),
     Shut,
@@ -102,7 +103,7 @@ impl Processes {
 }
 
 impl Handle {
-    async fn ask<T>(&self, c: impl FnOnce(Reply<T>) -> Command) -> Result<T, Refused> {
+    async fn ask<T>(&self, c: impl FnOnce(Back<T>) -> Command) -> Result<T, Refused> {
         let (tx, rx) = oneshot::channel();
         self.0.send(c(tx)).await.map_err(|_| Refused::Closed)?;
         rx.await.map_err(|_| Refused::Closed)?
@@ -132,6 +133,11 @@ impl Handle {
     /// A person's answer.
     pub async fn answer(&self, question: &str, a: Answer) -> Result<(), Refused> {
         self.ask(|r| Command::Answer(question.to_owned(), a, r)).await
+    }
+
+    /// What a person says to what it wants to know: no answer to a question of whether it may.
+    pub async fn reply(&self, inquiry: &str, r: Reply) -> Result<(), Refused> {
+        self.ask(|b| Command::Reply(inquiry.to_owned(), r, b)).await
     }
 
     /// Ends the turn and keeps the session. If it does not end in time, everything is ended.
@@ -457,6 +463,14 @@ impl<F: Frames> Attempt<F> {
                 self.take(o).await;
                 let _ = reply.send(r);
             }
+            Command::Reply(id, a, reply) => {
+                let r = self.g.talk.reply(&id, &a, &mut o);
+                if r.is_ok() {
+                    o.event(Event::WonderClosed { id, how: Settled::Answered });
+                }
+                self.take(o).await;
+                let _ = reply.send(r);
+            }
             Command::Stop(all) => {
                 if !self.ledger.turn() {
                     if all || !self.ready {
@@ -551,6 +565,14 @@ impl<F: Frames> Attempt<F> {
                         all.push_back(o);
                         continue;
                     }
+                }
+                if let Word::Event(Event::Wondered(q)) = &w
+                    && (self.stopping.is_some() || self.ledger.asked() >= MOST_ASKED)
+                {
+                    let mut o = Out::default();
+                    let _ = self.g.talk.reply(&q.id, &Reply::Dismissed, &mut o);
+                    all.push_back(o);
+                    continue;
                 }
                 self.word(w);
             }
@@ -668,6 +690,7 @@ impl<F: Frames> Attempt<F> {
             outcome: over.outcome,
             stop: format!("{:?}", over.why).to_lowercase(),
             error: over.words.clone(),
+            why: None,
         };
         self.ledger.close(d, &mut last);
         self.waiting.extend(last);

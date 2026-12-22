@@ -71,13 +71,7 @@ fn how_it_is_started() {
             "--permission-mode dontAsk --permission-prompts none --tools Read,Glob,Grep --disallowedTools AskUserQuestion --strict-mcp-config",
         ],
     );
-    both(
-        Stdio,
-        Access::Ask,
-        &[
-            "--permission-mode default --permission-prompt-tool stdio --disallowedTools AskUserQuestion",
-        ],
-    );
+    both(Stdio, Access::Ask, &["--permission-mode default --permission-prompt-tool stdio"]);
     both(
         Refused,
         Access::Work,
@@ -677,15 +671,137 @@ fn usage_and_limits() {
     let e = d.events();
     let Event::Limit(l) = &e[0] else { panic!("{e:?}") };
     let want = Limit {
+        id: "plan".into(),
         name: "plan".into(),
         used: Some(0.83),
         resets_at: Some(1_795_600_000),
-        minutes: None,
-        status: Some("allowed_warning".into()),
+        reached: Some(false),
+        ..Limit::default()
     };
     assert_eq!(*l, want);
     d.hear(json!({"type": "rate_limit_event"}));
     assert_eq!(d.told(), ["unknown limit"]);
+}
+
+/// The five hours and the week are two, and what is known of one is not taken for the other.
+#[test]
+fn each_window_of_a_plan_is_its_own() {
+    let mut d = at_work();
+    for (kind, status) in [
+        ("five_hour", "allowed"),
+        ("seven_day", "allowed_warning"),
+        ("seven_day_opus", "rejected"),
+        ("over_age", "allowed"),
+    ] {
+        d.hear(json!({"type": "rate_limit_event", "rate_limit_info": {"status": status, "rateLimitType": kind}}));
+    }
+    let of = |e: &Event| match e {
+        Event::Limit(l) => {
+            format!("{} '{}' {:?} {:?} {:?}", l.id, l.name, l.kind, l.minutes, l.reached)
+        }
+        e => panic!("{e:?}"),
+    };
+    assert_eq!(
+        d.events().iter().map(of).collect::<Vec<_>>(),
+        [
+            "five_hour '5 hours' Session Some(300) Some(false)",
+            "seven_day 'week' Week Some(10080) Some(false)",
+            "seven_day_opus 'week, opus' Week Some(10080) Some(true)",
+            "over_age 'over age' Other None Some(false)",
+        ]
+    );
+}
+
+#[test]
+fn why_a_turn_failed_is_a_value_and_not_its_words() {
+    let limit = |status: &str, kind: &str, at: u64| json!({"type": "rate_limit_event", "rate_limit_info": {"status": status, "rateLimitType": kind, "resetsAt": at}});
+    let error = |e: &str| json!({"type": "assistant", "parent_tool_use_id": null, "error": e, "message": {"id": "m", "content": []}});
+    let end = |d: &mut D, words: &str| {
+        d.hear(result(json!({"is_error": true, "result": words})));
+        let e = d.events();
+        let Some(Event::Done(x)) = e.last() else { panic!("{e:?}") };
+        x.why.clone().unwrap()
+    };
+    // Too fast is called the same, and is no limit of a plan.
+    let mut d = at_work();
+    d.hear(error("rate_limit"));
+    assert_eq!(end(&mut d, "You have reached your usage limit"), Stopped::Other);
+    // Of two, the one that resets last is what it waits for.
+    d.prompt("x").unwrap();
+    d.hear(limit("rejected", "five_hour", 10));
+    d.hear(limit("rejected", "seven_day", 20));
+    d.hear(error("rate_limit"));
+    let week = Stopped::Limit { window: Some("week".into()), resets_at: Some(20) };
+    assert_eq!(end(&mut d, "no"), week);
+    d.prompt("x").unwrap();
+    d.hear(limit("allowed", "seven_day", 30));
+    d.hear(error("rate_limit"));
+    let hours = Stopped::Limit { window: Some("5 hours".into()), resets_at: Some(10) };
+    assert_eq!(end(&mut d, "no"), hours);
+    // Another error is another, though a window is full.
+    d.prompt("x").unwrap();
+    assert_eq!(end(&mut d, "rate_limit"), Stopped::Other);
+    for (e, want) in
+        [("billing_error", Stopped::Billing), ("authentication_failed", Stopped::SignedOut)]
+    {
+        d.prompt("x").unwrap();
+        d.hear(error(e));
+        assert_eq!(end(&mut d, "no"), want);
+    }
+    d.prompt("x").unwrap();
+    d.hear(result(json!({})));
+    let e = d.events();
+    assert!(matches!(e.last(), Some(Event::Done(x)) if x.why.is_none()), "{e:?}");
+}
+
+/// It tries again by itself: an answer that came is no failure, and what fails later is something else.
+#[test]
+fn an_answer_that_came_after_all_is_not_why_it_failed() {
+    let mut d = at_work();
+    d.hear(json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 10}}));
+    d.hear(json!({"type": "assistant", "parent_tool_use_id": null, "error": "rate_limit", "message": {"id": "m", "content": []}}));
+    d.hear(json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "n", "content": [{"type": "text", "text": "on"}]}}));
+    d.hear(result(json!({"subtype": "error_max_turns", "is_error": true})));
+    let e = d.events();
+    let Some(Event::Done(x)) = e.last() else { panic!("{e:?}") };
+    assert_eq!(x.why, Some(Stopped::Other));
+}
+
+#[test]
+fn how_full_its_context_is() {
+    let say = |parent: Value, id: &str, usage: Value| {
+        json!({"type": "assistant", "parent_tool_use_id": parent,
+        "message": {"id": id, "model": "claude-opus-5-5", "content": [], "usage": usage}})
+    };
+    let some = |n: u64| json!({"input_tokens": 1, "cache_read_input_tokens": n, "cache_creation_input_tokens": 2, "output_tokens": 3});
+    let told = |d: &mut D| -> Vec<(Option<u64>, Option<u64>)> {
+        let of = |e: Event| match e {
+            Event::Context(f) => Some((f.used, f.window)),
+            _ => None,
+        };
+        d.events().into_iter().filter_map(of).collect()
+    };
+    let mut d = at_work();
+    // Nothing was known, and nothing is told to be unknown.
+    d.hear(json!({"type": "system", "subtype": "compact_boundary"}));
+    d.hear(say(Value::Null, "m0", json!({"input_tokens": 0, "output_tokens": 0})));
+    assert_eq!(told(&mut d), []);
+    // Each block of an answer comes with the same figures.
+    d.hear(say(Value::Null, "m1", some(100)));
+    d.hear(say(Value::Null, "m1", some(100)));
+    assert_eq!(told(&mut d), [(Some(106), None)], "until its result, how large it is is not known");
+    // What its agents have in theirs is theirs.
+    d.hear(say(json!("toolu_1"), "m2", some(90_000)));
+    assert_eq!(told(&mut d), []);
+    d.hear(result(json!({"modelUsage": {"claude-opus-5-5[1m]": {"contextWindow": 1_000_000}, "claude-haiku-5-5": {"contextWindow": 200_000}}})));
+    assert_eq!(told(&mut d), [(Some(106), Some(1_000_000))]);
+    d.prompt("x").unwrap();
+    d.hear(say(Value::Null, "m3", some(200)));
+    assert_eq!(told(&mut d), [(Some(206), Some(1_000_000))]);
+    d.hear(json!({"type": "system", "subtype": "compact_boundary"}));
+    assert_eq!(told(&mut d), [(None, None)]);
+    d.hear(result(json!({"modelUsage": {"claude-opus-5-5": {"contextWindow": 200_000}}})));
+    assert_eq!(told(&mut d), []);
 }
 
 #[test]
@@ -811,4 +927,102 @@ fn the_effort_it_begins_with_is_as_its_page_says() {
     // Not one it says the model takes.
     assert_eq!(default_effort("opus", &["low".into(), "max".into()]), None);
     assert_eq!(default_effort("opus", &[]), None);
+}
+
+/// As its page has it (code.claude.com/docs/en/agent-sdk/user-input, read 2026-12-22): "Handle
+/// clarifying questions", the two questions of step 3 and the answer of "Response format".
+#[test]
+fn what_it_wants_to_know_is_answered_with_its_own_questions() {
+    let questions = json!([
+        {"question": "How should I format the output?", "header": "Format", "multiSelect": false, "options": [
+            {"label": "Summary", "description": "Brief overview"},
+            {"label": "Detailed", "description": "Full explanation"}]},
+        {"question": "Which sections should I include?", "header": "Sections", "multiSelect": true, "options": [
+            {"label": "Introduction", "description": "Opening context"},
+            {"label": "Conclusion", "description": "Final summary"}]}
+    ]);
+    let asks = |id: &str, questions: &Value| {
+        json!({"type": "control_request", "request_id": id, "request": {"subtype": "can_use_tool",
+            "tool_name": "AskUserQuestion", "input": {"questions": questions}, "tool_use_id": "tu"}})
+    };
+    let pick = |id: &str, options: &[&str], words: Option<&str>| axiom_proto::Pick {
+        id: id.into(),
+        options: options.iter().map(|o| (*o).to_owned()).collect(),
+        words: words.map(str::to_owned),
+    };
+    let mut d = at_work();
+    d.sent();
+    d.hear(asks("r1", &questions));
+    // Told again after a gap, the one that is open stands.
+    d.hear(asks("r1", &questions));
+    let e = d.events();
+    let [Event::Wondered(q)] = e.as_slice() else { panic!("{e:?}") };
+    assert_eq!(axiom_proto::questions::check(&q.asks), Ok(()));
+    let (a, b) = (&q.asks[0], &q.asks[1]);
+    assert_eq!((a.head.as_str(), a.many, a.own, a.options.len()), ("Format", false, true, 2));
+    assert_eq!((b.many, b.options[1].detail.as_str()), (true, "Final summary"));
+    // An answer to whether it may is none to this, nor the other way round (SI-2).
+    assert_eq!(d.choose(&q.id, "allow"), Err(Refused::NotAsked));
+    d.reply(&q.id, Reply::Said(vec![pick("1", &["1"], None), pick("2", &["1", "2"], None)]))
+        .unwrap();
+    let v = d.one();
+    assert_eq!(
+        (&v["type"], &v["response"]["request_id"]),
+        (&json!("control_response"), &json!("r1"))
+    );
+    let want = json!({"behavior": "allow", "updatedInput": {"questions": questions, "answers": {
+        "How should I format the output?": "Summary",
+        "Which sections should I include?": ["Introduction", "Conclusion"]}}});
+    assert_eq!(v["response"]["response"], want);
+    assert_eq!(d.reply(&q.id, Reply::Dismissed), Err(Refused::NotAsked));
+    // In own words; nothing; and what was not asked at all.
+    d.hear(asks("r2", &questions));
+    d.reply(
+        "q3",
+        Reply::Said(vec![pick("1", &[], Some("As a poem")), pick("2", &["2"], Some("and a joke"))]),
+    )
+    .unwrap();
+    let answers = &d.one()["response"]["response"]["updatedInput"]["answers"];
+    assert_eq!(answers["How should I format the output?"], "As a poem");
+    assert_eq!(answers["Which sections should I include?"], json!(["Conclusion", "and a joke"]));
+    d.hear(asks("r3", &questions));
+    d.reply("q4", Reply::Dismissed).unwrap();
+    let deny = json!({"behavior": "deny", "message": "The person did not answer; go on with your best judgement, or stop."});
+    assert_eq!(d.one()["response"]["response"], deny);
+    d.told();
+    d.hear(asks("r4", &json!([questions[0], questions[0]])));
+    assert_eq!(
+        d.one()["response"]["response"]["message"],
+        "It was not asked: two of the questions have the same text."
+    );
+    assert!(d.told().is_empty());
+    d.hear(asks("r5", &questions));
+    d.hear(json!({"type": "control_cancel_request", "request_id": "r5"}));
+    assert_eq!(d.told()[1..], ["known q6 Withdrawn"]);
+    // Its turn ends: nobody waits for an answer. (Of those that were answered, the driver says so.)
+    d.hear(asks("r6", &questions));
+    d.hear(result(json!({})));
+    let told = d.told();
+    let last = ["known q7 Withdrawn".to_owned(), "done Completed success".to_owned()];
+    assert!(told.ends_with(&last), "{told:?}");
+}
+
+/// In `dontAsk`, and where nobody answers, it is refused without a word to the client.
+#[test]
+fn it_wants_to_know_only_where_it_would_be_heard() {
+    use Prompts::{Refused, Stdio};
+    for (p, a, taken) in [
+        (Refused, Access::Read, true),
+        (Refused, Access::Work, true),
+        (Stdio, Access::Read, true),
+        (Stdio, Access::Ask, false),
+        (Stdio, Access::Work, false),
+    ] {
+        let args = launch(p, &start(a)).unwrap().args.join(" ");
+        assert_eq!(
+            args.contains("--disallowedTools AskUserQuestion"),
+            taken,
+            "{p:?} {a:?}: {args}"
+        );
+    }
 }

@@ -168,8 +168,8 @@ async fn a_folder_is_shown_in_the_windows_and_nothing_begins() {
     let real = std::fs::canonicalize(&folder).unwrap();
     loop {
         let m = tokio::time::timeout(Duration::from_secs(10), window.next()).await.unwrap();
-        if let axiom_proto::Message::Open { open } = m.unwrap() {
-            assert_eq!(std::path::Path::new(&open), real);
+        if let axiom_proto::Message::Open { open, filled } = m.unwrap() {
+            assert_eq!((std::path::Path::new(&open), filled), (&*real, None));
             break;
         }
     }
@@ -180,10 +180,106 @@ async fn a_folder_is_shown_in_the_windows_and_nothing_begins() {
             Some(1)
         );
     }
-    let call = Call::Open { path: "relative".into() };
+    let call = Call::Open { path: "relative".into(), prompt: None };
     assert!(f.client().await.call(call).await.is_err());
     let all = f.client().await.call(Call::list()).await.unwrap();
     assert!(all.as_array().unwrap().is_empty(), "nothing has begun");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn words_are_handed_to_a_window_as_they_are_seen_and_nothing_is_sent() {
+    let f = fixture();
+    let folder = f.dir.path().to_str().unwrap().to_owned();
+    let window = Client::connect(&f.paths, "axiom-app/test");
+    let mut window = tokio::time::timeout(Duration::from_secs(10), window).await.unwrap().unwrap();
+    let piped = |words: &[u8]| {
+        let mut c = f.command(&["open", &folder, "--prompt", "-"]);
+        let mut c = c.stdin(Stdio::piped()).spawn().unwrap();
+        // It may have ended before it has read all of it.
+        let _ = c.stdin.take().unwrap().write_all(words);
+        c.wait_with_output().unwrap()
+    };
+    // Refused: nothing is shown.
+    for (o, why) in [
+        (f.run(&["open", &folder, "--prompt", " \n"]), "no words"),
+        (piped("é".repeat(axiom_proto::PROMPT + 1).as_bytes()), "8000"),
+        (piped(&vec![b'x'; 900_000]), "8000"),
+        (f.run(&["open", &folder, "--prompt"]), "usage"),
+        (f.run(&["open", &folder, "--prompt", "a", "b"]), "usage"),
+    ] {
+        assert_eq!(o.status.code(), Some(1));
+        assert!(clean(&o.stderr).contains(why), "{}", clean(&o.stderr));
+    }
+    let o = f.run(&["--json", "open", &folder, "--prompt", "Fix\u{202e} it\u{200b}"]);
+    let said: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((&said["windows"], &said["hidden"]), (&1.into(), &2.into()));
+    let mut shown = async || loop {
+        let m = tokio::time::timeout(Duration::from_secs(10), window.next()).await.unwrap();
+        if let axiom_proto::Message::Open { filled, .. } = m.unwrap() {
+            break filled.map(|f| (f.prompt, f.hidden));
+        }
+    };
+    assert_eq!(shown().await, Some(("Fix it".into(), 2)));
+    assert_eq!(piped(b"One.\n\nTwo.\n").status.code(), Some(0));
+    assert_eq!(shown().await, Some(("One.\n\nTwo.".into(), 0)));
+    let all = f.client().await.call(Call::list()).await.unwrap();
+    assert!(all.as_array().unwrap().is_empty(), "nothing has begun");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_cut_short_and_staying_awake_are_asked_for() {
+    let f = fixture();
+    let s = f.session("t").await;
+    // There is no such agent: it was understood.
+    for args in [vec!["continue", &s.0, "a", "r"], vec!["continue", &s.0, "a", "r", "--anew"]] {
+        let out = f.run(&args);
+        assert!(!out.status.success());
+        assert!(clean(&out.stderr).contains("no such agent"), "{out:?}");
+    }
+    assert!(clean(&f.run(&["awake", "plugged"]).stdout).contains("plugged"));
+    assert!(clean(&f.run(&["awake"]).stdout).contains("plugged"));
+    assert!(clean(&f.run(&["awake", "never"]).stdout).contains("never"));
+    assert!(!f.run(&["awake", "always"]).status.success());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn how_the_host_is_and_what_was_used() {
+    let f = fixture();
+    let s = f.session("Not-to-be-told").await;
+    let out = f.run(&["doctor"]);
+    let text = clean(&out.stdout);
+    // Which programs this computer has is its own.
+    assert!(matches!(out.status.code(), Some(0 | 2)), "{out:?}");
+    assert!(text.contains("1 session, schema") && !text.contains("Not-to-be-told"), "{text}");
+    let v: serde_json::Value =
+        serde_json::from_slice(&f.run(&["--json", "doctor"]).stdout).unwrap();
+    assert_eq!(v["journal"]["sessions"], 1);
+    assert!(clean(&f.run(&["usage"]).stdout).contains("Nothing was used"));
+    let script = f.script(
+        "{\"do\":\"agent\",\"name\":\"L\",\"model\":\"m\"}\n{\"do\":\"finish\",\"outcome\":\"completed\"}",
+    );
+    assert!(f.run(&["replay", &s.0, &script, "0"]).status.success());
+    let by = |by: &str| clean(&f.run(&["usage", "--by", by, "--since", "2026-01-01"]).stdout);
+    for _ in 0..100 {
+        if by("session").contains("Not-to-be-told") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(by("session").contains("Nobody said how much 1 of 1 runs used."), "{}", by("session"));
+    assert!(!f.run(&["usage", "--by", "colour"]).status.success());
+    // Where there is none.
+    let none = tempfile::tempdir().unwrap();
+    let mut c = f.command(&["doctor"]);
+    std::fs::create_dir(none.path().join("d")).unwrap();
+    std::fs::write(none.path().join("d/host.log"), "first\nthe disk is \u{1b}[2Jfull\n").unwrap();
+    let out = c.env("AXIOM_DATA", none.path().join("d")).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let text = clean(&out.stdout);
+    assert!(
+        text.contains("its journal: not there") && text.contains("first\n  the disk is"),
+        "{text}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -206,6 +302,11 @@ async fn the_limits_are_told_in_words_and_as_json() {
     let line = |what: &str| text.lines().find(|l| l.contains(what)).unwrap().to_owned();
     assert!(line("An agent's copy of a folder").ends_with(" GiB"));
     assert_eq!(f.run(&["limits", "more"]).status.code(), Some(1));
+    // Of accounts' plans, nothing has been said to this host.
+    let o = f.run(&["--json", "plans"]);
+    assert_eq!((o.status.code(), clean(&o.stdout).as_str()), (Some(0), "[]\n"));
+    let o = f.run(&["plans"]);
+    assert!(clean(&o.stdout).starts_with("No program has said"), "{o:?}");
 }
 
 /// What needs a program that plays a script (`harness/tests/fake`): as the host's own tests of
@@ -260,9 +361,16 @@ mod scripted {
         if started {
             c.call(Call::Follow { session: session.clone(), after: 0 }).await.unwrap();
             let (s, a) = (session.clone(), AgentId(agent.clone()));
-            c.call(Call::Prompt { session: s, agent: a, text: "hello".into(), key: None })
-                .await
-                .unwrap();
+            c.call(Call::Prompt {
+                session: s,
+                agent: a,
+                text: "hello".into(),
+                key: None,
+                when: None,
+                with: Vec::new(),
+            })
+            .await
+            .unwrap();
             loop {
                 let m =
                     tokio::time::timeout(Duration::from_secs(30), c.next()).await.unwrap().unwrap();
@@ -438,4 +546,105 @@ mod scripted {
         let o = f.run(&["say", "--wait", &s, v["agent"].as_str().unwrap(), "go"]);
         assert_eq!(o.status.code(), Some(3), "{}", String::from_utf8_lossy(&o.stderr));
     }
+
+    /// What starts at a time (decision 0027), from a terminal.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_schedule_is_made_run_and_removed() {
+        let t = asked(&acp(&[]), false).await;
+        let at = t.f.dir.path().join("w").to_str().unwrap().to_owned();
+        let list = || -> Vec<Value> {
+            serde_json::from_slice(&t.f.run(&["--json", "schedule"]).stdout).unwrap()
+        };
+        let add = ["schedule", "add", "Review", &at, "weekdays 09:00", "ask", "hello"];
+        // Refused as an agent is: its folder's own settings are not allowed to take effect.
+        let out = t.f.run(&[&add[..], &["--harness", "goose"]].concat());
+        assert!(clean(&out.stderr).contains("may take effect"));
+        for wrong in [
+            &["schedule", "add", "Review", &at, "nine", "ask", "hello", "--harness", "goose"][..],
+            &["schedule", "add", "Review", "/no/such", "09:00", "ask", "hello"],
+            &["schedule", "add", "Review", &at, "09:00", "ask", "hello", "--model"],
+            &["schedule", "add", "Review", &at, "09:00", "all", "hello"],
+            &["schedule", "run", "k_none"],
+            &["schedule", "off"],
+        ] {
+            assert!(!t.f.run(wrong).status.success(), "{wrong:?}");
+        }
+        assert!(list().is_empty());
+        let out = t.f.run(&[&add[..], &["--harness", "goose", "--trust"]].concat());
+        assert!(out.status.success(), "{}", clean(&out.stderr));
+        let one = list().remove(0);
+        assert_eq!(one["when"], json!({"kind": "daily", "minute": 540, "days": [1, 2, 3, 4, 5]}));
+        assert!(one["on"] == true && one["next"].is_u64());
+        let id = one["id"].as_str().unwrap();
+        assert!(t.f.run(&["schedule", "off", id]).status.success());
+        assert!(list()[0]["on"] == false && list()[0].get("next").is_none());
+        // Now, by hand: it waits for its person, as `axiom waiting` says.
+        let run: Value = serde_json::from_slice(&t.f.run(&["schedule", "run", id]).stdout).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !clean(&t.f.run(&["waiting"]).stdout).contains(run["session"].as_str().unwrap()) {
+            assert!(std::time::Instant::now() < until);
+        }
+        assert!(t.f.run(&["schedule", "remove", id]).status.success());
+        assert!(list().is_empty());
+    }
+}
+
+/// Listed, chosen by name, and here once. The home is this test's own.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn earlier_conversations_are_listed_and_brought_in() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let at = std::fs::canonicalize(dir.path()).unwrap();
+    let folder = at.join("w").to_str().unwrap().to_owned();
+    let name: String =
+        folder.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let kept = at.join("home/.claude/projects").join(name);
+    for d in [&at.join("w"), &at.join("bin"), &kept] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::copy(env!("CARGO_BIN_EXE_cli-fake-agent"), at.join("bin/claude")).unwrap();
+    let said = serde_json::json!({"type": "user", "cwd": folder, "message": {"content": "Mend it"},
+        "timestamp": "2026-11-02T10:00:00Z"});
+    std::fs::write(kept.join("c1.jsonl"), said.to_string()).unwrap();
+    let paths = Paths::new(at.join("d"));
+    let mut c = Config::new(paths.clone());
+    c.home = Some(at.join("home"));
+    c.programs = Some(vec![at.join("bin")]);
+    tokio::spawn(Host::start(c).unwrap().serve());
+    let f = Fixture { dir, paths };
+    f.client().await;
+    let o = f.run(&["bring", &folder]);
+    let out = clean(&o.stdout);
+    assert!(out.starts_with("Claude Code: these can hold secrets you pasted\n  c1  2026-11-02"));
+    assert!(out.contains("Mend it") && out.contains("Codex: no conversations"), "{out}");
+    let bring = ["bring", &folder, "claude", "work", "c1"];
+    let o = f.run(&bring);
+    assert_eq!(o.status.code(), Some(0), "{}", clean(&o.stderr));
+    assert!(clean(&o.stdout).starts_with("c1  is here: s_b"));
+    assert!(clean(&f.run(&bring).stdout).starts_with("c1  was here already: s_b"));
+    let o = f.run(&["--json", "bring", &folder, "claude"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(v["claude"]["conversations"][0]["session"].as_str().unwrap().starts_with("s_b"));
+    let o = f.run(&["bring", &folder, "claude", "work", "c2"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(clean(&o.stdout).contains("not there"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_named() {
+    let f = fixture();
+    let s = f.session("first words").await;
+    let title = || {
+        let o = f.run(&["--json", "sessions"]);
+        let all: serde_json::Value = serde_json::from_str(&clean(&o.stdout)).unwrap();
+        all[0]["title"].as_str().unwrap().to_owned()
+    };
+    assert!(f.run(&["title", &s.0, "The parser"]).status.success());
+    assert_eq!(title(), "The parser");
+    let o = f.run(&["title", &s.0, " "]);
+    assert!(!o.status.success() && clean(&o.stderr).contains("has words"));
+    assert_eq!(title(), "The parser");
+    assert!(f.run(&["title", &s.0]).status.success());
+    assert_eq!(title(), "first words");
+    assert!(!f.run(&["title", "s_none", "x"]).status.success());
 }

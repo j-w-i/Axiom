@@ -169,13 +169,18 @@ impl Body {
                 clip(title, TITLE);
                 clip_opt(workspace, WORKSPACE);
             }
-            Body::SessionTitled { title } => clip(title, TITLE),
+            Body::SessionTitled { title, .. } => clip(title, TITLE),
             Body::AgentAdded { name, execution, .. } => {
                 clip(name, NAME);
                 execution.fit();
             }
             Body::AgentChanged { execution, .. } => execution.fit(),
-            Body::RunEnded { error, .. } => clip_opt(error, LONG),
+            Body::RunEnded { error, limit, .. } => {
+                clip_opt(error, LONG);
+                if let Some(l) = limit {
+                    clip_opt(&mut l.window, NAME);
+                }
+            }
             Body::ItemStarted { name, args, args_cut, .. } => {
                 clip(name, NAME);
                 cut_value(args, args_cut);
@@ -228,7 +233,21 @@ impl Body {
                 }
                 clip_opt(text, PLAN);
             }
-            Body::RequestOpened { .. } | Body::AgentState { .. } | Body::RunStarted { .. } => {}
+            Body::SessionBrought(b) => {
+                clip(&mut b.program, NAME);
+                clip(&mut b.id, NAME);
+            }
+            // Whole, or refused where they are made: `questions::check`, `questions::answers`.
+            Body::QuestionOpened { .. } | Body::QuestionClosed { .. } => {}
+            Body::RequestOpened { .. }
+            | Body::AgentState { .. }
+            | Body::AgentContext { .. }
+            | Body::RunStarted { .. }
+            | Body::RunStopping { .. }
+            | Body::PromptWaits { .. }
+            | Body::PromptHeard { .. }
+            | Body::PromptTaken { .. }
+            | Body::AgentHears { .. } => {}
         }
     }
 }
@@ -284,7 +303,7 @@ mod tests {
         let (a, r, i, q) = (AgentId(id("a")), RunId(id("r")), ItemId(id("i")), RequestId(id("q")));
         vec![
             Body::SessionCreated { title: nul(), workspace: some() },
-            Body::SessionTitled { title: nul() },
+            Body::SessionTitled { title: nul(), person: false },
             Body::AgentAdded {
                 agent: a.clone(),
                 name: nul(),
@@ -317,7 +336,12 @@ mod tests {
                 access: None,
                 plan: false,
             },
-            Body::RunEnded { run: r.clone(), outcome: Outcome::Failed, error: some() },
+            Body::RunEnded {
+                run: r.clone(),
+                outcome: Outcome::Failed,
+                error: some(),
+                limit: Some(Box::new(LimitStop { window: some(), ..LimitStop::default() })),
+            },
             Body::ItemStarted {
                 item: i.clone(),
                 run: r,
@@ -326,6 +350,8 @@ mod tests {
                 name: nul(),
                 args: wide(),
                 args_cut: 0,
+                key: None,
+                with: Vec::new(),
             },
             Body::ItemDelta { item: i.clone(), text: nul() },
             Body::ItemEnded {
@@ -380,6 +406,20 @@ mod tests {
                 steps: vec![Todo { text: long(), state: TodoState::Doing }; 5000],
                 text: some(),
             },
+            Body::SessionBrought(Box::new(BroughtIn {
+                agent: AgentId(id("a")),
+                program: nul(),
+                id: nul(),
+                at: u64::MAX,
+                until: u64::MAX,
+                left: LeftOut {
+                    messages: u64::MAX,
+                    lines: u64::MAX,
+                    secrets: u64::MAX,
+                    beginning: true,
+                    end: true,
+                },
+            })),
             Body::Unknown(json!({ "type": nul(), "x": nul() })),
         ]
     }
@@ -415,6 +455,8 @@ mod tests {
                 name: "t".into(),
                 args: Some(args),
                 args_cut: 0,
+                key: None,
+                with: Vec::new(),
             };
             b.fit();
             let Body::ItemStarted { args, args_cut, .. } = &b else { panic!() };
@@ -504,6 +546,15 @@ mod tests {
             updated: u64::MAX,
             last_seq: u64::MAX,
             running: false,
+            arranged: crate::Arranged {
+                pinned: true,
+                place: Some("z".repeat(64)),
+                aside: Some(u64::MAX),
+                aside_why: Some("\0".repeat(16)),
+                snoozed_at: Some(u64::MAX),
+                snoozed_until: Some(u64::MAX),
+                titled_by: Some(crate::PERSON.into()),
+            },
         };
         assert!(encoded_len(&vec![one; MAX_LIST as usize]) + 100 < MAX_LINE);
     }

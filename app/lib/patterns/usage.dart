@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
 
 import '../ui/icons.dart';
@@ -12,9 +14,11 @@ import 'models.dart';
 /// A service in the header: the active account's tightest limit, opening every linked account.
 /// Axiom never moves work between accounts by itself (docs/research/subscription-auth.md).
 class UsageKey extends StatelessWidget {
-  const UsageKey(this.service, {required this.onUse, required this.onLink, super.key});
+  const UsageKey(this.service, {required this.onLink, this.onUse, super.key});
   final ServiceView service;
-  final ValueChanged<String> onUse;
+
+  /// Null where the account is chosen elsewhere: then they are only read.
+  final ValueChanged<String>? onUse;
   final VoidCallback onLink;
 
   @override
@@ -24,7 +28,10 @@ class UsageKey extends StatelessWidget {
     final acc = service.accounts.firstWhere((a) => a.id == service.active);
     final known = acc.windows.where((w) => w.used != null).toList()
       ..sort((a, b) => b.used!.compareTo(a.used!));
-    final tight = known.firstOrNull ?? acc.windows.firstOrNull;
+    final tight =
+        acc.windows.where((w) => w.reached).firstOrNull ??
+        known.firstOrNull ??
+        acc.windows.firstOrNull;
     return AxPopover(
       width: 312,
       alignEnd: false,
@@ -43,7 +50,9 @@ class UsageKey extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: AxSpace.row),
               child: LayoutBuilder(
                 builder: (context, box) {
-                  final room = box.maxWidth >= 68;
+                  // Reached, and no share said: there is no level to draw.
+                  final room =
+                      box.maxWidth >= 68 && !(tight != null && tight.reached && tight.used == null);
                   return Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -61,10 +70,18 @@ class UsageKey extends StatelessWidget {
                       if (room) const SizedBox(width: 7),
                       Flexible(
                         child: Text(
-                          tight?.used == null ? '–' : tight!.text,
+                          tight == null || (tight.used == null && !tight.reached)
+                              ? '–'
+                              : tight.text,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: t.type.label.ink(open || s.hovered ? c.ink1 : c.ink2),
+                          style: t.type.label.ink(
+                            tight != null && tight.reached
+                                ? c.attentionText
+                                : open || s.hovered
+                                ? c.ink1
+                                : c.ink2,
+                          ),
                         ),
                       ),
                     ],
@@ -85,9 +102,12 @@ class UsageKey extends StatelessWidget {
               a,
               hue: hue,
               active: a.id == service.active,
-              onUse: () {
-                close();
-                onUse(a.id);
+              onUse: switch (onUse) {
+                null => null,
+                final use => () {
+                  close();
+                  use(a.id);
+                },
               },
             ),
           ],
@@ -139,94 +159,164 @@ class _Account extends StatelessWidget {
   final Color? hue;
   final AccountView a;
   final bool active;
-  final VoidCallback onUse;
+  final VoidCallback? onUse;
   @override
   Widget build(BuildContext context) {
-    final t = Ax.of(context), c = t.colors;
+    // Only read. The one in use has the keyboard, so that the panel begins with it and not at its end.
+    if (onUse == null) return Focus(autofocus: active, child: _face(context, null));
     return Pressable(
       label: '${a.name}, ${a.lane}, ${a.identity}',
       selected: active,
       hint: active ? 'In use' : 'Use for new agents',
       onPressed: onUse,
-      builder: (context, s) => DecoratedBox(
-        decoration: BoxDecoration(
-          color: s.hovered || s.focused
-              ? c.tinted(hue)
-              : active && hue != null
-              ? hue!.withValues(alpha: .07)
-              : null,
-          borderRadius: BorderRadius.circular(AxRadius.key),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(AxSpace.row, 8, AxSpace.row, 10),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                width: 20,
-                height: 18,
-                child: active
-                    ? Align(
-                        alignment: Alignment.centerLeft,
-                        child: AxGlyph(AxIcon.check, color: hue ?? c.liveText),
-                      )
-                    : null,
-              ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      a.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: t.type.uiStrong,
-                    ),
-                    Text(
-                      '${a.lane}   ${a.identity}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: t.type.small.ink(c.ink3),
-                    ),
-                    if (a.problem case final p?) ...[
-                      const SizedBox(height: 4),
-                      Text(p, style: t.type.small.ink(c.attentionText)),
-                    ],
-                    for (final w in a.windows) ...[
-                      const SizedBox(height: 7),
-                      Row(
-                        children: [
-                          Text(w.name, style: t.type.small.ink(c.ink2)),
-                          const Spacer(),
-                          Text(
-                            [w.text, if (w.resets != null) 'resets ${w.resets}'].join(', '),
-                            style: t.type.small.ink(c.ink3),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 3),
-                      AxMeter(
-                        label: w.name,
-                        value: w.used,
-                        provenance: w.provenance,
-                        thickness: 3,
-                        color: hue,
-                      ),
-                      if (w.provenance != Provenance.reported) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          '${w.provenance.words[0].toUpperCase()}${w.provenance.words.substring(1)}',
-                          style: t.type.caption.ink(c.ink3),
-                        ),
-                      ],
-                    ],
+      builder: _face,
+    );
+  }
+
+  Widget _face(BuildContext context, PressState? s) {
+    final t = Ax.of(context), c = t.colors;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: s != null && (s.hovered || s.focused)
+            ? c.tinted(hue)
+            : active && hue != null
+            ? hue!.withValues(alpha: .07)
+            : null,
+        borderRadius: BorderRadius.circular(AxRadius.key),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(AxSpace.row, 8, AxSpace.row, 10),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 20,
+              height: 18,
+              child: active
+                  ? Align(
+                      alignment: Alignment.centerLeft,
+                      child: AxGlyph(AxIcon.check, color: hue ?? c.liveText),
+                    )
+                  : null,
+            ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    a.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: t.type.uiStrong,
+                  ),
+                  Text(
+                    [a.lane, if (a.identity.isNotEmpty) a.identity].join('   '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: t.type.small.ink(c.ink3),
+                  ),
+                  if (a.problem case final p?) ...[
+                    const SizedBox(height: 4),
+                    Text(p, style: t.type.small.ink(c.attentionText)),
                   ],
-                ),
+                  PlanWindows(a.windows, hue: hue),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
   }
+}
+
+/// The windows of one account: how much of each is used, when it resets, and where the figure is from.
+class PlanWindows extends StatelessWidget {
+  const PlanWindows(this.windows, {super.key, this.hue});
+  final List<UsageWindow> windows;
+
+  /// The service's.
+  final Color? hue;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Ax.of(context), c = t.colors;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final w in windows) ...[
+          const SizedBox(height: 7),
+          // What there is no room for beside its name stands under it.
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: 8,
+            children: [
+              Text(w.name, style: t.type.small.ink(c.ink2)),
+              Text(
+                [w.text, if (w.resets != null) 'resets ${w.resets}'].join(', '),
+                style: t.type.small.ink(w.reached ? c.attentionText : c.ink3),
+              ),
+            ],
+          ),
+          const SizedBox(height: 3),
+          if (w.ahead case final to? when w.used != null)
+            Stack(
+              children: [
+                AxMeter(
+                  label: w.name,
+                  value: w.used,
+                  provenance: w.provenance,
+                  thickness: 3,
+                  color: hue,
+                ),
+                Positioned.fill(
+                  child: ExcludeSemantics(
+                    child: CustomPaint(
+                      painter: _Ahead(w.used!, to, (hue ?? c.meterFill).withValues(alpha: .6)),
+                    ),
+                  ),
+                ),
+              ],
+            )
+          else
+            AxMeter(
+              label: w.name,
+              value: w.used,
+              provenance: w.provenance,
+              thickness: 3,
+              color: hue,
+            ),
+          if (w.provenance != Provenance.reported && w.note == null) ...[
+            const SizedBox(height: 2),
+            Text(
+              '${w.provenance.words[0].toUpperCase()}${w.provenance.words.substring(1)}',
+              style: t.type.caption.ink(c.ink3),
+            ),
+          ],
+          if (w.note case final n?) ...[
+            const SizedBox(height: 3),
+            Text(n, style: t.type.small.ink(c.ink3)),
+          ],
+        ],
+      ],
+    );
+  }
+}
+
+/// Where a level will be, if it goes on so: dashes, because it is an estimate.
+class _Ahead extends CustomPainter {
+  const _Ahead(this.from, this.to, this.color);
+  final double from, to;
+  final Color color;
+  @override
+  void paint(Canvas c, Size s) {
+    final end = s.width * to.clamp(0, 1), p = Paint()..color = color;
+    final r = Radius.circular(s.height / 2);
+    for (var x = s.width * from + 3; x < end - 1; x += 6) {
+      c.drawRRect(RRect.fromLTRBR(x, 0, math.min(x + 3, end), s.height, r), p);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Ahead o) => o.from != from || o.to != to || o.color != color;
 }

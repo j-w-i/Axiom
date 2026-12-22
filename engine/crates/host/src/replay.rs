@@ -135,7 +135,7 @@ pub async fn start(
             from: None,
             plan: false,
         }),
-        Say::Event(Body::RunStarted { run: run.clone(), agent: agent.clone() }),
+        Say::Event(Body::RunStarted { run: run.clone(), agent: agent.clone(), why: None }),
         Say::Event(Body::AgentState { agent: agent.clone(), state: AgentState::Running }),
     ])
     .await?;
@@ -179,6 +179,8 @@ impl Player {
                         name,
                         args,
                         args_cut: 0,
+                        key: None,
+                        with: Vec::new(),
                     })
                 }
                 Act::Text { item, text } => match items.get(&item) {
@@ -243,7 +245,7 @@ impl Player {
                 Say::Event(Body::RequestClosed { request, answer: "expired".into() })
             }),
         );
-        end.push(Say::Event(Body::RunEnded { run, outcome, error }));
+        end.push(Say::Event(Body::RunEnded { run, outcome, error, limit: None }));
         end.push(Say::Event(Body::AgentState {
             agent,
             state: match outcome {

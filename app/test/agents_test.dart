@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:ui' show PointerDeviceKind, Tristate;
 
+import 'package:axiom/host/deed.dart';
+import 'package:axiom/host/git.dart';
 import 'package:axiom/host/host_store.dart';
 import 'package:axiom/host/link.dart';
 import 'package:axiom/host/proto.dart';
+import 'package:axiom/host/pulls.dart';
 import 'package:axiom/host/session_model.dart';
 import 'package:axiom/patterns/context_gauge.dart';
 import 'package:axiom/patterns/execution.dart';
@@ -88,7 +91,7 @@ class Asked extends HostStore {
   ], 'a_new');
 
   /// What a folder holds, as M4's calls answer: by path.
-  Map<String, FileText> texts = const {};
+  Map<String, FileText> contents = const {};
   Map<String, FileList> dirs = const {};
   List<String> fits = const [];
   FoundLines found = const FoundLines([]);
@@ -98,7 +101,7 @@ class Asked extends HostStore {
     'read',
     path,
     ?agent,
-  ], texts[path] ?? (throw const Failed(1, 'not_found', 'no such file')));
+  ], contents[path] ?? (throw const Failed(1, 'not_found', 'no such file')));
   @override
   Future<FileList> listFiles(String session, String path, {String? agent}) =>
       _do(['list', path], dirs[path] ?? FileList(path, const []));
@@ -219,6 +222,8 @@ class Asked extends HostStore {
   Future<String> openTerminal(String session, int cols, int rows, {String? command}) =>
       _do(['terminal', session, ?command], 't_1');
   @override
+  Future<void> openLink(String session, String url) => _do(['link', url], null);
+  @override
   Future<List<TerminalInfo>> terminals() async => terms;
   @override
   Future<Screen> screen(String terminal, int seen) async {
@@ -260,8 +265,21 @@ class Asked extends HostStore {
     ),
   );
   @override
-  Future<List<String>> gitBranches(String session, {String? repository}) =>
-      _do(['branches'], const ['main', 'topic']);
+  Future<List<Branch>> gitBranches(String session, {String? repository}) =>
+      _do(['branches', ?repository], branches);
+  List<Branch> branches = const [Branch('main', current: true), Branch('topic')];
+  Switched switched = const Switched('topic', 'topic is out');
+  @override
+  Future<Switched> switchBranch(
+    String session,
+    String branch, {
+    String? repository,
+    bool create = false,
+    String? from,
+  }) => _do(['switch', branch, if (create) 'new', ?from, ?repository], switched);
+  @override
+  Future<String> fetch(String session, {String? repository}) =>
+      _do(['fetch', ?repository], 'origin was asked, and what it has is known');
   @override
   Future<Committed> commit(
     String session,
@@ -279,11 +297,69 @@ class Asked extends HostStore {
     if (ontoDefault) 'onto default',
     ?author,
   ], const Committed(CommitInfo('abcdef1234', 'Ada', 1, 'S'), hooks: true));
+
+  /// What is on record, the last first.
+  List<Deed> record = const [];
+  @override
+  Future<List<Deed>> allowed(String session, {int? before, int most = 50}) => _do([
+    'allowed',
+    session,
+    before,
+  ], record.where((d) => before == null || d.seq < before).take(most).toList());
+
+  TextsModel? writes;
+  Suggested suggested = const Suggested('', TextsModel('', '', '', ''));
+  @override
+  Future<void> loadTexts() async {
+    // As from a host: never while the page that asks is being built.
+    await null;
+    super.texts = writes;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> chooseTexts(String connection, String model) async {
+    await _do(['texts', connection, model], null);
+    writes = TextsModel(connection, 'Work', 'anthropic', model);
+    await loadTexts();
+  }
+
+  @override
+  Future<void> textsOff() async {
+    await _do(['texts off'], null);
+    writes = null;
+    await loadTexts();
+  }
+
+  @override
+  Future<Suggested> suggest(String session, List<(String, String?)> files, {String? repository}) =>
+      _do(['suggest', for (final f in files) f], suggested);
+
   @override
   Future<String> push(String session, {String? repository}) =>
       _do(['push'], 'main is on origin as main');
   @override
   Future<String> pull(String session, {String? repository}) => _do(['pull'], 'pulled');
+
+  PullLook onGitHub = const PullLook('acme/app', 'topic');
+  @override
+  Future<PullLook> lookAtPull(String session, {String? repository}) =>
+      _do(['look at pull'], onGitHub);
+  @override
+  Future<PullOpened> openPull(
+    String session, {
+    required String title,
+    required String body,
+    required String base,
+    String? repository,
+    bool draft = false,
+  }) => _do([
+    'open pull',
+    title,
+    body,
+    base,
+    if (draft) 'draft',
+  ], const PullOpened(12, 'https://github.com/acme/app/pull/12'));
 
   // Asked again and again while shown: not among the calls.
   @override
@@ -321,10 +397,23 @@ class Asked extends HostStore {
   @override
   Future<void> open(String id) => _do(['open', id], null);
   @override
-  Future<void> prompt(String session, String agent, String text, {String? key}) {
+  Future<void> prompt(
+    String session,
+    String agent,
+    String text, {
+    String? key,
+    bool after = false,
+  }) {
     keys.add(key);
-    return _do(['prompt', session, agent, text], null);
+    return _do(['prompt', session, agent, text, if (after) 'after'], null);
   }
+
+  @override
+  Future<String> takeBack(String session, String agent, String item) =>
+      _do(['take', session, agent, item], 'words of $item');
+  @override
+  Future<void> sayNow(String session, String agent, String item) =>
+      _do(['now', session, agent, item], null);
 
   /// Of each prompt.
   final keys = <String?>[];
@@ -820,14 +909,9 @@ void main() {
     final s = await shell(t, session: working());
     expect(find.byType(ContextGauge), findsNothing, reason: 'nothing is known');
     s.current!.apply([
-      Event(
-        60,
-        60,
-        UsageReported('a', Usage.decode({'input': 10, 'context': .42}), Known.reported),
-      ),
       const Event(
-        61,
-        61,
+        60,
+        60,
         AgentChanged(
           'a',
           Execution(
@@ -838,6 +922,11 @@ void main() {
           ),
           Access.work,
         ),
+      ),
+      Event(
+        61,
+        61,
+        UsageReported('a', Usage.decode({'input': 10, 'context': .42}), Known.reported),
       ),
     ]);
     await settled(t);
@@ -854,6 +943,20 @@ void main() {
     ]);
     expect(s.current!.agents['a']!.context, null);
     expect(s.current!.agents['a']!.access, Access.work);
+    // Another model has another window: how much of it is used, nobody has said.
+    s.current!.apply([
+      Event(64, 64, UsageReported('a', Usage.decode({'context': .42}), Known.reported)),
+      const Event(
+        65,
+        65,
+        AgentChanged(
+          'a',
+          Execution(harness: 'dsh', provider: 'anthropic', model: 'other', connection: 'c1'),
+          Access.work,
+        ),
+      ),
+    ]);
+    expect(s.current!.agents['a']!.context, null);
   });
 
   testWidgets('what an agent changed is shown as a diff', (t) async {
@@ -1342,6 +1445,21 @@ void main() {
       expect(s.calls.last, ['remove program', 'claude', 'c9']);
     });
 
+    testWidgets('which can ask their person something, of those that are there', (t) async {
+      final s = await page(t);
+      const ask = [Access.ask];
+      s.harnesses = const [
+        HarnessInfo('p_1', 'Kiro', program: '/opt/kiro', access: ask, own: true, asks: true),
+        HarnessInfo('p_2', 'Gone', problem: 'it is not there', own: true, asks: true),
+        HarnessInfo('p_3', 'Pi', program: '/opt/pi', access: ask, own: true),
+      ];
+      s.notifyListeners();
+      await settled(t);
+      expect(find.textContaining('can ask you questions'), findsOneWidget);
+      expect(find.textContaining('your own · can ask you questions · /opt/kiro'), findsOneWidget);
+      await snap(t, 'programs-ask');
+    });
+
     testWidgets('one of their own is removed when that is meant', (t) async {
       final s = await page(t);
       s.harnesses = const [
@@ -1737,7 +1855,7 @@ void main() {
       await press(t, find.text('Lead asks to run a command'));
       expect(s.calls.where((c) => c.first == 'open'), isEmpty, reason: 'it is open already');
       expect(find.byType(AccountsPage), findsNothing);
-      expect(find.text('Message Lead. Sent before its next step'), findsWidgets);
+      expect(find.text('Message Lead. Heard as soon as it can be'), findsWidgets);
       expect(find.byType(RequestBar), findsOneWidget);
       // In another session: that is opened, and its agent is the one that is shown.
       s.calls.clear();
@@ -2819,7 +2937,7 @@ void main() {
     expect(find.textContaining('fresh', findRichText: true), findsOneWidget);
     // Both are there: what is said about a line is written where it can be seen.
     expect(find.byType(TranscriptView), findsOneWidget);
-    expect(find.text('Message Lead. Sent before its next step'), findsWidgets);
+    expect(find.text('Message Lead. Heard as soon as it can be'), findsWidgets);
     await press(t, find.bySemanticsLabel('Comment on lib/a.dart'));
     await t.enterText(field('About the file'), 'why?');
     await press(t, find.text('Add to message'));
@@ -2955,7 +3073,9 @@ void main() {
       d.of('t', '$i').text.text = 'x';
     }
     await t.pumpWidget(const SizedBox());
-    expect(d.of('s', 'a').text.text, isEmpty);
+    // However many there are, what was written is not thrown away.
+    expect(d.of('s', 'a').text.text, 'one');
+    expect(d.of('t', '3').text.text, 'x');
     d.dispose();
   });
 

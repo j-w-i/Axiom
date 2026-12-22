@@ -85,6 +85,23 @@ const KNOWN: &[Known] = &[
     Known { id: "rubymine", name: "RubyMine", program: "rubymine", app: None, line: Line::Flag },
 ];
 
+/// Where a person's screen and desktop are, on Linux. None of them names a program to run.
+const SCREEN: [&str; 9] = [
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_RUNTIME_DIR",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "XDG_DATA_DIRS",
+    "DESKTOP_SESSION",
+];
+
+fn screen(var: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    SCREEN.into_iter().filter_map(|k| Some((k, var(k).filter(|v| !v.is_empty())?))).collect()
+}
+
 /// Where programs are looked for, and what agents may write to: neither may hold one (SI-22).
 pub struct Where {
     pub path: Vec<Place>,
@@ -132,6 +149,18 @@ impl Where {
         Env::harness(&self.path, &self.home, &user, &self.tmp).map_err(|e| bad(e.to_string()))
     }
 
+    /// The same for a program that shows a window. On Linux it finds the person's screen and the
+    /// programs of their desktop by variables; without them it can only fail.
+    pub fn env_shown(&self) -> Result<Env, WireError> {
+        let mut env = self.env()?;
+        if cfg!(target_os = "linux") {
+            for (k, v) in screen(|k| std::env::var(k).ok()) {
+                env.set(k, &v).map_err(|e| bad(e.to_string()))?;
+            }
+        }
+        Ok(env)
+    }
+
     /// Opens `file`, a real file the host has found below a folder, in the editor chosen, or the
     /// first there is.
     pub fn open(
@@ -149,7 +178,7 @@ impl Where {
         };
         let program = self.found(k).ok_or_else(|| bad(format!("{} was not found", k.name)))?;
         let args = arguments(k.line, file, line);
-        start(program, args, self.env()?, &self.home, PersonsOwn::Editor)
+        start(program, args, self.env_shown()?, &self.home, PersonsOwn::Editor)
     }
 
     /// Shows `file` in the system's file manager. Nothing is opened (T47).
@@ -166,7 +195,7 @@ impl Where {
         if !program.as_path().is_file() {
             return Err(bad(format!("{program} is not there")));
         }
-        start(program, args, self.env()?, &self.home, PersonsOwn::Reveal)
+        start(program, args, self.env_shown()?, &self.home, PersonsOwn::Reveal)
     }
 }
 
@@ -181,7 +210,7 @@ fn arguments(how: Line, file: &Place, line: Option<u32>) -> Vec<String> {
     }
 }
 
-fn start(
+pub fn start(
     program: Place,
     args: Vec<String>,
     env: Env,
@@ -218,6 +247,13 @@ mod tests {
         assert_eq!(arguments(Line::Colon, &f, Some(4)), ["/w/a b/-x.rs:4"]);
         assert_eq!(arguments(Line::Flag, &f, Some(4)), ["--line", "4", "/w/a b/-x.rs"]);
         assert_eq!(arguments(Line::Flag, &f, None), ["/w/a b/-x.rs"]);
+    }
+
+    #[test]
+    fn the_screen_goes_with_it_and_nothing_else() {
+        let all = [("DISPLAY", ":0"), ("BROWSER", "evil"), ("WAYLAND_DISPLAY", ""), ("KEY", "s")];
+        let var = |k: &str| all.iter().find(|a| a.0 == k).map(|a| a.1.to_owned());
+        assert_eq!(screen(var), [("DISPLAY", ":0".to_owned())]);
     }
 
     #[test]

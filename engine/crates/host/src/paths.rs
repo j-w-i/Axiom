@@ -67,6 +67,11 @@ impl Paths {
         self.data.join("journal.lock")
     }
 
+    /// What the host had to say, for when there is none to be asked.
+    pub fn log(&self) -> PathBuf {
+        self.data.join("host.log")
+    }
+
     /// What hosts before schema 2 hold. This one holds it too, so that they exclude each other.
     pub fn old_lock(&self) -> PathBuf {
         self.run().join("lock")
@@ -275,7 +280,7 @@ pub fn private_file(p: &Path, text: &str) -> io::Result<()> {
     std::fs::rename(tmp, p)
 }
 
-fn private_options() -> std::fs::OpenOptions {
+pub(crate) fn private_options() -> std::fs::OpenOptions {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut o = std::fs::OpenOptions::new();
     #[cfg(unix)]

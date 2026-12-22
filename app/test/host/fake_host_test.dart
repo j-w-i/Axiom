@@ -22,12 +22,21 @@ class FakeHost {
   /// The answer to `host.waiting`.
   List<Object> needs = [];
 
+  /// And to `account.limits`.
+  List<Object> plans = [];
+
   /// The answer to `host.status`; null answers nothing at all.
   Json? status = {'result': <String, Object?>{}};
 
   /// Answers nothing at all any more, and does not say so.
   bool dead = false;
   final listed = <Object?>[];
+
+  /// The answer to `import.bring`, for the ids that are asked for.
+  Json Function(List<Object?> ids) onBring = (_) => {'result': <Object?>[]};
+
+  /// Of the next list, once it has been read and before it is sent.
+  void Function()? onListed;
   final asked = <String>[];
   Socket? last;
 
@@ -61,11 +70,18 @@ class FakeHost {
             out.forEach(say);
           case 'session.list':
             h.listed.add(m['params']);
-            say({'id': id, 'result': h.sessions});
+            final all = h.sessions, then = h.onListed;
+            h.onListed = null;
+            then?.call();
+            say({'id': id, 'result': all});
           case 'host.waiting':
             say({'id': id, 'result': h.needs});
+          case 'account.limits':
+            say({'id': id, 'result': h.plans});
           case 'host.status':
             if (h.status case final s?) say({'id': id, ...s});
+          case 'import.bring':
+            say({'id': id, ...h.onBring((m['params']! as Json)['ids']! as List<Object?>)});
           case 'session.create':
             h.created++;
             say({
@@ -162,6 +178,23 @@ void main() {
     });
   });
 
+  testWidgets('a folder is asked for with words for its box, or without', (t) async {
+    await t.runAsync(() async {
+      final s = store(), shown = <Object>[];
+      s
+        ..onFolder = shown.add
+        ..onFilled = (path, f) => shown.add((path, f.prompt, f.hidden));
+      await s.start();
+      h.last!.write('{"open":"/w"}\n{"open":"/v","filled":{"prompt":"Fix it.","hidden":2}}\n');
+      final end = DateTime.now().add(const Duration(seconds: 5));
+      while (shown.length < 2 && DateTime.now().isBefore(end)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(shown, ['/w', ('/v', 'Fix it.', 2)]);
+      s.dispose();
+    });
+  });
+
   testWidgets('a damaged journal and a list that was cut are known', (t) async {
     await t.runAsync(() async {
       Json session(int i) => {
@@ -224,6 +257,83 @@ void main() {
       await s.start();
       await Future<void>.delayed(const Duration(milliseconds: 400));
       expect(h.listed.length, greaterThan(2));
+      s.dispose();
+    });
+  });
+
+  testWidgets('told that the list is another, it asks, once at a time', (t) async {
+    await t.runAsync(() async {
+      h.status = {
+        'result': {
+          'faults': [
+            {'session': 's0', 'words': 'no room'},
+          ],
+        },
+      };
+      final s = store(every: const Duration(minutes: 1));
+      await s.start();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(s.faults, {'s0': 'no room'});
+      final before = h.listed.length;
+      h.sessions = [
+        {
+          'id': 's0',
+          'title': 'Made elsewhere',
+          'created': 1,
+          'updated': 1,
+          'last_seq': 1,
+          'running': false,
+          'pinned': true,
+          'place': 'i',
+        },
+      ];
+      for (var i = 0; i < 20; i++) {
+        h.last!.write('{"sessions":$i}\n');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(s.sessions.single.title, 'Made elsewhere');
+      expect(s.sessions.single.arranged.pinned, isTrue);
+      expect(h.listed.length - before, inInclusiveRange(1, 10));
+      // What changes while the list is on its way is not lost.
+      h.onListed = () {
+        h.sessions = const [];
+        h.last!.write('{"sessions":21}\n');
+      };
+      h.last!.write('{"sessions":20}\n');
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(s.sessions, isEmpty);
+      s.dispose();
+    });
+  });
+
+  testWidgets('what is marked as not seen stays so until its person has been elsewhere', (t) async {
+    await t.runAsync(() async {
+      final s = store();
+      await s.start();
+      await s.open('x');
+      s.needs = const [Waits('x', 'T', 'a', 'Ada', '', '', 'done', 7, need: Need.finished)];
+      int said() => h.asked.where((m) => m == 'agent.seen').length;
+      Future<void> soon() => Future<void>.delayed(const Duration(milliseconds: 60));
+      s.seen('x', 'a');
+      await soon();
+      expect(said(), 1);
+      await s.unseen('x');
+      // It is before its person with every frame.
+      s.seen('x', 'a');
+      await soon();
+      expect(said(), 1);
+      // What it comes to after that is seen as anything is.
+      final now = DateTime.now().millisecondsSinceEpoch + 1000;
+      s.needs = [Waits('x', 'T', 'a', 'Ada', '', '', 'more', now, need: Need.finished)];
+      s.seen('x', 'a');
+      await soon();
+      expect(said(), 2);
+      s.needs = const [Waits('x', 'T', 'a', 'Ada', '', '', 'done', 7, need: Need.finished)];
+      await s.open('y');
+      await s.open('x');
+      s.seen('x', 'a');
+      await soon();
+      expect(said(), 3);
       s.dispose();
     });
   });
@@ -384,6 +494,71 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(h.asked.where((m) => m == 'agent.seen').length, 2);
     expect(st.phase, HostPhase.connected);
+  });
+
+  test('of many brought in, those that came are told of although the next could not', () async {
+    final s = store();
+    addTearDown(s.dispose);
+    await s.start();
+    final asked = <int>[];
+    h.onBring = (ids) {
+      asked.add(ids.length);
+      return asked.length == 2
+          ? {
+              'error': {'code': 'internal', 'message': 'the disk is full'},
+            }
+          : {
+              'result': [
+                for (final i in ids) {'id': i, 'session': 's_$i'},
+              ],
+            };
+    };
+    final ids = [for (var i = 0; i < 45; i++) 'c$i'];
+    h.listed.clear();
+    final got = await s.bring('/w', 'claude', ids, access: Access.work);
+    // Nothing more is asked for after that, and each has its answer.
+    expect(asked, [20, 20]);
+    expect(got.map((b) => b.id), ids);
+    expect(got.where((b) => b.session != null).length, 20);
+    expect(got.skip(20).map((b) => b.why).toSet(), {'the disk is full'});
+    expect(h.listed, isNotEmpty, reason: 'the list shows them');
+    // If none came, it is wrong as a whole.
+    asked
+      ..clear()
+      ..add(0);
+    await expectLater(s.bring('/w', 'claude', ['x'], access: Access.work), throwsA(anything));
+  });
+
+  test('how much of a plan is used is asked for at once, and when it has changed', () async {
+    final st = store();
+    addTearDown(st.dispose);
+    Json of(double used) => {
+      'harness': 'codex',
+      'windows': [
+        {'id': 'w', 'name': 'week', 'used': used, 'provenance': 'reported', 'at': 1},
+      ],
+    };
+    double? used() => st.planOf('codex', null).firstOrNull?.used;
+    Future<void> until(double want) async {
+      for (var i = 0; i < 200 && used() != want; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(used(), want);
+    }
+
+    // Kept from before: nothing will say that it has changed.
+    h.plans = [of(.25)];
+    await st.start();
+    await until(.25);
+    h.plans = [of(.5)];
+    for (var i = 0; i < 50; i++) {
+      h.last!.write('${json.encode({'limits': i})}\n');
+    }
+    await until(.5);
+    expect(st.planOf('codex', 'c_1'), isEmpty, reason: 'another account is another');
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    final asked = h.asked.where((m) => m == 'account.limits').length;
+    expect(asked, lessThan(52), reason: 'never two at once');
   });
 
   test('closing with data in flight raises nothing', () async {

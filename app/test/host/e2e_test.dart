@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:axiom/host/arranged.dart';
 import 'package:axiom/host/host_store.dart';
 import 'package:axiom/host/link.dart';
 import 'package:axiom/host/proto.dart';
+import 'package:axiom/host/schedule.dart';
 import 'package:axiom/host/session_model.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -99,6 +102,27 @@ void main() {
     l.close();
   });
 
+  test('what a run used is asked for, and what nobody said is not nothing', () async {
+    final s = HostStore(paths: paths, binary: null, spawn: false);
+    await s.start();
+    final now = DateTime.now();
+    final to = now.add(const Duration(days: 1)), from = now.subtract(const Duration(days: 1));
+    Future<UsedSum> used(UsedBy by) => s.used(from, to, by, now.timeZoneOffset);
+    expect((await used(UsedBy.day)).rows, isEmpty);
+    final l = await link();
+    final id = ((await l.call('session.create', {'title': 'S'}))! as Json)['session']! as String;
+    await l.call('replay.start', {'session': id, 'path': script(3), 'speed': 1.0});
+    var sum = await used(UsedBy.session);
+    for (var n = 0; sum.all.runs == 0 && n < 100; n++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      sum = await used(UsedBy.session);
+    }
+    final r = sum.rows.single;
+    expect((r.key, r.name, r.tokens, r.runs, r.untold, r.unpriced), (id, 'S', null, 1, 1, 1));
+    l.close();
+    s.dispose();
+  });
+
   test('the host tells what it keeps everything to', () async {
     final s = HostStore(paths: paths, binary: null, spawn: false);
     await s.start();
@@ -106,6 +130,108 @@ void main() {
     expect(all.length, greaterThan(15));
     expect(all.firstWhere((l) => l.what == 'Agents in a session').most, greaterThan(1));
     expect(all.any((l) => l.unit == LimitUnit.unknown), isFalse);
+    s.dispose();
+  });
+
+  test('what is attached goes up in parts and is read back as it was', () async {
+    final s = HostStore(paths: paths, binary: null, spawn: false);
+    addTearDown(s.dispose);
+    await s.start();
+    final bytes = Uint8List.fromList([for (var i = 0; i < Attached.part * 2 + 5; i++) 65 + i % 7]);
+    var at = 0;
+    Future<Uint8List> read(int n) async {
+      final b = Uint8List.sublistView(bytes, at, at + n);
+      at += n;
+      return b;
+    }
+
+    final a = (await s.attach('/x/a log.txt', bytes.length, read, wanted: () => true))!;
+    expect((a.name, a.kind, a.bytes), ('a log.txt', AttachedKind.text, bytes.length));
+    expect(await s.attached(a.id), bytes);
+    await s.unattach(a.id);
+    await expectLater(
+      s.attached(a.id),
+      throwsA(isA<Failed>().having((e) => e.code, 'code', 'not_found')),
+    );
+    // Not wanted any more while it goes up: nothing of it stays.
+    at = 0;
+    expect(await s.attach('b', bytes.length, read, wanted: () => at < Attached.part * 2), isNull);
+    final kept = Directory('${paths.data}/attachments');
+    for (var n = 0; kept.listSync().isNotEmpty; n++) {
+      expect(n, lessThan(100), reason: 'it stays');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    await expectLater(
+      s.attach('id_rsa', 5, read, wanted: () => true),
+      throwsA(isA<Failed>().having((e) => e.message, 'words', contains('looks like a key'))),
+    );
+  });
+
+  test('a schedule is kept by the host, and what it starts waits for its person', () async {
+    final s = HostStore(paths: paths, binary: null, spawn: false);
+    addTearDown(s.dispose);
+    await s.start();
+    // A program of the person's own, which is never let start here.
+    final mine = Directory('${dir.path}/mine')..createSync();
+    final work = Directory('${dir.path}/w')..createSync();
+    final program = '${mine.path}/agent-x${Platform.isWindows ? '.exe' : ''}';
+    File(fakeAgent).copySync(program);
+    final harness = await s.setProgram(args: const [], vars: const [], name: 'X', path: program);
+    Schedule what({bool trust = true, When when = const EveryMinutes(60)}) => Schedule(
+      name: 'Review',
+      workspace: work.path,
+      execution: Execution(harness: harness),
+      access: Access.ask,
+      trust: trust,
+      text: 'Look.',
+      when: when,
+    );
+    for (final wrong in [
+      what(trust: false),
+      what(when: const EveryMinutes(1)),
+      what(when: const OnceAt('2020-01-01', 0)),
+    ]) {
+      await expectLater(s.setSchedule(wrong), throwsA(isA<Failed>()));
+    }
+    await s.setSchedule(what());
+    var k = s.schedules.single;
+    expect([k.on, k.what.name, (k.what.when as EveryMinutes).minutes], [true, 'Review', 60]);
+    expect(k.next, greaterThan(DateTime.now().millisecondsSinceEpoch));
+    // A day of the week and a minute, as they were said.
+    await s.setSchedule(what(when: const OnDays(540, [7])), id: k.id);
+    final next = DateTime.fromMillisecondsSinceEpoch(s.schedules.single.next!);
+    expect([next.weekday, next.hour, next.minute], [DateTime.sunday, 9, 0]);
+    await s.turnSchedule(k.id, false);
+    expect([s.schedules.single.on, s.schedules.single.next], [false, null]);
+    final session = await s.runSchedule(k.id);
+    for (var i = 0; i < 500 && !s.needs.any((w) => w.session == session); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(s.needs.single.need, Need.asks);
+    expect(s.sessions.single.id, session);
+    await s.loadSchedules();
+    k = s.schedules.single;
+    expect([k.past.single.came, k.past.single.session], [Came.started, session]);
+    await s.removeSchedule(k.id);
+    expect(s.schedules, isEmpty);
+  });
+
+  test('an agent is told to go on as the host understands it', () async {
+    final s = HostStore(paths: paths, binary: null, spawn: false);
+    await s.start();
+    final id = await s.create('S', workspace: dir.path);
+    // There is no such agent: it was understood.
+    await expectLater(
+      s.goOn(id, 'a_none', 'r', key: 'k', anew: true),
+      throwsA(isA<Failed>().having((f) => f.message, 'message', contains('no such agent'))),
+    );
+    for (var i = 0; i < 100 && !s.needsKnown; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect((s.needsKnown, s.needs.length), (true, 0));
+    expect((await s.awake()).stay, StayAwake.never);
+    expect((await s.stayAwake(StayAwake.plugged)).stay, StayAwake.plugged);
+    expect((await s.stayAwake(StayAwake.never)).held, Held.no);
     s.dispose();
   });
 
@@ -191,6 +317,85 @@ void main() {
       expect(seqs[i], greaterThan(seqs[i - 1]));
     }
     l.close();
+  });
+
+  testWidgets('what one window does with a session, another sees and can prevent the undoing of', (
+    t,
+  ) async {
+    await t.runAsync(() async {
+      final one = HostStore(paths: paths, binary: null, spawn: false);
+      final two = HostStore(paths: paths, binary: null, spawn: false);
+      await one.start();
+      await two.start();
+      SessionInfo of(HostStore s, String id) => s.sessions.firstWhere((x) => x.id == id);
+      Future<void> until(bool Function() f) async {
+        for (var i = 0; i < 250 && !f(); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        expect(f(), isTrue);
+      }
+
+      final a = await one.create('make the parser faster'), b = await one.create('B');
+      // Long before it would have asked by itself.
+      await until(() => two.sessions.length == 2);
+      await one.open(a);
+      await two.rename(a, 'Faster parser');
+      await until(
+        () => of(one, a).title == 'Faster parser' && one.current!.title == 'Faster parser',
+      );
+      expect(of(one, a).arranged.named, isTrue);
+      await one.arrange([a, b], Arrange.pin);
+      await one.arrange([b], Arrange.place(null));
+      await until(() => of(two, b).arranged.place.isNotEmpty);
+      await until(() => of(two, b).arranged.place.compareTo(of(two, a).arranged.place) < 0);
+      final before = await one.arrange([a], Arrange.aside);
+      await one.arrange(const [], Arrange.restore(before));
+      expect([of(one, a).arranged.away, of(one, a).arranged.pinned], [false, true]);
+      final again = await one.arrange([a], Arrange.snooze(null));
+      await two.arrange([a], Arrange.wake);
+      await expectLater(
+        one.arrange(const [], Arrange.restore(again)),
+        throwsA(isA<Failed>().having((f) => f.message, 'message', contains('since'))),
+      );
+      await one.rename(a, '');
+      expect(of(one, a).title, 'make the parser faster');
+      await expectLater(one.unseen(b), throwsA(isA<Failed>()));
+      one.dispose();
+      two.dispose();
+    });
+  });
+
+  testWidgets('a session is found by its name, and deleted for every window', (t) async {
+    await t.runAsync(() async {
+      final one = HostStore(paths: paths, binary: null, spawn: false);
+      final two = HostStore(paths: paths, binary: null, spawn: false);
+      await one.start();
+      await two.start();
+      final gone = <(String, String)>[];
+      for (final s in [one, two]) {
+        s.onDeleted = (id, title) => gone.add((id, title));
+      }
+      final a = await one.create('The lamp'), b = await one.create('B');
+      final found = await two.search('lamp');
+      expect([for (final h in found.hits) (h.session, h.title, h.said)], [(a, 'The lamp', null)]);
+      await one.open(a);
+      await two.open(a);
+      // Whoever has an older name of it means another.
+      await two.rename(a, 'Lamp');
+      await expectLater(one.delete(a, 'The lamp'), throwsA(isA<Failed>()));
+      expect((await one.delete(a, 'Lamp')).gone, isTrue);
+      for (var i = 0; i < 250 && (two.current != null || two.sessions.length != 1); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect([one.current, two.current], [null, null]);
+      for (final s in [one, two]) {
+        expect([for (final x in s.sessions) x.id], [b]);
+      }
+      expect(gone, [(a, 'Lamp')], reason: 'who did it knows');
+      expect((await two.search('lamp')).hits, isEmpty);
+      one.dispose();
+      two.dispose();
+    });
   });
 
   testWidgets('switching away and back loses nothing', (t) async {
@@ -323,6 +528,53 @@ void main() {
       expect(pid, isNot(host!.pid));
       await l.call('host.shutdown');
       l.close();
+    });
+  });
+
+  testWidgets('a branch is chosen and made, and a link is weighed, by the host itself', (t) async {
+    // Git runs in a sandbox, and there is none there yet.
+    if (Platform.isWindows) return;
+    await t.runAsync(() async {
+      // Not in the system's temporary folder, which is another one in the sandbox on Linux.
+      final work = Directory('build/e2e')..createSync(recursive: true);
+      final w = work.absolute.createTempSync('w');
+      addTearDown(() => w.deleteSync(recursive: true));
+      void git(List<String> args) {
+        final r = Process.runSync('git', [
+          for (final c in ['user.name=t', 'user.email=t@example.com', 'commit.gpgsign=false']) ...[
+            '-c',
+            c,
+          ],
+          ...args,
+        ], workingDirectory: w.path);
+        expect(r.exitCode, 0, reason: '$args: ${r.stderr}');
+      }
+
+      git(['init', '-q', '-b', 'main']);
+      File('${w.path}/a.txt').writeAsStringSync('one\n');
+      git(['add', '-A']);
+      git(['commit', '-q', '-m', 'first']);
+      final store = HostStore(paths: paths, binary: hostBinary, spawn: false);
+      await store.start();
+      final id = await store.create('S', workspace: w.path);
+      final made = await store.switchBranch(id, 'topic', create: true);
+      expect([made.branch, made.said], ['topic', 'topic is new, from what was out']);
+      final c = await store.changes(id);
+      expect([c.branch, c.shown], ['topic', '']);
+      final all = await store.gitBranches(id);
+      expect({for (final b in all) (b.name, b.current)}, {('topic', true), ('main', false)});
+      expect((await store.switchBranch(id, 'main')).said, 'main is out');
+      await expectLater(store.switchBranch(id, '-f'), throwsA(isA<Failed>()));
+      await expectLater(
+        store.fetch(id),
+        throwsA(isA<Failed>().having((e) => e.message, 'why', contains('no remote'))),
+      );
+      // As a window it is heard, and refused for what it is. Nothing is opened.
+      await expectLater(
+        store.openLink(id, 'file:///etc/passwd'),
+        throwsA(isA<Failed>().having((e) => e.message, 'why', contains('only http and https'))),
+      );
+      store.dispose();
     });
   });
 
@@ -508,5 +760,253 @@ void main() {
     });
     // The program writes with `/bin/sh`, and the host's own tests of programs are of macOS and
     // Linux only (`host/tests/delegated.rs`).
+  }, skip: Platform.isWindows);
+
+  testWidgets('an agent wants to know something, and hears what is said', (t) async {
+    await t.runAsync(() async {
+      final work = Directory('${dir.path}/w')..createSync();
+      final store = HostStore(paths: paths, binary: hostBinary, spawn: false);
+      await store.start();
+      final mine = Directory('${dir.path}/mine')..createSync();
+      final program = '${mine.path}/agent-x';
+      File(fakeAgent).copySync(program);
+      File('${mine.path}/script.jsonl').writeAsStringSync(
+        [
+          {
+            'hear': {'method': 'initialize'},
+          },
+          {
+            'say': {
+              'jsonrpc': '2.0',
+              'id': 0,
+              'result': {'protocolVersion': 1, 'agentCapabilities': <String, Object?>{}},
+            },
+          },
+          {
+            'hear': {'method': 'session/new'},
+          },
+          {
+            'say': {
+              'jsonrpc': '2.0',
+              'id': 1,
+              'result': {'sessionId': 's1'},
+            },
+          },
+          {
+            'hear': {'method': 'session/prompt'},
+          },
+          // Axiom's own tool, over the server the host gave it.
+          {
+            'mcp': {
+              'name': 'ask',
+              'arguments': {
+                'questions': [
+                  {
+                    'head': 'Store',
+                    'text': 'Where should it be kept?',
+                    'options': [
+                      {'label': 'SQLite', 'detail': 'One file'},
+                      {'label': 'Postgres'},
+                    ],
+                  },
+                  {'text': 'What is it called?'},
+                ],
+              },
+            },
+          },
+          {
+            'say': {
+              'jsonrpc': '2.0',
+              'id': 2,
+              'result': {'stopReason': 'end_turn'},
+            },
+          },
+        ].map(json.encode).join('\n'),
+      );
+      final harness = await store.setProgram(
+        name: 'Agent X',
+        path: program,
+        args: const [],
+        vars: const [],
+      );
+      await store.loadHarnesses();
+      expect(store.harnesses.firstWhere((h) => h.id == harness).asks, isTrue);
+      final id = await store.create('S', workspace: work.path);
+      await store.open(id);
+      final x = Execution(harness: harness);
+      final agent = await store.addAgent(id, 'Lead', x, Access.ask, trust: true);
+      Future<void> until(bool Function() f) async {
+        final end = DateTime.now().add(const Duration(seconds: 20));
+        while (!f()) {
+          expect(DateTime.now().isBefore(end), isTrue, reason: 'too long');
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          await t.pump();
+        }
+      }
+
+      final m = store.current!;
+      await store.prompt(id, agent, 'Go.');
+      await until(() => m.requests.isNotEmpty);
+      await store.answer(id, m.requests.values.single.opened, Answer.once);
+      // The list comes after, and may still have the request before it.
+      await until(() => m.questions.isNotEmpty && store.needs.any((w) => w.need == Need.question));
+      final q = m.questions.values.single;
+      expect([for (final a in q.asks) a.text], ['Where should it be kept?', 'What is it called?']);
+      expect([store.needs.single.need, store.needs.single.question], [Need.question, q.question]);
+      const said = [
+        Pick('1', options: ['2']),
+        Pick('2', words: 'ax'),
+      ];
+      await expectLater(
+        store.reply(id, q, said.sublist(1)),
+        throwsA(isA<Failed>().having((f) => f.message, 'why', 'not everything is answered')),
+      );
+      await store.reply(id, q, said);
+      await until(() => m.agents[agent]!.ended == Outcome.completed);
+      expect(m.questions, isEmpty);
+      final used = json.decode(File('${mine.path}/used.jsonl').readAsStringSync().trim()) as Json;
+      expect(used['text'], contains('Where should it be kept?\n- Postgres\nWhat is it called?\n'));
+      expect(used['text'], contains('- in their own words: ax'));
+      expect(
+        m.agents[agent]!.items.map((i) => i.plain).join('|'),
+        contains('It asked, and you answered.\nWhere should it be kept?\nPostgres'),
+      );
+      await expectLater(
+        store.dismiss(id, q),
+        throwsA(isA<Failed>().having((f) => f.code, 'code', 'not_found')),
+      );
+      store.dispose();
+    });
+  }, skip: Platform.isWindows);
+
+  testWidgets('what waits is taken back or said now, and a name is heard once', (t) async {
+    await t.runAsync(() async {
+      final work = Directory('${dir.path}/w')..createSync();
+      var store = HostStore(paths: paths, binary: hostBinary, spawn: false);
+      await store.start();
+      final mine = Directory('${dir.path}/mine')..createSync();
+      final program = '${mine.path}/agent-y';
+      File(fakeAgent).copySync(program);
+      Map<String, Object?> say(int id, Map<String, Object?> result) => {
+        'say': {'jsonrpc': '2.0', 'id': id, 'result': result},
+      };
+      Map<String, Object?> hears(String text) => {
+        'hear': {
+          'method': 'session/prompt',
+          'params': {
+            'prompt': [
+              {'type': 'text', 'text': text},
+            ],
+          },
+        },
+      };
+      void plays(List<Map<String, Object?>> more) => File('${mine.path}/script.jsonl')
+          .writeAsStringSync(
+            [
+              {
+                'hear': {'method': 'initialize'},
+              },
+              say(0, {'protocolVersion': 1, 'agentCapabilities': <String, Object?>{}}),
+              {
+                'hear': {'method': 'session/new'},
+              },
+              say(1, {'sessionId': 's1'}),
+              ...more,
+            ].map(json.encode).join('\n'),
+          );
+      plays([
+        hears('One.'),
+        {
+          'until': {'method': 'session/cancel'},
+        },
+        say(2, {'stopReason': 'cancelled'}),
+      ]);
+      final harness = await store.setProgram(
+        name: 'Agent Y',
+        path: program,
+        args: const ['acp'],
+        vars: const [],
+      );
+      final id = await store.create('S', workspace: work.path);
+      await store.open(id);
+      final agent = await store.addAgent(
+        id,
+        'Lead',
+        Execution(harness: harness),
+        Access.ask,
+        trust: true,
+      );
+      Future<void> until(bool Function() f) async {
+        final end = DateTime.now().add(const Duration(seconds: 20));
+        while (!f()) {
+          expect(DateTime.now().isBefore(end), isTrue, reason: 'too long');
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          await t.pump();
+        }
+      }
+
+      AgentModel a() => store.current!.agents[agent]!;
+      List<String> waits() => [for (final w in a().waits) w.item.source];
+      Future<void> allow() async {
+        await until(() => store.current!.requests.isNotEmpty);
+        await store.answer(id, store.current!.requests.values.single.opened, Answer.once);
+      }
+
+      await store.prompt(id, agent, 'One.');
+      await allow();
+      await until(() => a().hears == Hears.after && a().waits.isEmpty && a().items.isNotEmpty);
+      await store.prompt(id, agent, 'Two.', key: 'k2');
+      await store.prompt(id, agent, 'Three.', after: true);
+      await until(() => waits().length == 2);
+      expect(
+        [waits(), a().waits.last.after],
+        [
+          ['Two.', 'Three.'],
+          true,
+        ],
+      );
+      await store.cancel(id, a().run!);
+      await until(() => a().ended == Outcome.cancelled);
+      expect(waits(), ['Two.', 'Three.'], reason: 'nothing begins by itself');
+      final three = a().waits.last.item.id;
+      expect(await store.takeBack(id, agent, three), 'Three.');
+      await until(() => waits().length == 1);
+      await expectLater(
+        store.takeBack(id, agent, three),
+        throwsA(isA<Failed>().having((e) => e.code, 'code', 'not_found')),
+      );
+      store.dispose();
+      // The host goes, and with it what it remembers.
+      host!.kill(ProcessSignal.sigkill);
+      await host!.exitCode;
+      await startHost();
+      plays([
+        hears('Two.'),
+        say(2, {'stopReason': 'end_turn'}),
+      ]);
+      store = HostStore(paths: paths, binary: hostBinary, spawn: false);
+      await store.start();
+      await store.open(id);
+      await until(() => store.current?.agents[agent]?.waits.length == 1);
+      expect(a().named, contains('k2'));
+      final two = a().waits.single.item.id;
+      await store.sayNow(id, agent, two);
+      await allow();
+      await until(() => a().ended == Outcome.completed && a().waits.isEmpty);
+      // Said again under its name it is not said again.
+      await store.prompt(id, agent, 'Two.', key: 'k2');
+      await expectLater(
+        store.takeBack(id, agent, two),
+        throwsA(isA<Failed>().having((e) => e.code, 'code', 'heard')),
+      );
+      expect(
+        [
+          for (final i in a().items)
+            if (i.kind == ItemKind.prompt) i.source,
+        ],
+        ['One.', 'Two.'],
+      );
+      store.dispose();
+    });
   }, skip: Platform.isWindows);
 }

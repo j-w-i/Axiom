@@ -40,6 +40,7 @@ app() {
   dart run tool/check_licences.dart
   flutter test
   cd ..
+  if [ "$(uname)" = Linux ]; then scripts/notices_test.sh; fi
 }
 
 sweep

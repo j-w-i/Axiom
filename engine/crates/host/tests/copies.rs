@@ -43,23 +43,23 @@ fn paths(c: &CopyChanges) -> Vec<(&str, &str)> {
 const FAKE: &str = env!("CARGO_BIN_EXE_host-fake-agent");
 
 /// A session on a folder, with agents whose programs play a script.
-struct T {
-    f: Fixture,
-    c: Client,
-    s: SessionId,
+pub struct T {
+    pub f: Fixture,
+    pub c: Client,
+    pub s: SessionId,
     /// Each agent's program's folder: what it plays, what it was started with and heard.
     programs: HashMap<AgentId, PathBuf>,
 }
 
 impl T {
-    fn config(f: &Fixture) -> Config {
+    pub fn config(f: &Fixture) -> Config {
         let mut c = Config::new(f.paths.clone());
         c.home = Some(f.dir.path().join("home"));
         c.vault = Arc::new(MemoryVault::default());
         c.programs = Some(vec![f.dir.path().join("bin")]);
         c
     }
-    async fn new() -> Self {
+    pub async fn new() -> Self {
         let f = fixture();
         for d in ["w", "home", "bin"] {
             std::fs::create_dir(f.dir.path().join(d)).unwrap();
@@ -93,14 +93,14 @@ impl T {
     fn file(&self, n: &str) -> Option<String> {
         std::fs::read_to_string(self.path(n)).ok()
     }
-    fn copy_of(&self, a: &AgentId) -> PathBuf {
+    pub fn copy_of(&self, a: &AgentId) -> PathBuf {
         self.f.dir.path().join("home/.axiom-work").join(&self.s.0).join(&a.0)
     }
     fn copied(&self, a: &AgentId, n: &str) -> Option<String> {
         std::fs::read_to_string(self.copy_of(a).join(n)).ok()
     }
     /// An agent whose program runs whatever it is told, each time it is started.
-    async fn agent(&mut self, name: &str, apart: bool) -> AgentId {
+    pub async fn agent(&mut self, name: &str, apart: bool) -> AgentId {
         self.playing(name, apart, &runs()).await
     }
     /// An agent whose program, one of the person's own (0016), plays `script` each time it is started.
@@ -152,7 +152,7 @@ impl T {
     }
     /// It is told to run this, and does. Its program is given only the folders of its own to look in
     /// for programs; the command also looks where this test does.
-    async fn does(&mut self, a: &AgentId, command: &str) -> (Outcome, Option<String>) {
+    pub async fn does(&mut self, a: &AgentId, command: &str) -> (Outcome, Option<String>) {
         let path = std::env::var("PATH").unwrap();
         self.say(a, &format!("PATH=\"$PATH:{path}\"; {command}")).await.unwrap();
         self.ended().await
@@ -160,13 +160,22 @@ impl T {
     async fn tell(&mut self, a: &AgentId) -> Result<Value, axiom_host::client::ClientError> {
         self.say(a, "true").await
     }
-    async fn say(
+    pub async fn say(
         &mut self,
         a: &AgentId,
         text: &str,
     ) -> Result<Value, axiom_host::client::ClientError> {
         let (session, agent) = (self.s.clone(), a.clone());
-        self.c.call(Call::Prompt { session, agent, text: text.into(), key: None }).await
+        self.c
+            .call(Call::Prompt {
+                session,
+                agent,
+                text: text.into(),
+                key: None,
+                when: None,
+                with: Vec::new(),
+            })
+            .await
     }
     /// What a person is asked meanwhile, they allow once: that its program may be started.
     async fn answer_all(&mut self, e: Body) -> Option<(Outcome, Option<String>)> {
@@ -181,7 +190,7 @@ impl T {
         }
         None
     }
-    async fn ended(&mut self) -> (Outcome, Option<String>) {
+    pub async fn ended(&mut self) -> (Outcome, Option<String>) {
         loop {
             let m = self.c.next_within(LONG).await.unwrap().expect("the run ends");
             let Message::Events { events, .. } = m else { continue };
@@ -193,7 +202,7 @@ impl T {
         }
     }
     /// Its program has been told what to do, and is at it.
-    async fn at_work(&mut self, a: &AgentId) {
+    pub async fn at_work(&mut self, a: &AgentId) {
         let since = std::time::Instant::now();
         while !self.heard(a).contains("session/prompt") {
             assert!(since.elapsed() < LONG, "never told: {}", self.heard(a));
@@ -227,7 +236,11 @@ impl T {
     }
     /// What was put on record of copies.
     async fn record(&mut self) -> Vec<String> {
-        let v = self.c.call(Call::Audit { after: 0, limit: 200 }).await.unwrap();
+        let v = self
+            .c
+            .call(Call::Audit { after: 0, limit: 200, session: None, before: None })
+            .await
+            .unwrap();
         let all: Vec<axiom_policy::audit::Entry> = serde_json::from_value(v).unwrap();
         all.into_iter().filter(|e| e.tool == "copy").map(|e| e.subject).collect()
     }
@@ -322,7 +335,11 @@ async fn an_agent_works_apart_and_a_person_brings_it_in() {
     );
     let diff = file(&c, "a.txt").diff.clone().unwrap();
     assert!(diff.contains("-one and not committed\n+agent\n"), "{diff}");
-    assert!(c.files.iter().all(|f| !f.clash && f.never.is_none() && f.others.is_empty()));
+    assert!(
+        c.files
+            .iter()
+            .all(|f| !f.clash && f.never.is_none() && f.kept.is_none() && f.others.is_empty())
+    );
 
     let r = t.bring(&a, &["a.txt", "b.txt", "new/n.txt"]).await;
     assert_eq!(r, json!({"brought": ["a.txt", "b.txt", "new/n.txt"], "left": []}));
@@ -403,6 +420,7 @@ async fn what_is_shown_is_what_is_brought_in() {
         let call = Call::CopyChanges { session: t.s.clone(), agent: a.clone() };
         serde_json::from_value(t.c.call(call).await.unwrap()).unwrap()
     };
+    assert!(file(&c, ".envrc").kept.as_ref().is_some_and(|w| w.contains("protected")));
     let digest = c.files.iter().find(|f| f.path == "a.txt").unwrap().digest.clone().unwrap();
     // Changed after it was shown; another digest; none; a name that is not below the folder. What
     // the folder has is as it was shown.

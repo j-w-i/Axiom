@@ -28,6 +28,8 @@ bool FlutterWindow::OnCreate() {
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   drop_target_ = DropTarget::Register(flutter_controller_->view()->GetNativeWindow(),
                                       flutter_controller_->engine()->messenger());
+  notices_ = std::make_unique<Notices>(
+      GetHandle(), flutter_controller_->engine()->messenger());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -46,6 +48,7 @@ void FlutterWindow::OnDestroy() {
     drop_target_->Revoke();
     drop_target_ = nullptr;
   }
+  notices_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

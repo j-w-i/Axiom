@@ -1,11 +1,23 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
+import 'arranged.dart';
+import 'deed.dart';
+import 'earlier.dart';
+import 'filled.dart';
+import 'git.dart';
+import 'gone.dart';
 import 'link.dart';
 import 'proto.dart';
+import 'pulls.dart';
+import 'schedule.dart';
+import 'search.dart';
 import 'session_model.dart';
 
 /// Where the host keeps its files. Mirrors `paths.rs`.
@@ -46,14 +58,14 @@ class HostStore extends ChangeNotifier {
     required this.paths,
     required this.binary,
     this.spawn = true,
-    this.listEvery = const Duration(seconds: 20),
+    this.listEvery = const Duration(seconds: 60),
     this.patience = const Duration(seconds: 30),
   });
 
   /// How long a host that is there may take to list its sessions.
   final Duration patience;
 
-  /// Other windows and the command line make sessions too, and ages go on.
+  /// The host says when the list is another. Ages go on without it, and what it said may be lost.
   final Duration listEvery;
   final HostPaths paths;
 
@@ -71,6 +83,9 @@ class HostStore extends ChangeNotifier {
 
   /// What the host found wrong with its journal, if it did.
   String? damaged;
+
+  /// The sessions it cannot read or write, and why.
+  Map<String, String> faults = const {};
   SessionModel? current;
 
   HostLink? _link;
@@ -120,6 +135,7 @@ class HostStore extends ChangeNotifier {
 
   /// Lets go of the connection, whatever state it is in.
   void _drop() {
+    needsKnown = false;
     _list?.cancel();
     unawaited(_sub?.cancel());
     _sub = null;
@@ -170,7 +186,9 @@ class HostStore extends ChangeNotifier {
     unawaited(loadHarnesses().catchError((_) {}));
     unawaited(loadFolders().catchError((_) {}));
     unawaited(loadLists().catchError((_) {}));
+    unawaited(loadTexts().catchError((_) {}));
     unawaited(loadNeeds());
+    unawaited(loadPlans());
     if (current case final c? when c.fault == null) await _follow(c);
     notifyListeners();
   }
@@ -203,12 +221,125 @@ class HostStore extends ChangeNotifier {
 
   Future<void> refresh() async {
     final link = _live;
+    await _loadSessions(link);
+    // Nothing depends on it, and it may be slow.
+    unawaited(_status(link));
+  }
+
+  int _asked = 0, _shown = 0;
+  Future<void> _loadSessions(HostLink link) async {
+    final n = ++_asked;
     final r = await link.call('session.list', {'limit': listed}, patience);
+    // One that was asked for later has come before it.
+    if (_disposed || n < _shown) return;
+    _shown = n;
     sessions = [for (final j in r! as List<Object?>) SessionInfo.decode(j! as Json)];
     older = sessions.length >= listed;
     notifyListeners();
     // Nothing depends on it, and it may be slow.
     unawaited(_status(link));
+    unawaited(loadSchedules().catchError((_) {}));
+  }
+
+  bool _asksList = false, _listAgain = false, _unseenList = false;
+
+  /// The list is another. Asked for once at a time, and not while nobody can see it.
+  Future<void> _changed() async {
+    if (!SchedulerBinding.instance.framesEnabled) {
+      _unseenList = true;
+      return;
+    }
+    if (_asksList) {
+      _listAgain = true;
+      return;
+    }
+    _asksList = true;
+    try {
+      do {
+        _listAgain = false;
+        await _loadSessions(_live);
+      } while (_listAgain && !_disposed);
+    } on Object {
+      // It is asked for again with the next change, or the next connection.
+    } finally {
+      _asksList = false;
+    }
+  }
+
+  /// The window is before its person again.
+  void looked() {
+    if (!_unseenList) return;
+    _unseenList = false;
+    unawaited(_changed());
+  }
+
+  /// Arranges sessions, all of them or none. Answers how they were before.
+  Future<List<Before>> arrange(List<String> sessions, Json act) async {
+    final r = await _live.call('session.arrange', {
+      if (sessions.isNotEmpty) 'sessions': sessions,
+      'act': act,
+    });
+    final before = [for (final j in r! as List<Object?>) Before.decode(j! as Json)];
+    // It is done: a list that fails to come is no failure of it.
+    await refresh().catchError((Object _) {});
+    return before;
+  }
+
+  final _deleting = <String>{};
+
+  /// The open session was deleted by somebody else.
+  void Function(String session, String title)? onDeleted;
+
+  /// Deletes a session that is called [title], for good; or says what is to be allowed first.
+  Future<Deleted> delete(
+    String session,
+    String title, {
+    bool stop = false,
+    bool lose = false,
+  }) async {
+    _deleting.add(session);
+    try {
+      final r = await _live.call('session.delete', {
+        'session': session,
+        'title': title,
+        if (stop) 'stop': true,
+        if (lose) 'lose': true,
+      }, _long);
+      final d = Deleted.decode(r! as Json);
+      if (d.gone) _left(session);
+      return d;
+    } finally {
+      _deleting.remove(session);
+    }
+  }
+
+  /// Nothing of a session that is no more is shown.
+  void _left(String session) {
+    sessions = [
+      for (final x in sessions)
+        if (x.id != session) x,
+    ];
+    _kept.remove(session);
+    if (current?.id == session) {
+      _forget();
+      current = null;
+    }
+    notifyListeners();
+  }
+
+  /// Looks for words in all sessions, also in those that are not in [sessions].
+  Future<Searched> search(String words) async =>
+      Searched.decode((await _live.call('session.search', {'words': words}))! as Json);
+
+  /// After how many days without a word sessions are set aside by themselves; null: they are not.
+  Future<int?> asideAfter() async => ((await _live.call('session.rule'))! as Json)['days'] as int?;
+
+  Future<void> setAsideAfter(int? days) => _live.call('session.rule.set', {'days': ?days});
+
+  /// Names a session; with no words, it has the name again that it was made with.
+  Future<void> rename(String session, String title) async {
+    await _live.call('session.title', {'session': session, 'title': title});
+    await refresh().catchError((Object _) {});
   }
 
   /// The journal is checked in the background after the host starts, so this is asked again.
@@ -222,6 +353,11 @@ class HostStore extends ChangeNotifier {
     if (_disposed || !identical(link, _link)) return;
     final d = s is Json ? s['damaged'] : null;
     damaged = d is String ? d : null;
+    faults = {
+      if (s case {'faults': final List<Object?> all})
+        for (final f in all)
+          if (f case {'session': final String id, 'words': final String words}) id: words,
+    };
     notifyListeners();
   }
 
@@ -235,6 +371,7 @@ class HostStore extends ChangeNotifier {
   Future<void> open(String id) async {
     final link = _link;
     if (current case final c? when c.id != id) {
+      _kept.remove(c.id);
       _forget();
       if (link != null) unawaited(link.unfollow(c.id).catchError((_) {}));
     }
@@ -252,8 +389,14 @@ class HostStore extends ChangeNotifier {
   /// A folder was asked for in a terminal. It is shown as where a session could begin.
   void Function(String path)? onFolder;
 
+  /// The same, with words for the box there.
+  void Function(String path, Filled words)? onFilled;
+
   /// What waits for a person, in all sessions, the longest first.
   List<Waits> needs = const [];
+
+  /// [needs] is what the host says now, and not what one said that has gone.
+  bool needsKnown = false;
   bool _asksNeeds = false, _needsAgain = false;
 
   Future<void> loadNeeds() async {
@@ -268,7 +411,14 @@ class HostStore extends ChangeNotifier {
         final r = await _live.call('host.waiting');
         if (_disposed) return;
         needs = [for (final j in r! as List<Object?>) Waits.decode(j! as Json)];
+        needsKnown = true;
         notifyListeners();
+        // What a schedule has begun asks before anybody has heard of its session.
+        if (needs.any((w) => !sessions.any((s) => s.id == w.session))) {
+          unawaited(refresh().catchError((_) {}));
+        } else if (schedules.isNotEmpty) {
+          unawaited(loadSchedules().catchError((_) {}));
+        }
       } while (_needsAgain);
     } on Object {
       // It is asked for again with the next connection, or the next change.
@@ -277,6 +427,36 @@ class HostStore extends ChangeNotifier {
     }
   }
 
+  /// How much of each account's plan is used, as far as its program has said.
+  List<AccountLimits> plans = const [];
+  bool _asksPlans = false, _plansAgain = false;
+
+  Future<void> loadPlans() async {
+    if (_asksPlans) {
+      _plansAgain = true;
+      return;
+    }
+    _asksPlans = true;
+    try {
+      do {
+        _plansAgain = false;
+        final r = await _live.call('account.limits');
+        if (_disposed) return;
+        plans = [for (final j in r! as List<Object?>) AccountLimits.decode(j! as Json)];
+        notifyListeners();
+      } while (_plansAgain);
+    } on Object {
+      // It is asked for again with the next connection, or the next change.
+    } finally {
+      _asksPlans = false;
+    }
+  }
+
+  /// The windows of one account; of the program's own sign-in, without [connection].
+  List<PlanWindow> planOf(String harness, String? connection) =>
+      plans.where((a) => a.harness == harness && a.connection == connection).firstOrNull?.windows ??
+      const [];
+
   final _seen = <(String, String, int)>{};
 
   /// Its person has what an agent came to before them.
@@ -284,8 +464,10 @@ class HostStore extends ChangeNotifier {
     // Said again when the host answers once more.
     final link = _link;
     if (link == null) return;
+    final kept = _kept[session] ?? -1;
     for (final w in needs) {
-      if (w.session != session || w.agent != agent || w.need == Need.asks) continue;
+      if (w.session != session || w.agent != agent || w.open) continue;
+      if (w.at <= kept) continue;
       // Said once; the host says when it is gone.
       if (!_seen.add((session, agent, w.at))) continue;
       unawaited(
@@ -295,6 +477,24 @@ class HostStore extends ChangeNotifier {
       );
     }
     if (_seen.length > 1000) _seen.clear();
+  }
+
+  /// Sessions whose person wants to be told of them again, and since when: what had ended by then is
+  /// not what they have seen, though it is before them, until they have been elsewhere.
+  final _kept = <String, int>{};
+
+  /// What came of a session last waits for its person again.
+  Future<void> unseen(String session) async {
+    _kept[session] = DateTime.now().millisecondsSinceEpoch;
+    try {
+      await _live.call('agent.unseen', {'session': session});
+    } on Object {
+      _kept.remove(session);
+      rethrow;
+    }
+    // It has the time it had, and is to be said once more.
+    _seen.removeWhere((s) => s.$1 == session);
+    if (current?.id != session) _kept.remove(session);
   }
 
   /// Ways to reach providers, as the host has them.
@@ -330,6 +530,92 @@ class HostStore extends ChangeNotifier {
     await loadFolders();
   }
 
+  /// What the host starts at a time (decision 0027), as they were made.
+  List<ScheduleInfo> schedules = const [];
+
+  Future<void> loadSchedules() async {
+    final r = await _live.call('schedule.list');
+    if (_disposed) return;
+    schedules = [for (final j in r! as List<Object?>) ScheduleInfo.decode(j! as Json)];
+    notifyListeners();
+  }
+
+  /// Says all of a schedule; without [id], adds one.
+  Future<void> setSchedule(Schedule what, {String? id, bool on = true}) async {
+    await _live.call('schedule.set', {'id': ?id, ...what.encode(), 'on': on});
+    await loadSchedules();
+  }
+
+  Future<void> turnSchedule(String id, bool on) async {
+    await _live.call('schedule.turn', {'id': id, 'on': on});
+    await loadSchedules();
+  }
+
+  /// Starts it now. The session it began.
+  Future<String> runSchedule(String id) async {
+    // What works in a copy has that made first.
+    final r = await _live.call('schedule.run', {'id': id}, _long);
+    await refresh().catchError((Object _) {});
+    return (r! as Json)['session']! as String;
+  }
+
+  Future<void> removeSchedule(String id) async {
+    await _live.call('schedule.remove', {'id': id});
+    await loadSchedules();
+  }
+
+  /// What a program of the person's own has of earlier conversations of a folder (decision 0026). Its
+  /// files are read for it: only when its person says so.
+  Future<Looked> earlier(String folder, String program, {String? account}) async => Looked.decode(
+    (await _live.call('import.look', {
+          'folder': folder,
+          'program': program,
+          'account': ?account,
+        }, _long))!
+        as Json,
+  );
+
+  /// Brings [ids] of them in, each as a session of the folder.
+  Future<List<Brought>> bring(
+    String folder,
+    String program,
+    List<String> ids, {
+    required Access access,
+    String? account,
+    bool trust = false,
+  }) async {
+    final out = <Brought>[];
+    // As many at a time as the host takes.
+    for (var i = 0; i < ids.length; i += 20) {
+      try {
+        final r = await _live.call('import.bring', {
+          'folder': folder,
+          'program': program,
+          'account': ?account,
+          'ids': ids.sublist(i, (i + 20).clamp(0, ids.length)),
+          'access': access.name,
+          'trust': trust,
+        }, _long);
+        out.addAll([for (final j in r! as List<Object?>) Brought.decode(j! as Json)]);
+      } on Object catch (e) {
+        if (out.isEmpty) rethrow;
+        // Those that came are here all the same, and it is said why the others are not.
+        final why = e is Failed || e is LinkClosed ? '$e' : 'the host did not answer';
+        out.addAll([for (final id in ids.skip(i)) Brought(id, why: why)]);
+        break;
+      }
+    }
+    // They are here: a list that fails to come does not change that.
+    await refresh().catchError((Object _) {});
+    return out;
+  }
+
+  /// How the program's own file of a session that was brought in stands; null once it goes on here.
+  Future<Original?> original(String session) async {
+    final r = await _live.call('import.original', {'session': session});
+    return r == null ? null : Original.decode(r as Json);
+  }
+
   /// What the host can run agents with beside itself; found without running any of it.
   List<HarnessInfo> harnesses = const [];
 
@@ -344,6 +630,43 @@ class HostStore extends ChangeNotifier {
     await _live.call('harness.choose', {'harness': id});
     await loadHarnesses();
   }
+
+  /// The model that writes short texts; none until its person chooses one (decision 0023).
+  TextsModel? texts;
+
+  Future<void> loadTexts() async {
+    final r = await _live.call('texts.chosen');
+    texts = r == null ? null : TextsModel.decode(r as Json);
+    notifyListeners();
+  }
+
+  Future<void> chooseTexts(String connection, String model) async {
+    final r = await _live.call('texts.choose', {'connection': connection, 'model': model});
+    texts = r == null ? null : TextsModel.decode(r as Json);
+    notifyListeners();
+  }
+
+  Future<void> textsOff() async {
+    await _live.call('texts.off');
+    texts = null;
+    notifyListeners();
+  }
+
+  /// A commit message for the files a person chose, each as they saw it (W-43). Commits nothing.
+  Future<Suggested> suggest(
+    String session,
+    List<(String, String?)> files, {
+    String? repository,
+  }) async => Suggested.decode(
+    (await _live.call('git.message', {
+          'session': session,
+          'repository': ?repository,
+          'files': [
+            for (final (path, digest) in files) {'path': path, 'digest': ?digest},
+          ],
+        }, _long))!
+        as Json,
+  );
 
   /// What has been said of how programs are started.
   List<ProgramInfo> programs = const [];
@@ -427,15 +750,41 @@ class HostStore extends ChangeNotifier {
             as Json,
       );
 
-  Future<List<String>> gitBranches(String session, {String? repository}) async => [
+  /// Its own first, then the remotes', each the latest first.
+  Future<List<Branch>> gitBranches(String session, {String? repository}) async => [
     for (final b
         in (await _live.call('git.branches', {
               'session': session,
               'repository': ?repository,
             }, _long))!
             as List<Object?>)
-      b! as String,
+      Branch.decode(b! as Json),
   ];
+
+  /// Has [branch] out, a remote's by its whole name, or a new one with [create], from what is out
+  /// or from [from]. Nothing that is not committed is lost by it.
+  Future<Switched> switchBranch(
+    String session,
+    String branch, {
+    String? repository,
+    bool create = false,
+    String? from,
+  }) async => Switched.decode(
+    (await _live.call('git.switch', {
+          'session': session,
+          'repository': ?repository,
+          'branch': branch,
+          if (create) 'create': true,
+          'from': ?from,
+        }, _long))!
+        as Json,
+  );
+
+  /// Asks the remote what it has. Nothing of the folder changes.
+  Future<String> fetch(String session, {String? repository}) async =>
+      ((await _live.call('git.fetch', {'session': session, 'repository': ?repository}, _long))!
+              as Json)['said']!
+          as String;
 
   /// Commits the files as they were shown: each with the digest of what was seen, none if removed.
   Future<Committed> commit(
@@ -470,6 +819,31 @@ class HostStore extends ChangeNotifier {
       ((await _live.call('git.pull', {'session': session, 'repository': ?repository}, _long))!
               as Json)['said']!
           as String;
+
+  /// What GitHub has of the pull request of the branch that is out. Asked for when a person presses.
+  Future<PullLook> lookAtPull(String session, {String? repository}) async => PullLook.decode(
+    (await _live.call('pull.look', {'session': session, 'repository': ?repository}, _long))!
+        as Json,
+  );
+
+  Future<PullOpened> openPull(
+    String session, {
+    required String title,
+    required String body,
+    required String base,
+    String? repository,
+    bool draft = false,
+  }) async => PullOpened.decode(
+    (await _live.call('pull.open', {
+          'session': session,
+          'repository': ?repository,
+          'title': title,
+          'body': body,
+          'base': base,
+          if (draft) 'draft': true,
+        }, _long))!
+        as Json,
+  );
 
   /// Much is read for it, and perhaps written.
   static const _long = Duration(minutes: 5);
@@ -531,6 +905,11 @@ class HostStore extends ChangeNotifier {
   /// Shows a file in the system's file manager.
   Future<void> showFile(String session, String path, {String? agent}) =>
       _live.call('file.show', _in(session, agent, {'path': path}), _long);
+
+  /// Opens [url] in the person's browser, once they were shown all of it and said so. The host, not
+  /// the window, starts it (SI-14), and refuses what is no address of the web.
+  Future<void> openLink(String session, String url) =>
+      _live.call('link.open', {'session': session, 'url': url}, _long);
 
   /// The person's editors that were found.
   Future<List<EditorInfo>> editors() async => [
@@ -700,6 +1079,8 @@ class HostStore extends ChangeNotifier {
   Future<void> disconnect(String id) async {
     await _live.call('connection.remove', {'connection': id});
     _models.remove(id);
+    // The host has turned it off with its account.
+    if (texts?.connection == id) texts = null;
     await loadConnections();
   }
 
@@ -740,6 +1121,14 @@ class HostStore extends ChangeNotifier {
     return all;
   }
 
+  /// What was allowed in a session, the last first, as the host has it on record (SI-23).
+  Future<List<Deed>> allowed(String session, {int? before, int most = 50}) async => [
+    for (final j
+        in (await _live.call('audit.read', {'session': session, 'before': ?before, 'limit': most}))!
+            as List<Object?>)
+      Deed.decode(j! as Json),
+  ];
+
   /// What the host keeps everything to.
   Future<List<HostLimit>> limits() async {
     final r = await _live.call('host.limits');
@@ -774,14 +1163,135 @@ class HostStore extends ChangeNotifier {
       });
 
   /// [key] names what is said: again under the same name, it is heard once.
-  Future<void> prompt(String session, String agent, String text, {String? key}) =>
-      _live.call('agent.prompt', {
-        'session': session,
-        'agent': agent,
-        'text': text,
-        'key': ?key,
-        // A copy of the folder may have to be made first.
-      }, _long);
+  /// [after]: when the turn that is on is over, and not as soon as it can hear it.
+  Future<void> prompt(
+    String session,
+    String agent,
+    String text, {
+    String? key,
+    bool after = false,
+  }) => _live.call('agent.prompt', {
+    'session': session,
+    'agent': agent,
+    'text': text,
+    'key': ?key,
+    if (after) 'when': 'after',
+    // A copy of the folder may have to be made first.
+  }, _long);
+
+  /// Sends something up, to go with what is said ([promptWith]). [read] gives its next bytes, at most
+  /// so many. [wanted]: asked before each part; with a no it is given up, and nothing of it stays.
+  Future<Attached?> attach(
+    String name,
+    int bytes,
+    Future<Uint8List> Function(int most) read, {
+    required bool Function() wanted,
+  }) async {
+    final link = _live;
+    final r = await link.call('attach.begin', {'name': name, 'bytes': bytes});
+    final id = (r! as Json)['attachment']! as String;
+    try {
+      for (var at = 0; at < bytes;) {
+        final b = await read(min(Attached.part, bytes - at));
+        if (b.isEmpty) throw const Failed(0, 'bad_request', 'It changed while it was read.');
+        if (!wanted()) {
+          unawaited(unattach(id));
+          return null;
+        }
+        await link.call('attach.part', {'attachment': id, 'at': at, 'data': base64Encode(b)});
+        at += b.length;
+      }
+      return Attached.decode((await link.call('attach.end', {'attachment': id}))! as Json);
+    } on Object {
+      unawaited(unattach(id));
+      rethrow;
+    }
+  }
+
+  /// It is not to be said after all. If nobody hears this, the host forgets it by itself.
+  Future<void> unattach(String id) async {
+    try {
+      await _live.call('attach.drop', {'attachment': id});
+    } on Object {
+      return;
+    }
+  }
+
+  /// The bytes of what was attached, to be shown.
+  Future<Uint8List> attached(String id) async {
+    final all = BytesBuilder(copy: false);
+    while (true) {
+      final r = await _live.call('attach.read', {'attachment': id, 'at': all.length}) as Json;
+      all.add(base64Decode(r['data']! as String));
+      if (r['end'] == true) return all.takeBytes();
+    }
+  }
+
+  /// As [prompt], with what was sent up before, by name; then the words may be none.
+  Future<void> promptWith(
+    String session,
+    String agent,
+    String text,
+    List<String> attached, {
+    String? key,
+    bool after = false,
+  }) => _live.call('agent.prompt', {
+    'session': session,
+    'agent': agent,
+    'text': text,
+    'key': ?key,
+    if (after) 'when': 'after',
+    'with': attached,
+  }, _long);
+
+  /// Takes back what waits to be heard: the words. Fails if the agent has heard them.
+  Future<String> takeBack(String session, String agent, String item) async {
+    final r = await _live.call('prompt.take', {'session': session, 'agent': agent, 'item': item});
+    return (r! as Json)['text']! as String;
+  }
+
+  /// Has it heard as soon as it can be; by an agent that is not at work, at once.
+  Future<void> sayNow(String session, String agent, String item) =>
+      _live.call('prompt.now', {'session': session, 'agent': agent, 'item': item}, _long);
+
+  Future<Report> report() async =>
+      Report.decode((await _live.call('host.report', const {}, _long))! as Json);
+
+  /// What was used from [from] on and before [to], and what it cost; [offset] is how far from UTC a
+  /// day begins for who asks.
+  Future<UsedSum> used(DateTime from, DateTime to, UsedBy by, Duration offset) async =>
+      UsedSum.decode(
+        (await _live.call('usage.sum', {
+              'from': from.millisecondsSinceEpoch,
+              'to': to.millisecondsSinceEpoch,
+              'by': by.name,
+              'offset_minutes': offset.inMinutes,
+            }))!
+            as Json,
+      );
+
+  Future<Awake> awake() async => Awake.decode((await _live.call('awake.look'))! as Json);
+  Future<Awake> stayAwake(StayAwake v) async =>
+      Awake.decode((await _live.call('awake.set', {'stay': v.name}))! as Json);
+
+  /// Has an agent go on whose run was cut short by the end of the host. [anew]: its program cannot take
+  /// up what was said, and begins again with what its person said last.
+  Future<Continued> goOn(
+    String session,
+    String agent,
+    String run, {
+    required String key,
+    bool anew = false,
+  }) async {
+    final r = await _live.call('agent.continue', {
+      'session': session,
+      'agent': agent,
+      'run': run,
+      'key': key,
+      if (anew) 'anew': true,
+    }, _long);
+    return Continued.decode(r! as Json);
+  }
 
   /// [words]: with a no, why.
   Future<void> answer(String session, RequestOpened r, Answer a, {String? words}) =>
@@ -792,6 +1302,18 @@ class HostStore extends ChangeNotifier {
         'digest': r.digest,
         'words': ?words,
       });
+
+  /// To what an agent wants to know: one for each thing it asked.
+  Future<void> reply(String session, QuestionOpened q, List<Pick> said) =>
+      _live.call('question.answer', {
+        'session': session,
+        'question': q.question,
+        'digest': q.digest,
+        'answers': [for (final p in said) p.encode()],
+      });
+
+  Future<void> dismiss(String session, QuestionOpened q) =>
+      _live.call('question.dismiss', {'session': session, 'question': q.question});
 
   Future<void> cancel(String session, String run) =>
       _live.call('run.cancel', {'session': session, 'run': run});
@@ -844,8 +1366,18 @@ class HostStore extends ChangeNotifier {
         unawaited(_follow(current!));
       case WaitingChanged():
         unawaited(loadNeeds());
-      case FolderOpened(:final path):
-        onFolder?.call(path);
+      case LimitsChanged():
+        unawaited(loadPlans());
+      case SessionsChanged():
+        unawaited(_changed());
+      case FolderOpened(:final path, :final filled):
+        filled == null ? onFolder?.call(path) : onFilled?.call(path, filled);
+      case Fault(:final session, words: deletedWords) when session == c?.id:
+        // As the list has it: what it holds itself may not have been read yet.
+        final listed = sessions.where((x) => x.id == session).firstOrNull;
+        final title = listed?.title ?? c!.title, mine = _deleting.contains(session);
+        _left(session);
+        if (!mine) onDeleted?.call(session, title);
       case Fault(:final session, :final words) when session == c?.id:
         c!.failed(words);
       case _:

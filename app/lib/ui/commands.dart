@@ -2,8 +2,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import 'keymap.dart';
+
 /// Everything that has a key of the window's own. One table: for the keys, for the search and for
-/// what is said beside a control. Keys are named by what they give on the layout in use.
+/// what is said beside a control. Keys are named by what they give on the layout in use. These are as
+/// they come; a person can change them (`Keymap`).
 enum Command {
   start('New session', LogicalKeyboardKey.keyN),
   find('Search', LogicalKeyboardKey.keyK),
@@ -34,8 +37,20 @@ enum Command {
   request('Next request', LogicalKeyboardKey.keyJ, shift: true),
   allow('Allow once', LogicalKeyboardKey.keyY, shift: true),
   deny('Deny', LogicalKeyboardKey.keyX, shift: true),
+  suggest('Suggest a commit message', LogicalKeyboardKey.keyG, shift: true),
+  terminalUp('Terminal: back a page', LogicalKeyboardKey.pageUp, bare: true, shift: true),
+  terminalDown('Terminal: forward a page', LogicalKeyboardKey.pageDown, bare: true, shift: true),
+  terminalTop('Terminal: to the beginning', LogicalKeyboardKey.home, bare: true, shift: true),
+  terminalEnd('Terminal: to the end', LogicalKeyboardKey.end, bare: true, shift: true),
+  terminalNext('Next terminal', LogicalKeyboardKey.pageDown, control: true),
+  terminalPrevious('Previous terminal', LogicalKeyboardKey.pageUp, control: true),
+  terminalCopy('Copy from the terminal', LogicalKeyboardKey.keyC, shift: true),
   area('Next area', LogicalKeyboardKey.f6, bare: true),
-  areaBack('Previous area', LogicalKeyboardKey.f6, bare: true, shift: true);
+  areaBack('Previous area', LogicalKeyboardKey.f6, bare: true, shift: true),
+  askedBefore('Previous prompt', LogicalKeyboardKey.arrowUp, shift: true),
+  askedNext('Next prompt', LogicalKeyboardKey.arrowDown, shift: true),
+  rename('Rename session', LogicalKeyboardKey.f2, bare: true),
+  undo('Undo', LogicalKeyboardKey.keyZ);
 
   const Command(
     this.label,
@@ -59,51 +74,21 @@ enum Command {
   final bool eitherShift;
 
   static bool get isMac => defaultTargetPlatform == TargetPlatform.macOS;
-  static bool get _mac => isMac;
 
-  /// As it is written beside what it does; null if it has none.
-  String? get keys {
-    final name = switch (key) {
-      null => null,
-      LogicalKeyboardKey.tab => 'Tab',
-      final k => k.keyLabel,
-    };
-    if (name == null) return null;
-    if (!_mac) {
-      return [if (!bare) 'Ctrl', if (shift) 'Shift', name].join('+');
-    }
-    final held = bare
-        ? ''
-        : control
-        ? '⌃'
-        : '⌘';
-    return '${control ? held : ''}${shift ? '⇧' : ''}${control ? '' : held}$name';
-  }
+  /// Its keys are a terminal's, where somebody types into one, and nothing elsewhere.
+  bool get ofTerminal => index >= terminalUp.index && index <= terminalCopy.index;
 
-  bool _held(HardwareKeyboard k) {
-    if (k.isAltPressed || !eitherShift && k.isShiftPressed != shift) return false;
-    final command = !bare && !control && _mac;
-    final ctrl = !bare && !command;
-    return k.isControlPressed == ctrl && k.isMetaPressed == command;
-  }
+  /// What a key is called beside what it does.
+  static String nameOf(LogicalKeyboardKey k) => switch (k) {
+    LogicalKeyboardKey.tab => 'Tab',
+    LogicalKeyboardKey.space => 'Space',
+    LogicalKeyboardKey.arrowUp => isMac ? '↑' : 'Up',
+    LogicalKeyboardKey.arrowDown => isMac ? '↓' : 'Down',
+    _ => k.keyLabel,
+  };
 
-  /// What was pressed; null: none of these.
-  static Command? of(KeyEvent e) {
-    // Once for each press: what is held down is not said again.
-    if (e is! KeyDownEvent) return null;
-    final k = HardwareKeyboard.instance;
-    for (final c in values) {
-      if ((c.key == e.logicalKey || c.also.contains(e.logicalKey)) && c._held(k)) return c;
-    }
-    return null;
-  }
-
-  /// The session at a place in the list, from 1; null: none of these.
-  static int? place(KeyEvent e) {
-    if (e is! KeyDownEvent || !Command.start._held(HardwareKeyboard.instance)) return null;
-    final at = e.logicalKey.keyId - LogicalKeyboardKey.digit0.keyId;
-    return at >= 1 && at <= 9 ? at : null;
-  }
+  /// As it comes. What its person made of it is `Keymap.labelOf`, and that is what is shown.
+  String? get keys => Keymap.usualOf(this);
 }
 
 /// Where what is on the screen says which commands it takes.
