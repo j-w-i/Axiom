@@ -49,6 +49,7 @@ States for every control: rest, hover, held, engaged, focused (keyboard ring), d
 Keys of the window: new session N, search K, accounts comma, sidebar B, panel D, zoom + − 0, with ⌘ on macOS and Ctrl elsewhere. Text size has no keys of its own; it is found by the search.
 
 **A request** is shown whole, spelled out, and cannot be allowed before it has been seen to its end.
+**What an agent wants to know** (0025) stands where a request does and looks like none: a balloon in place of the lamp, words in place of a command, rows with a dot or a check to choose, Answer and Dismiss and nothing that allows. One thing at a time. A request comes before it. It takes no keyboard from where somebody writes.
 
 ## History
 | Round | Concepts | Verdict |

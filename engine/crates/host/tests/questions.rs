@@ -243,6 +243,28 @@ async fn an_answer_that_comes_late_is_a_message() {
     assert_eq!(t.runs(&lead), 2);
 }
 
+/// A program may let its agent wait for a tool no longer than a minute: what its person is thinking
+/// about does not go away for that.
+#[tokio::test]
+async fn a_program_that_gives_up_does_not_take_the_question_back() {
+    let mut t = T::new().await;
+    let mut brief = store();
+    brief["quits"] = json!(400);
+    let lead =
+        t.agent("Lead", &acp(&[hear("go"), brief, sleep(1200), done(), prompted(), done()])).await;
+    let run = t.prompt(&lead, "go").await;
+    let q = t.wondered().await;
+    t.hear_for(Duration::from_millis(1000)).await;
+    assert!(t.closed(&q).is_empty());
+    // It is at work again, whoever still has to answer.
+    assert_eq!(last_state(&t.log, &lead), Some(AgentState::Running));
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    t.says_to(&q, both()).await;
+    assert_eq!(t.next_end(&lead).await, Outcome::Completed);
+    assert_eq!(lead.told("My answer to what you asked"), 1);
+    assert_eq!(t.closed(&q), [(Closed::Answered, both())]);
+}
+
 /// Nobody can answer what was asked before the host ended: that is said, and nothing begins by it.
 #[tokio::test]
 async fn a_question_ends_with_its_host() {

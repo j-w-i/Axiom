@@ -224,19 +224,26 @@ fn told(asks: &[Ask], picks: &[Pick]) -> String {
 
 const ALLOWS: &str = "(This answers what you asked, and allows nothing.)";
 
-/// Takes the question back, if whoever asked goes before it is answered.
+/// A question that is shown. Whoever asked may wait no longer than their program lets them, and a
+/// person is not to find it gone while they think: it stays open then, and is answered as a message.
+/// With an agent that is stopped it ends ([`Questions::forget`]).
 struct Shown<'a> {
     f: &'a Floor,
     slot: &'a Arc<Slot>,
-    id: Option<QuestionId>,
+    open: Option<Open>,
+}
+impl Shown<'_> {
+    async fn wait(&mut self) -> Option<Reply> {
+        self.open.as_mut()?.wait().await
+    }
 }
 impl Drop for Shown<'_> {
     fn drop(&mut self) {
-        if let Some(id) = self.id.take() {
+        if let Some(open) = self.open.take() {
             let (f, slot) = (self.f.clone(), self.slot.clone());
             tokio::spawn(async move {
-                let say = vec![closed(id.clone(), None, false)];
-                let _ = slot.standing.goes_on(&f, &id.0, say).await;
+                let _ = slot.standing.goes_on(&f, &open.id.0, vec![]).await;
+                later(f, open).await;
             });
         }
     }
@@ -250,34 +257,30 @@ pub async fn call(f: &Floor, all: &Questions, args: &Value, patience: Duration) 
         Ok(a) => a,
         Err(why) => return no(&why),
     };
-    let mut open = match all.open(&f.agent, asks) {
+    let open = match all.open(&f.agent, asks) {
         Ok(o) => o,
         Err(why) => return no(&why),
     };
     let slot = f.agents.slot(&f.session.id, &f.agent);
-    let (id, run) = (open.id.clone(), slot.run().await);
+    let (id, asks, run) = (open.id.clone(), open.asks.clone(), slot.run().await);
     match slot.standing.waits(f, &id.0, WANTS, vec![open.opened(f, run)]).await {
         Ok(true) => {}
         Ok(false) => return out(false, NO_TURN.into()),
         Err(e) => return no(&e),
     }
-    let mut shown = Shown { f, slot: &slot, id: Some(id.clone()) };
+    let mut shown = Shown { f, slot: &slot, open: Some(open) };
     if let Err(e) = f.sync().await {
         return no(&e);
     }
     let r = tokio::select! {
         biased;
         () = f.closed() => return no(&"the session is closed"),
-        r = open.wait() => Some(r),
+        r = shown.wait() => Some(r),
         () = tokio::time::sleep(patience) => None,
     };
-    shown.id = None;
     let Some(r) = r else {
         // It goes on without; the question does too.
-        if let Err(e) = slot.standing.goes_on(f, &id.0, vec![]).await {
-            return no(&e);
-        }
-        tokio::spawn(later(f.clone(), open));
+        drop(shown);
         return out(
             true,
             "They have not answered yet. The question stays open, and the answer will come to you \
@@ -285,14 +288,16 @@ pub async fn call(f: &Floor, all: &Questions, args: &Value, patience: Duration) 
                 .into(),
         );
     };
-    if let Err(e) =
-        slot.standing.goes_on(f, &id.0, vec![closed(id.clone(), r.as_ref(), true)]).await
-    {
+    // Answered, or nobody will. That is said also if whoever asked goes this moment.
+    shown.open = None;
+    let (its, slot, say) = (f.clone(), slot.clone(), vec![closed(id.clone(), r.as_ref(), true)]);
+    let said = tokio::spawn(async move { slot.standing.goes_on(&its, &id.0, say).await });
+    if let Ok(Err(e)) = said.await {
         return no(&e);
     }
     match r {
         Some(Reply::Said(picks)) => {
-            out(true, format!("They answered.\n{}{ALLOWS}\n", told(&open.asks, &picks)))
+            out(true, format!("They answered.\n{}{ALLOWS}\n", told(&asks, &picks)))
         }
         _ => out(true, UNANSWERED.into()),
     }
