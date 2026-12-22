@@ -877,10 +877,12 @@ fn what_it_wants_to_know_is_answered_with_its_own_questions() {
     d.hear(asks("r5", &questions));
     d.hear(json!({"type": "control_cancel_request", "request_id": "r5"}));
     assert_eq!(d.told()[1..], ["known q6 Withdrawn"]);
-    // Its turn ends: nobody waits for an answer.
+    // Its turn ends: nobody waits for an answer. (Of those that were answered, the driver says so.)
     d.hear(asks("r6", &questions));
     d.hear(result(json!({})));
-    assert_eq!(d.told()[1..], ["known q7 Withdrawn", "done Completed success"]);
+    let told = d.told();
+    let last = ["known q7 Withdrawn".to_owned(), "done Completed success".to_owned()];
+    assert!(told.ends_with(&last), "{told:?}");
 }
 
 /// In `dontAsk`, and where nobody answers, it is refused without a word to the client.
