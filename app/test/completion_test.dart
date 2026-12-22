@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:axiom/host/proto.dart';
+import 'package:axiom/host/session_model.dart';
 import 'package:axiom/patterns/completion.dart';
 import 'package:axiom/patterns/composer.dart';
 import 'package:axiom/shell/drafts.dart';
@@ -247,6 +248,22 @@ void main() {
     }
   });
 
+  testWidgets('of one that works in a copy, the files of its copy', (t) async {
+    final s = _Where()
+      ..current = (SessionModel('s')
+        ..apply(const [
+          Event(1, 1, SessionCreated('Fix the cache', '/w')),
+          Event(2, 2, AgentAdded('a', 'Lead', x, null, access: Access.ask, apart: true)),
+        ]))
+      ..connections = const [key];
+    addTearDown(s.dispose);
+    await mount(t, Shell(s), dpr: 1);
+    await settled(t);
+    await type(t, '@ca');
+    await passes(t);
+    expect(s.where, ['a']);
+  });
+
   testWidgets('an @ alone offers what has been changed', (t) async {
     final s = Asked()..fits = const ['.gitignore', 'lib/cache.dart'];
     // Wide enough for the panel, which has looked what has been changed.
@@ -357,4 +374,14 @@ void main() {
     await t.pump();
     expect(text(t).text, startsWith('@engine/crates/host'));
   });
+}
+
+/// Remembers in whose files was looked.
+class _Where extends Asked {
+  final where = <String?>[];
+  @override
+  Future<List<String>> findFiles(String session, String words, {String? agent}) {
+    where.add(agent);
+    return super.findFiles(session, words, agent: agent);
+  }
 }

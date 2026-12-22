@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:axiom/host/proto.dart';
 import 'package:axiom/shell/drafts.dart';
@@ -50,12 +51,13 @@ void main() {
     });
 
     test('of two windows the later counts, draft by draft', () {
-      f.put([k('a', 'old', at: now() - 50), k('b', 'other')]);
-      f.put([k('a', 'new', at: now() - 10)]);
+      final t = now();
+      f.put([k('a', 'old', at: t - 50), k('b', 'other')]);
+      f.put([k('a', 'new', at: t - 10)]);
       expect(words(), {'a': 'new', 'b': 'other'});
-      f.put([k('a', 'late', at: now() - 40)]);
+      f.put([k('a', 'late', at: t - 40)]);
       expect(words(), {'a': 'new', 'b': 'other'}, reason: 'written before what is there');
-      f.put([k('a', '', at: now() - 40)]);
+      f.put([k('a', '', at: t - 40)]);
       expect(words(), {'a': 'new', 'b': 'other'}, reason: 'emptied before that');
     });
 
@@ -335,6 +337,53 @@ void main() {
     ]);
     await settled(t);
     expect(t.widget<EditableText>(box.last).controller.text, '');
+  });
+
+  testWidgets('what could not be said and was changed comes back as it was changed', (t) async {
+    final s = Asked()
+      ..current = working()
+      ..connections = const [key]
+      ..failsAt = 'prompt'
+      ..failure = const Failed(1, 'internal', 'no');
+    addTearDown(s.dispose);
+    await mount(t, Shell(s, kept: f), dpr: 1);
+    await settled(t);
+    final box = find.byType(EditableText);
+    await t.enterText(box.last, 'One and two.');
+    await settled(t);
+    await t.tap(find.byKey(const ValueKey('send')));
+    await settled(t);
+    expect(s.calls.last.first, 'prompt');
+    expect(t.widget<EditableText>(box.last).controller.text, 'One and two.');
+    await t.enterText(box.last, 'One.');
+    await t.pumpWidget(const SizedBox());
+    final d = Drafts(f)..keep(true);
+    expect(d.of('s', 'a').text.text, 'One.');
+    d.dispose();
+  });
+
+  testWidgets('when the window is left, hidden or closed, it is written then', (t) async {
+    final s = Asked()
+      ..current = working()
+      ..connections = const [key];
+    addTearDown(s.dispose);
+    addTearDown(() => t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+    await mount(t, Shell(s, kept: f), dpr: 1);
+    await settled(t);
+    Future<void> write(String s) => t.enterText(find.byType(EditableText).last, s);
+    await write('one');
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
+    expect(words(), {'a': 'one'});
+    await write('two');
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    expect(words(), {'a': 'two'});
+    t.binding
+      ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+      ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await write('three');
+    expect(await t.binding.handleRequestAppExit(), AppExitResponse.exit);
+    expect(words(), {'a': 'three'});
   });
 
   testWidgets('what is too long to be kept is said', (t) async {

@@ -113,6 +113,30 @@ void main() {
     expect(find.text('And keep the old test.', findRichText: true), findsOneWidget);
   });
 
+  testWidgets('what was shown as said, and waits all the same, stands once', (t) async {
+    await shell(t);
+    tell(const [
+      ItemStarted('w1', 'r', 'a', ItemKind.prompt, '', null),
+      ItemEnded('w1', Outcome.completed, 'And keep the old test.', null),
+    ]);
+    await settled(t);
+    final words = find.text('And keep the old test.', findRichText: true);
+    expect(words, findsOneWidget);
+    tell(const [PromptWaits('a', 'w1')]);
+    await settled(t);
+    expect(words, findsOneWidget);
+    expect(find.text('Waiting'), findsOneWidget);
+    tell(const [
+      PromptHeard('a', ['w1']),
+    ]);
+    await settled(t);
+    expect(words, findsOneWidget);
+    // It was told, and not taken: it waits again.
+    tell(const [PromptWaits('a', 'w1')]);
+    await settled(t);
+    expect([words, find.text('Waiting')], everyElement(findsOneWidget));
+  });
+
   testWidgets('it is brought back to be changed, and never over what is written', (t) async {
     final s = await shell(t);
     say('w1', 'one');
