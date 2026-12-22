@@ -142,7 +142,7 @@ class _StartPageState extends State<StartPage> {
           autofocus: !adds,
           high: 64,
           header: !adds
-              ? (HandedNote.of(d.handed) ? HandedNote(d.handed) : null)
+              ? (HandedNote.of(d.handed) ? HandedNote(d.handed, busy: d.busy) : null)
               : Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [

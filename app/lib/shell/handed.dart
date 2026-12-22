@@ -13,9 +13,12 @@ import 'shell.dart' show folderName;
 /// that: it is said for as long as the words stand there, nothing of its person's is replaced, and
 /// nothing is sent before they could be seen.
 class Handed extends ChangeNotifier {
-  Handed(this.say, this.folder) {
+  Handed(this.say, this.folder, {this.asItWas}) {
     say.addListener(_written);
   }
+
+  /// What was set beside the box when it was asked, to be had again.
+  final VoidCallback Function()? asItWas;
 
   /// The box, and where the session is to work.
   final TextEditingController say, folder;
@@ -29,6 +32,19 @@ class Handed extends ChangeNotifier {
 
   /// What was put aside for it.
   String? aside;
+
+  /// What stood in the box before words of outside were added to it.
+  String? _under;
+
+  /// Whether its person can have their own words again.
+  bool get hasMine => inside && _under != null || aside != null;
+
+  /// Where those were to work, and where what came for them works.
+  (String, VoidCallback)? _before;
+
+  /// What stood in the box while words of outside were in it: undone, it stands there again.
+  final _stood = <int>{};
+  static const _most = 4096;
 
   /// It cannot be sent yet.
   bool get held => _held;
@@ -60,17 +76,34 @@ class Handed extends ChangeNotifier {
 
   /// Under what stands there. Where it works stays as it was said there.
   void add() {
-    final f = offered!.$2;
-    _put('', f, before: say.text.trimRight());
+    final f = offered!.$2, was = say.text.trimRight();
+    if (!inside) _under = say.text;
+    _put('', f, before: was);
     notifyListeners();
   }
 
   /// In place of what stands there, which is kept.
   void replace() {
     final (path, f) = offered!;
-    final was = say.text;
     // What is of outside itself is not kept as its person's.
-    if (!inside) aside = was;
+    final was = inside ? _under : say.text;
+    if (was != null && was.trim().isNotEmpty) {
+      // What was put aside before and not taken back is not lost for it.
+      aside = aside == null ? was : '$aside\n\n$was';
+      if (_before == null) {
+        final folder = this.folder.text, set = asItWas?.call();
+        _before = (
+          path,
+          () {
+            this.folder.text = folder;
+            set?.call();
+          },
+        );
+      } else {
+        _before = (path, _before!.$2);
+      }
+    }
+    _under = null;
     _put(path, f);
     notifyListeners();
   }
@@ -80,11 +113,22 @@ class Handed extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The box is empty again; or has what was put aside.
+  /// The box is empty again; or has its person's words, where they were. What they have written
+  /// meanwhile is put aside for it.
   void clear() {
-    final back = aside ?? '';
-    aside = null;
-    inside = false;
+    final under = inside ? _under : null, now = say.text;
+    final String back;
+    if (under != null) {
+      back = under;
+    } else {
+      back = aside ?? '';
+      aside = !inside && now.trim().isNotEmpty ? now : null;
+      // Another folder that was named since is meant.
+      if (_before case (final path, final again) when folder.text == path) again();
+      _before = null;
+    }
+    _out();
+    _stood.remove(back.hashCode);
     _box(back);
     notifyListeners();
   }
@@ -96,12 +140,29 @@ class Handed extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Sent or taken out by hand: nothing of outside is left.
-  void _written() {
-    if (say.text.isNotEmpty || !inside) return;
+  void _out() {
     inside = false;
     hidden = 0;
     _held = false;
+    _under = null;
+  }
+
+  /// Sent or taken out by hand, nothing of outside is left. Undone, it is there again, and as new.
+  void _written() {
+    final now = say.text;
+    if (now.isEmpty) {
+      if (!inside) return;
+      _out();
+    } else if (inside) {
+      if (_stood.length >= _most) _stood.remove(_stood.first);
+      _stood.add(now.hashCode);
+      return;
+    } else if (_stood.contains(now.hashCode)) {
+      inside = true;
+      _held = true;
+    } else {
+      return;
+    }
     notifyListeners();
   }
 
@@ -115,8 +176,11 @@ class Handed extends ChangeNotifier {
 
 /// Over the words: where they are from, and what can be done with those that came meanwhile.
 class HandedNote extends StatefulWidget {
-  const HandedNote(this.handed, {super.key});
+  const HandedNote(this.handed, {super.key, this.busy = false});
   final Handed handed;
+
+  /// What stands in the box is being sent: it is not changed meanwhile.
+  final bool busy;
 
   /// Whether there is anything to say.
   static bool of(Handed h) => h.inside || h.offered != null || h.aside != null;
@@ -167,14 +231,18 @@ class _HandedNoteState extends State<HandedNote> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final t = Ax.of(context), c = t.colors;
-    final offered = h.offered, n = h.hidden;
+    final offered = h.offered, n = h.hidden, empty = h.say.text.trim().isEmpty;
     final (String words, String? more, List<(String, VoidCallback)> keys) = offered != null
         ? (
             'More was handed in from outside, for ${folderName(offered.$1)}.',
             oneLine(literal(cutTo(offered.$2.prompt, 400)), 160),
             [
-              ('Add to mine', h.add),
-              (h.inside ? 'Replace it' : 'Put mine aside', h.replace),
+              if (empty)
+                ('Fill it in', h.replace)
+              else ...[
+                ('Add to mine', h.add),
+                (h.inside ? 'Replace it' : 'Put mine aside', h.replace),
+              ],
               ('Ignore', h.ignore),
             ],
           )
@@ -184,7 +252,7 @@ class _HandedNoteState extends State<HandedNote> with WidgetsBindingObserver {
             n == 0
                 ? null
                 : '$n ${n == 1 ? 'character that cannot be seen was' : 'characters that cannot be seen were'} taken out.',
-            [(h.aside == null ? 'Clear' : 'Back to mine', h.clear)],
+            [(h.hasMine ? 'Back to mine' : 'Clear', h.clear)],
           )
         : ('What you had written is kept.', null, [('Back to mine', h.clear)]);
     return Column(
@@ -223,7 +291,7 @@ class _HandedNoteState extends State<HandedNote> with WidgetsBindingObserver {
                       child: AxButton(
                         label: label,
                         tone: keys.length > 1 && i < keys.length - 1 ? AxTone.key : AxTone.quiet,
-                        onPressed: f,
+                        onPressed: widget.busy ? null : f,
                       ),
                     ),
                   ],
