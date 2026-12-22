@@ -534,6 +534,10 @@ fn event(out: &mut impl Write, shown: &mut HashMap<String, String>, e: Event) ->
             writeln!(out, "+ {} {}", line(&agent.0), line(&name))?;
         }
         Body::RunStarted { run, .. } => writeln!(out, "-- run {}", line(&run.0))?,
+        Body::SessionBrought(from) => {
+            let (program, id) = (line(&from.program), line(&from.id));
+            writeln!(out, "-- up to event {} from {program}, conversation {id}", from.until)?;
+        }
         _ => {}
     }
     Ok(())
@@ -575,6 +579,22 @@ mod tests {
         // What was shown and is not so any more stays, and the truth follows.
         let cut = screen(vec![delta("né\n[more is not kept]"), end("né\n[9 more bytes]")]);
         assert_eq!(cut, "né\n[more is not kept]\n[9 more bytes]\n");
+    }
+
+    #[test]
+    fn what_was_said_elsewhere_is_told_from_where() {
+        let from = axiom_proto::BroughtIn {
+            agent: AgentId::new(),
+            program: "claude".into(),
+            id: "c1".into(),
+            at: 1,
+            until: 9,
+            left: axiom_proto::LeftOut::default(),
+        };
+        assert_eq!(
+            screen(vec![Body::SessionBrought(Box::new(from))]),
+            "-- up to event 9 from claude, conversation c1\n"
+        );
     }
 
     #[test]
