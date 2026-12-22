@@ -619,12 +619,21 @@ async fn start(f: &Floor, mine: Setup, new: Setup, text: String) -> Output {
         Ok(id) => id,
         Err(e) => return bad(format!("{} was not started: {}", new.name, e.message)),
     };
-    tell(f, mine, Peer { id, setup: new }, text).await
+    let name = new.name.clone();
+    match tell(f, mine, Peer { id, setup: new }, text).await {
+        o if o.ok => o,
+        // It is there all the same, and in a session of its person's: starting it again would not do.
+        o => bad(format!(
+            "{} {name} is in this session now, and has no task: when that is mended, give it its \
+             task with tell.",
+            o.text
+        )),
+    }
 }
 
 async fn tell(f: &Floor, mine: Setup, p: Peer, text: String) -> Output {
     let Some(switch) = f.agents.switch.get().and_then(std::sync::Weak::upgrade) else {
-        return bad("the host is stopping");
+        return bad("the host is stopping.");
     };
     let slot = f.agents.slot(&f.session.id, &f.agent);
     let begins = crate::waiting::begins(&text);
@@ -648,7 +657,7 @@ async fn tell(f: &Floor, mine: Setup, p: Peer, text: String) -> Output {
             };
             good(format!("{name} has it. {how}\n"), name)
         }
-        Err(e) => bad(format!("{} was not told: {}", p.setup.name, e.message)),
+        Err(e) => bad(format!("{} was not told: {}.", p.setup.name, e.message)),
     }
 }
 

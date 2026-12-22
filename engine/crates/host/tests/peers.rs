@@ -1242,3 +1242,22 @@ async fn one_that_is_stopped_while_it_asks_stays_stopped() {
     assert!(t.log.iter().any(closed));
     assert_eq!(last_state(&t.log, &lead), Some(AgentState::Paused));
 }
+
+/// Added, and then not told its task: who started it knows that it is there.
+#[tokio::test]
+async fn one_that_was_added_and_not_told_can_be_told() {
+    let mut t = T::new().await;
+    let (helper, _) = t.program(&acp(&turn(&[words("done")]))).await;
+    let start = json!({"do": "start", "name": "Helper", "text": "x", "harness": helper});
+    let lead = t.agent("Lead", &acp(&turn(&[uses(start.clone()), uses(start)]))).await;
+    // Where copies would be made there is something else.
+    std::fs::write(t.f.dir.path().join("home/.axiom-work"), "").unwrap();
+    let run = t.prompt(&lead, "go").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let used = lead.used();
+    assert!(!used[0].1, "{used:?}");
+    assert!(used[0].0.contains("Helper is in this session now, and has no task"), "{used:?}");
+    assert!(used[0].0.contains("give it its task with tell"), "{used:?}");
+    assert!(used[1].0.contains("there is an agent named Helper: tell it"), "{used:?}");
+    assert_eq!(added(&t.log).len(), 2);
+}
