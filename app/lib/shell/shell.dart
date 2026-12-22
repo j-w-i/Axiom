@@ -13,6 +13,7 @@ import '../patterns/context_gauge.dart';
 import '../patterns/model_name.dart';
 import '../patterns/models.dart';
 import '../patterns/session_panel.dart';
+import '../transcript/asked.dart';
 import '../transcript/find_here.dart';
 import '../transcript/safe_text.dart';
 import '../transcript/inline.dart';
@@ -156,6 +157,29 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   bool _list = true;
   bool _finding = false;
 
+  /// What the search looks through in place of everything: what an agent was asked.
+  List<Found>? _prompts;
+
+  void _amongPrompts(AgentModel a) {
+    final all = promptsOf(a), n = all.length;
+    setState(() {
+      _finding = true;
+      _prompts = [
+        for (var k = n - 1; k >= 0 && k >= n - 500; k--)
+          Found(
+            promptLine(all[k]),
+            () {
+              _show(_View.work);
+              // From another page the conversation is there with the next frame.
+              WidgetsBinding.instance.addPostFrameCallback((_) => goToPrompt(a, all[k]));
+            },
+            detail: all[k].name.isEmpty ? null : literal(all[k].name),
+            keys: '${k + 1} of $n',
+          ),
+      ];
+    });
+  }
+
   /// What has changed in the open session's folder.
   FolderChanges? _changes;
   FolderChanges _changesOf(SessionModel m) {
@@ -243,7 +267,10 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       case Command.start:
         _startIn(null);
       case Command.find:
-        setState(() => _finding = !_finding);
+        setState(() {
+          _finding = !_finding;
+          _prompts = null;
+        });
       case Command.accounts:
         _show(_View.accounts);
       case Command.settings:
@@ -284,7 +311,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
           Command.access ||
           Command.allow ||
           Command.deny ||
-          Command.suggest:
+          Command.suggest ||
+          Command.askedBefore ||
+          Command.askedNext:
         // Of what is on the screen. Nothing there: it is nobody's.
         return _commands.run(c);
     }
@@ -326,6 +355,14 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     ])
       Found(c.label, () => _run(c), icon: icon, keys: _keys.labelOf(c)),
     if (s.current case final m?) ...[
+      if (m.agents[_agent] ?? m.agents.values.firstOrNull case final a?
+          when a.items.any((i) => i.kind == ItemKind.prompt))
+        Found(
+          'Prompts in this conversation',
+          () => _amongPrompts(a),
+          detail: oneLine(literal(a.name), 40),
+          icon: AxIcon.chat,
+        ),
       if (m.workspace != null)
         Found(
           'Add an agent',
@@ -364,7 +401,12 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         Command.usual => true,
         Command.next || Command.previous => s.sessions.length > 1,
         Command.request => s.needs.any((w) => w.need == Need.asks),
-        Command.stop || Command.findHere || Command.model || Command.access => _commands.can(c),
+        Command.stop ||
+        Command.findHere ||
+        Command.model ||
+        Command.access ||
+        Command.askedBefore ||
+        Command.askedNext => _commands.can(c),
         _ => false,
       })
         Found(c.label, () => _run(c), icon: AxIcon.more, keys: _keys.labelOf(c)),
@@ -679,8 +721,15 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                   Positioned.fill(
                     child: GivesFocusBack(
                       child: SearchBox(
-                        all: _everything(s),
-                        onClose: () => setState(() => _finding = false),
+                        key: ValueKey(_prompts == null),
+                        all: _prompts ?? _everything(s),
+                        among: _prompts == null
+                            ? 'Search sessions and actions'
+                            : 'Search the prompts of this conversation',
+                        onClose: () => setState(() {
+                          _finding = false;
+                          _prompts = null;
+                        }),
                       ),
                     ),
                   ),

@@ -23,7 +23,15 @@ class Found {
 /// Everything there is to go to, narrowed down by what is written. The arrow keys choose, Enter goes,
 /// Escape leaves.
 class SearchBox extends StatefulWidget {
-  const SearchBox({required this.all, required this.onClose, super.key});
+  const SearchBox({
+    required this.all,
+    required this.onClose,
+    super.key,
+    this.among = 'Search sessions and actions',
+  });
+
+  /// What is looked through, in the empty field.
+  final String among;
   final List<Found> all;
   final VoidCallback onClose;
 
@@ -138,7 +146,7 @@ class _SearchBoxState extends State<SearchBox> {
                           children: [
                             AxField(
                               label: 'Search',
-                              placeholder: 'Search sessions and actions',
+                              placeholder: widget.among,
                               controller: _words,
                               focusNode: _focus,
                               leading: AxGlyph(AxIcon.search, color: c.ink3),

@@ -39,7 +39,9 @@ enum Command {
   deny('Deny', LogicalKeyboardKey.keyX, shift: true),
   suggest('Suggest a commit message', LogicalKeyboardKey.keyG, shift: true),
   area('Next area', LogicalKeyboardKey.f6, bare: true),
-  areaBack('Previous area', LogicalKeyboardKey.f6, bare: true, shift: true);
+  areaBack('Previous area', LogicalKeyboardKey.f6, bare: true, shift: true),
+  askedBefore('Previous prompt', LogicalKeyboardKey.arrowUp, shift: true),
+  askedNext('Next prompt', LogicalKeyboardKey.arrowDown, shift: true);
 
   const Command(
     this.label,

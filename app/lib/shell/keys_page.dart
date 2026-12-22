@@ -24,7 +24,7 @@ String keyGroupOf(Command c) => switch (c) {
   Command.request ||
   Command.area ||
   Command.areaBack => 'Going',
-  Command.findHere || Command.stop => 'Conversation',
+  Command.findHere || Command.askedBefore || Command.askedNext || Command.stop => 'Conversation',
   Command.model || Command.access || Command.allow || Command.deny || Command.suggest => 'Agents',
   _ => 'View',
 };
@@ -170,7 +170,7 @@ class _KeysPartState extends State<KeysPart> {
                       style: t.type.label.ink(c.ink3),
                     ),
                   )
-                : const SizedBox.shrink(),
+                : const SizedBox(height: 1),
           ),
           for (final g in const ['Going', 'Conversation', 'Agents', 'View'])
             if (all.where((x) => keyGroupOf(x) == g).toList() case final of when of.isNotEmpty)
