@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:axiom/host/arranged.dart';
 import 'package:axiom/host/host_store.dart';
 import 'package:axiom/host/link.dart';
 import 'package:axiom/host/proto.dart';
@@ -191,6 +192,52 @@ void main() {
       expect(seqs[i], greaterThan(seqs[i - 1]));
     }
     l.close();
+  });
+
+  testWidgets('what one window does with a session, another sees and can prevent the undoing of', (
+    t,
+  ) async {
+    await t.runAsync(() async {
+      final one = HostStore(paths: paths, binary: null, spawn: false);
+      final two = HostStore(paths: paths, binary: null, spawn: false);
+      await one.start();
+      await two.start();
+      SessionInfo of(HostStore s, String id) => s.sessions.firstWhere((x) => x.id == id);
+      Future<void> until(bool Function() f) async {
+        for (var i = 0; i < 250 && !f(); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        expect(f(), isTrue);
+      }
+
+      final a = await one.create('make the parser faster'), b = await one.create('B');
+      // Long before it would have asked by itself.
+      await until(() => two.sessions.length == 2);
+      await one.open(a);
+      await two.rename(a, 'Faster parser');
+      await until(
+        () => of(one, a).title == 'Faster parser' && one.current!.title == 'Faster parser',
+      );
+      expect(of(one, a).arranged.named, isTrue);
+      await one.arrange([a, b], Arrange.pin);
+      await one.arrange([b], Arrange.place(null));
+      await until(() => of(two, b).arranged.place.isNotEmpty);
+      await until(() => of(two, b).arranged.place.compareTo(of(two, a).arranged.place) < 0);
+      final before = await one.arrange([a], Arrange.aside);
+      await one.arrange(const [], Arrange.restore(before));
+      expect([of(one, a).arranged.away, of(one, a).arranged.pinned], [false, true]);
+      final again = await one.arrange([a], Arrange.snooze(null));
+      await two.arrange([a], Arrange.wake);
+      await expectLater(
+        one.arrange(const [], Arrange.restore(again)),
+        throwsA(isA<Failed>().having((f) => f.message, 'message', contains('since'))),
+      );
+      await one.rename(a, '');
+      expect(of(one, a).title, 'make the parser faster');
+      await expectLater(one.unseen(b), throwsA(isA<Failed>()));
+      one.dispose();
+      two.dispose();
+    });
   });
 
   testWidgets('switching away and back loses nothing', (t) async {
