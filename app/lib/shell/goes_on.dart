@@ -127,7 +127,7 @@ class AllGoOn extends StatelessWidget {
               liveRegion: true,
               child: Text(
                 'Continue ${agents(count)}? Each program is started again, and asks you first.',
-                maxLines: 2,
+                maxLines: 5,
                 overflow: TextOverflow.ellipsis,
                 style: t.type.ui.ink(c.ink2),
               ),

@@ -6,6 +6,7 @@ import 'package:axiom/shell/shell.dart';
 import 'package:axiom/ui/controls.dart';
 import 'package:axiom/ui/prefs.dart';
 import 'package:axiom/ui/tokens.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -229,10 +230,10 @@ void main() {
       await mount(
         t,
         PrefsScope(prefs, child: Shell(s)),
-        size: const Size(760, 700),
+        size: const Size(760, 520),
         dpr: 1,
         theme: theme,
-        textScale: 1.5,
+        textScale: 2,
       );
       s
         ..forgets = true
@@ -241,6 +242,8 @@ void main() {
           w('Ben', session: 's3', need: Need.cut, run: 'r6', title: 'Third'),
         ]);
       await settled(t);
+      // The list has no room beside it: how many there are is said over the display.
+      expect(find.bySemanticsLabel('2 stopped, open the first'), findsOneWidget);
       await t.tap(key('Continue'));
       await settled(t);
       expect(key('Begin again with your last message'), findsOneWidget);
@@ -254,6 +257,12 @@ void main() {
       await settled(t);
       expect(find.byType(AllGoOn), findsOneWidget);
       await snap(t, 'cut-small-$name');
+      final asked = find.textContaining('and asks you first');
+      expect(
+        t.renderObject<RenderParagraph>(asked).didExceedMaxLines,
+        isFalse,
+        reason: 'what a yes means is read to its end',
+      );
       // The Enter that chose it, held down or pressed twice, is no yes.
       await t.sendKeyEvent(LogicalKeyboardKey.enter);
       await settled(t);
