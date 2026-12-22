@@ -221,6 +221,11 @@ void main() {
     expect((s.calls.last[3]! as List<Object?>), ['c1', 'c2'], reason: 'c1 was still chosen');
     expect(find.text('Not brought in: it is not there any more'), findsOneWidget);
     expect(button('Open'), findsNWidgets(2));
+    // Also to who cannot see it: the row is one control, and this is what it is called.
+    expect(
+      find.bySemanticsLabel(RegExp('^Why is the cache.*Not brought in: it is not there')),
+      findsOneWidget,
+    );
     await snap(t, 'earlier-came');
     // Another folder is another list.
     await t.enterText(folder, '/w/other');

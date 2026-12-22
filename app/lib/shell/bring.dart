@@ -163,6 +163,10 @@ class _BringPageState extends State<BringPage> {
       bytesOf(x.bytes),
       if (here != null) 'here already',
     ].join(' · ');
+    final why = switch (_came[x.id]?.why) {
+      final w? => 'Not brought in: ${visible(w)}',
+      null => null,
+    };
     final body = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -173,8 +177,7 @@ class _BringPageState extends State<BringPage> {
           style: t.type.uiMedium.ink(here == null ? c.ink1 : c.ink2),
         ),
         Text(words, style: t.type.small.ink(c.ink3)),
-        if (_came[x.id]?.why case final why?)
-          Text('Not brought in: ${visible(why)}', style: t.type.small.ink(c.faultText)),
+        if (why != null) Text(why, style: t.type.small.ink(c.faultText)),
       ],
     );
     final act = _busy
@@ -184,7 +187,7 @@ class _BringPageState extends State<BringPage> {
       children: [
         if (here == null) ...[
           AxCheck(
-            label: '$title, $words',
+            label: [title, words, ?why].join(', '),
             bare: true,
             value: _chosen.contains(x.id),
             onChanged: act == null ? null : (_) => act(),
