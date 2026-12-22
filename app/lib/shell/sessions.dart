@@ -228,6 +228,10 @@ class Desk extends ChangeNotifier {
   /// How many lists are open in which its name is written, before it is where one is.
   int lists = 0;
 
+  /// One after the other: a second press goes by what the first has made of the list.
+  Future<void> _turn = Future.value();
+  Future<void> _then(Future<void> Function() f) => _turn = _turn.then((_) => _gone ? null : f());
+
   Undone? undone;
   Timer? _until;
   bool _held = false, _gone = false;
@@ -252,6 +256,15 @@ class Desk extends ChangeNotifier {
 
   /// [words] for one session, and [many] for more, after their number.
   Future<void> _do(
+    List<String> ids,
+    Json act, {
+    required String kind,
+    required String words,
+    required String many,
+    required String not,
+  }) => _then(() => _does(ids, act, kind: kind, words: words, many: many, not: not));
+
+  Future<void> _does(
     List<String> ids,
     Json act, {
     required String kind,
@@ -286,7 +299,8 @@ class Desk extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> undo() async {
+  Future<void> undo() => _then(_undo);
+  Future<void> _undo() async {
     final u = undone;
     if (u == null) return;
     _forget();
@@ -340,25 +354,25 @@ class Desk extends ChangeNotifier {
   ];
 
   /// Up or down among the pinned; at an end it stays.
-  Future<void> move(String id, int by) async {
+  Future<void> move(String id, int by) => _then(() async {
     final all = pinned, i = all.indexOf(id);
     if (i < 0 || i + by < 0 || i + by >= all.length) return;
     await _put(all, id, i + by);
-  }
+  });
 
   /// Where [onto] stands, which makes room.
-  Future<void> drop(String id, String onto) async {
+  Future<void> drop(String id, String onto) => _then(() async {
     final all = pinned, to = all.indexOf(onto);
     if (id == onto || to < 0 || !all.contains(id)) return;
     await _put(all, id, to);
-  }
+  });
 
   Future<void> _put(List<String> all, String id, int to) {
     final others = [
       for (final x in all)
         if (x != id) x,
     ];
-    return _do(
+    return _does(
       [id],
       Arrange.place(to == 0 ? null : others[to - 1]),
       kind: 'move',

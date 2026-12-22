@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:axiom/host/arranged.dart';
 import 'package:axiom/host/host_store.dart';
 import 'package:axiom/host/proto.dart';
@@ -39,6 +41,9 @@ class Hosted extends HostStore {
 
   /// Refuses the next one with this.
   String? no;
+
+  /// How long the host takes to answer.
+  Duration? slow;
 
   void add(
     String id,
@@ -86,6 +91,7 @@ class Hosted extends HostStore {
   @override
   Future<List<Before>> arrange(List<String> sessions, Json act) async {
     acts.add({'sessions': sessions, ...act});
+    if (slow case final d?) await Future<void>.delayed(d);
     if (no case final words?) {
       no = null;
       throw Failed(0, 'busy', words);
@@ -621,6 +627,30 @@ void main() {
     await t.testTextInput.receiveAction(TextInputAction.done);
     await t.pumpAndSettle();
     expect(s.acts.single, {'title': 'Guide', 'session': 'c'});
+    s.dispose();
+  });
+
+  testWidgets('moved twice before the host has answered, it is two places on', (t) async {
+    final s = some();
+    for (final (i, id) in ['a', 'b', 'd'].indexed) {
+      s.rows[id]!.addAll({'pinned': true, 'place': '${i + 1}'});
+    }
+    s
+      ..show()
+      ..slow = const Duration(milliseconds: 40);
+    final said = <String?>[];
+    final d = Desk(s, say: said.add);
+    unawaited(d.move('a', 1));
+    unawaited(d.move('a', 1));
+    await t.pump(const Duration(milliseconds: 40));
+    await t.pump(const Duration(milliseconds: 40));
+    expect(sessionOrder(s).take(3), ['b', 'd', 'a']);
+    expect(said.nonNulls, isEmpty);
+    // And undone in one.
+    unawaited(d.undo());
+    await t.pump(const Duration(milliseconds: 40));
+    expect(sessionOrder(s).take(3), ['a', 'b', 'd']);
+    d.dispose();
     s.dispose();
   });
 
