@@ -6,6 +6,7 @@ import 'package:axiom/patterns/session_panel.dart';
 import 'package:axiom/patterns/transcript_parts.dart';
 import 'package:axiom/shell/find.dart';
 import 'package:axiom/shell/keys_page.dart';
+import 'package:axiom/shell/model_picker.dart';
 import 'package:axiom/shell/settings.dart';
 import 'package:axiom/shell/shell.dart';
 import 'package:axiom/shell/terminal.dart';
@@ -349,6 +350,7 @@ void main() {
     await t.tap(find.text('Reset all keys'));
     await settled(t);
     expect(prefs.value, const Prefs());
+    expect(find.bySemanticsLabel('All keys are as they come'), findsOneWidget);
     expect(find.text('Reset all keys'), findsNothing);
   });
 
@@ -489,6 +491,12 @@ void main() {
 
   testWidgets('a key the window took is nobody else\'s while it is held down', (t) async {
     await shell(t);
+    final heard = <LogicalKeyboardKey>[], root = FocusManager.instance.rootScope;
+    root.onKeyEvent = (_, e) {
+      heard.add(e.logicalKey);
+      return KeyEventResult.ignored;
+    };
+    addTearDown(() => root.onKeyEvent = null);
     final b = LogicalKeyboardKey.keyB;
     await t.sendKeyDownEvent(ctrl);
     expect(await t.sendKeyDownEvent(b), isTrue);
@@ -497,12 +505,40 @@ void main() {
     expect(await t.sendKeyRepeatEvent(b), isTrue);
     await settled(t);
     expect(find.text('Accounts').evaluate().length, shown, reason: 'it is done once');
+    expect(heard, isNot(contains(b)));
     await t.sendKeyUpEvent(b);
     // Another one that it did not take goes where it went.
     expect(await t.sendKeyDownEvent(LogicalKeyboardKey.keyJ), isFalse);
     expect(await t.sendKeyRepeatEvent(LogicalKeyboardKey.keyJ), isFalse);
+    expect(heard, contains(LogicalKeyboardKey.keyJ));
     await t.sendKeyUpEvent(LogicalKeyboardKey.keyJ);
     await t.sendKeyUpEvent(ctrl);
+  });
+
+  testWidgets('a number is a model while they are chosen from, and a session after', (t) async {
+    final (s, _) = await shell(t);
+    s.sessions = [
+      for (final id in ['s1', 's2'])
+        SessionInfo.decode({
+          'id': id,
+          'title': id,
+          'created': 0,
+          'updated': 0,
+          'last_seq': 0,
+          'running': false,
+        }),
+    ];
+    bool opened() => s.calls.any((c) => c.first == 'open');
+    await chord(t, [ctrl, shift, LogicalKeyboardKey.keyM]);
+    expect(find.byType(ModelPicker), findsOneWidget);
+    await chord(t, [ctrl, LogicalKeyboardKey.digit2]);
+    expect(opened(), isFalse);
+    if (find.byType(ModelPicker).evaluate().isNotEmpty) {
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settled(t);
+    }
+    await chord(t, [ctrl, LogicalKeyboardKey.digit2]);
+    expect(opened(), isTrue);
   });
 
   testWidgets('no key goes round what a yes waits for', (t) async {

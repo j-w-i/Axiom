@@ -113,6 +113,23 @@ void main() {
     expect(marked(), 0);
   });
 
+  testWidgets('a long one is marked as a whole', (t) async {
+    await show(t, session([(ItemKind.prompt, '', 'One.\n\n```\ncode\n```\n\nTwo.\n\nThree.')]));
+    int of(SurfaceSpec s) => find
+        .byWidgetPredicate(
+          (w) =>
+              w is DecoratedBox &&
+              w.decoration is BoxDecoration &&
+              (w.decoration as BoxDecoration).color == s.fill,
+        )
+        .evaluate()
+        .length;
+    final parts = of(AxColors.dark.plate);
+    expect(parts, greaterThan(1));
+    await before(t);
+    expect((of(AxColors.dark.plate), of(AxColors.dark.slab)), (0, parts));
+  });
+
   testWidgets('short, all in sight: one after the other all the same', (t) async {
     final sem = t.ensureSemantics();
     final m = session([
@@ -121,7 +138,7 @@ void main() {
         (ItemKind.prose, '', 'Yes.'),
       ],
     ]);
-    await show(t, m);
+    final v = await show(t, m);
     for (final n in [3, 2, 1, 1]) {
       await before(t);
       expect(find.bySemanticsLabel('Prompt $n of 3'), findsOneWidget);
@@ -130,6 +147,12 @@ void main() {
       await next(t);
       expect(find.bySemanticsLabel('Prompt $n of 3'), findsOneWidget);
     }
+    // Back at the end it begins with the newest again.
+    await before(t);
+    v.toEnd();
+    await t.pump();
+    await before(t);
+    expect(find.bySemanticsLabel('Prompt 3 of 3'), findsOneWidget);
     sem.dispose();
   });
 
@@ -253,6 +276,27 @@ void main() {
       await chord(t, [ctrl, shift, LogicalKeyboardKey.arrowUp]);
       expect(seen(t, 1), isFalse, reason: 'there it selects');
       expect(seen(t, 2), isTrue);
+    });
+
+    testWidgets('of very many the newest are listed', (t) async {
+      final s = await shell(t);
+      s.current!.apply([
+        for (var i = 4; i <= 600; i++) ...[
+          Event(i * 2 + 100, 0, ItemStarted('p$i', 'r', 'a', ItemKind.prompt, '', null)),
+          Event(i * 2 + 101, 0, ItemEnded('p$i', Outcome.completed, 'Prompt number $i', null)),
+        ],
+      ]);
+      await settled(t);
+      await chord(t, [ctrl, LogicalKeyboardKey.keyK]);
+      await t.enterText(
+        find.descendant(of: find.byType(SearchBox), matching: find.byType(EditableText)),
+        'prompts in',
+      );
+      await settled(t);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await settled(t);
+      final all = t.widget<SearchBox>(find.byType(SearchBox)).all;
+      expect((all.length, all.first.keys, all.last.keys), (500, '600 of 600', '101 of 600'));
     });
 
     testWidgets('they are listed in the search, newest first, and gone to', (t) async {
