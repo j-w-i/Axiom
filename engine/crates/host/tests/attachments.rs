@@ -176,3 +176,36 @@ async fn what_is_not_there_or_too_much_is_said_to_nobody() {
     let all = t.all().await;
     assert!(!all.iter().any(|b| matches!(b, Body::ItemStarted { .. })), "{all:#?}");
 }
+
+/// The words are all there is to it: they name the files still when another host tells them.
+#[tokio::test]
+async fn what_waits_names_its_files_still_after_the_host_was_gone() {
+    let mut t =
+        T::new(&acp(&[crate::delegated::hear("go"), words("Working."), crate::delegated::on()]))
+            .await;
+    let a = t.agent("goose", Access::Ask).await;
+    t.prompt(&a, "go").await;
+    t.allow_start().await;
+    t.until(|b| matches!(b, Body::PromptHeard { .. }).then_some(())).await;
+    let f = up(&mut t.c, "log.txt", b"one").await;
+    t.c.call(say(&t, &a, "and", "k", vec![f.attachment.clone()])).await.unwrap();
+    // One that was not said, and one that was still coming.
+    let unsaid = up(&mut t.c, "other.txt", b"two").await;
+    t.c.call(Call::AttachBegin { name: "half".into(), bytes: 9 }).await.unwrap();
+    t.then(&acp(&[any("end_turn")]));
+    t.restart().await;
+    let kept = std::fs::read_dir(t.f.paths.data.join("attachments")).unwrap().count();
+    assert_eq!(kept, 2, "what came in part is gone, and nothing else");
+    t.c.call(Call::AttachRead { attachment: unsaid.attachment, at: 0 }).await.unwrap();
+    // The same words under the same name: they waited, and are told now, once.
+    t.c.call(say(&t, &a, "and", "k", vec![f.attachment])).await.unwrap();
+    t.allow_start().await;
+    t.ended_with(Outcome::Completed).await;
+    let heard = t.heard();
+    let told = heard.lines().rfind(|l| l.contains(ATTACHED_NOTE)).expect("it was told");
+    assert_eq!(told.matches(ATTACHED_NOTE).count(), 1);
+    let v: serde_json::Value = serde_json::from_str(told).unwrap();
+    let text = v.pointer("/params/prompt/0/text").unwrap().as_str().unwrap();
+    let files = paths(text);
+    assert_eq!(std::fs::read(&files[0]).unwrap(), b"one", "{text}");
+}
