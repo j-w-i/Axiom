@@ -286,7 +286,8 @@ async fn a_program_gives_others_work_and_is_told_what_came_of_it() {
     let told = std::fs::read_to_string(builder.join("heard.jsonl")).unwrap();
     assert_eq!((told.matches("Build.").count(), told.matches("More.").count()), (1, 0));
     // On record, in order: what it asked for under its own name.
-    let v = t.c.call(Call::Audit { after: 0, limit: 20 }).await.unwrap();
+    let v =
+        t.c.call(Call::Audit { after: 0, limit: 20, session: None, before: None }).await.unwrap();
     let log: Vec<axiom_policy::audit::Entry> = serde_json::from_value(v).unwrap();
     let of: Vec<_> = log.iter().map(|e| (e.tool.as_str(), e.answered.is_some())).collect();
     assert_eq!(of.len(), 5, "{of:?}");
@@ -318,7 +319,7 @@ async fn its_key_opens_one_tool_and_dies_with_it() {
         Call::Connections {},
         Call::Cancel { session: t.s.clone(), run: run.clone() },
         Call::Follow { session: t.s.clone(), after: 0 },
-        Call::Audit { after: 0, limit: 1 },
+        Call::Audit { after: 0, limit: 1, session: None, before: None },
         Call::PeerHello { grant: grant.clone() },
     ];
     for call in refused {

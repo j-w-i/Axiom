@@ -570,7 +570,9 @@ async fn one_gives_another_work_and_is_told_what_came_of_it() {
     assert!(shown);
     // On record, under whoever asked, before it was done: a person was asked (it runs outside
     // Axiom's sandbox), and whether the other's program may start.
-    let log = T::audit_of(t.c.call(Call::Audit { after: 0, limit: 10 }).await.unwrap());
+    let log = T::audit_of(
+        t.c.call(Call::Audit { after: 0, limit: 10, session: None, before: None }).await.unwrap(),
+    );
     let of: Vec<_> = log.iter().map(|e| (e.tool.as_str(), e.answered.is_some())).collect();
     assert_eq!(of.len(), 3, "{of:?}");
     assert!(of[0].0.starts_with("harness/") && of[2].0.starts_with("harness/"), "{of:?}");
@@ -608,7 +610,9 @@ async fn an_agent_of_the_loop_is_told_nothing() {
     assert!(results[0].0.contains("Planner (a_loop): Axiom's own loop, which is no more"));
     let (said, ok) = &results[1];
     assert!(!ok && said.contains("Planner ran in Axiom's own loop"), "{said}");
-    let log = T::audit_of(t.c.call(Call::Audit { after: 0, limit: 10 }).await.unwrap());
+    let log = T::audit_of(
+        t.c.call(Call::Audit { after: 0, limit: 10, session: None, before: None }).await.unwrap(),
+    );
     assert!(log.iter().all(|e| e.tool != "agent"), "{log:?}");
     let asked = t.log.iter().filter(|b| matches!(b, Body::RequestOpened { .. })).count();
     assert_eq!(asked, 1, "only whether Lead's program may start");
@@ -696,7 +700,9 @@ async fn what_one_that_works_is_told_is_on_record_under_who_told_it() {
     assert_eq!(t.end_of(&run).await, Outcome::Completed);
     assert!(since.elapsed() < Duration::from_secs(30));
     assert!(looker.heard().contains("Also this."), "{}", looker.heard());
-    let log = T::audit_of(t.c.call(Call::Audit { after: 0, limit: 20 }).await.unwrap());
+    let log = T::audit_of(
+        t.c.call(Call::Audit { after: 0, limit: 20, session: None, before: None }).await.unwrap(),
+    );
     let asked = log.iter().find(|e| e.subject.starts_with("Run it")).expect("on record");
     assert_eq!(asked.chain, [lead.id.clone(), looker.id.clone()]);
 }

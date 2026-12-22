@@ -162,7 +162,11 @@ impl T {
         (subject, scope)
     }
     async fn audit(&mut self) -> Vec<axiom_policy::audit::Entry> {
-        let v = self.c.call(Call::Audit { after: 0, limit: 100 }).await.unwrap();
+        let v = self
+            .c
+            .call(Call::Audit { after: 0, limit: 100, session: None, before: None })
+            .await
+            .unwrap();
         serde_json::from_value(v).unwrap()
     }
 }
@@ -284,6 +288,12 @@ async fn it_is_started_by_a_yes_works_asks_and_stays() {
     assert!(seen[1].0.starts_with("goose/") && seen[1].1 == none);
     assert!(log.iter().all(|e| e.answered.is_some()));
     assert_eq!(axiom_policy::audit::broken(&log), None);
+    // Of this session alone, the last first; of another, nothing.
+    let of = |s: SessionId| Call::Audit { after: 0, limit: 100, session: Some(s), before: None };
+    let own: Vec<axiom_policy::audit::Entry> =
+        serde_json::from_value(t.c.call(of(t.s.clone())).await.unwrap()).unwrap();
+    assert!(own.iter().eq(log.iter().rev()));
+    assert_eq!(t.c.call(of(SessionId::new())).await.unwrap(), json!([]));
     // And what went over the wire.
     let db = rusqlite::Connection::open(t.f.paths.journal()).unwrap();
     let n: i64 = db.query_row("select count(*) from frame", [], |r| r.get(0)).unwrap();

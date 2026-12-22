@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' show PointerDeviceKind, Tristate;
 
+import 'package:axiom/host/deed.dart';
 import 'package:axiom/host/host_store.dart';
 import 'package:axiom/host/link.dart';
 import 'package:axiom/host/proto.dart';
@@ -279,6 +280,16 @@ class Asked extends HostStore {
     if (ontoDefault) 'onto default',
     ?author,
   ], const Committed(CommitInfo('abcdef1234', 'Ada', 1, 'S'), hooks: true));
+
+  /// What is on record, the last first.
+  List<Deed> record = const [];
+  @override
+  Future<List<Deed>> allowed(String session, {int? before, int most = 50}) => _do([
+    'allowed',
+    session,
+    before,
+  ], record.where((d) => before == null || d.seq < before).take(most).toList());
+
   TextsModel? writes;
   Suggested suggested = const Suggested('', TextsModel('', '', '', ''));
   @override

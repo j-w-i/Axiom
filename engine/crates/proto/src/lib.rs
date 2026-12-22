@@ -1571,13 +1571,18 @@ pub enum Call {
     BrowserPoint { session: SessionId, agent: AgentId, x: f64, y: f64 },
     #[serde(rename = "browser.close")]
     BrowserClose { session: SessionId, agent: AgentId },
-    /// The record of what was done, after `after`.
+    /// The record of what was done, after `after`. With `session`: only what was done in it, the
+    /// last first, and before the entry `before` if that is said.
     #[serde(rename = "audit.read")]
     Audit {
         #[serde(default)]
         after: u64,
         #[serde(default = "two_hundred")]
         limit: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<u64>,
     },
 }
 

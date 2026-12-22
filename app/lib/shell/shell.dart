@@ -27,6 +27,7 @@ import '../ui/status.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
 import '../ui/zoom.dart';
+import 'allowed.dart';
 import 'browser.dart';
 import 'changes.dart';
 import 'drafts.dart';
@@ -1661,7 +1662,10 @@ class _Display extends StatelessWidget {
               key: ValueKey((session.id, 'terminals')),
             ),
         ];
-        final tail = [FileTree(look, key: ValueKey((session.id, a.apart ? a.id : '', 'tree')))];
+        final tail = [
+          FileTree(look, key: ValueKey((session.id, a.apart ? a.id : '', 'tree'))),
+          AllowedPart(store, session, key: ValueKey((session.id, 'allowed'))),
+        ];
         final reading =
             look.reads || look.searching || look.terminal != null || look.browser != null;
         final panel = !open()

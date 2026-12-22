@@ -222,6 +222,14 @@ impl Store {
     pub async fn audit(&self, after: u64, most: u32) -> Result<Vec<String>> {
         self.read_with(move |r| r.audit(after, most)).await
     }
+    pub async fn audit_of(
+        &self,
+        id: SessionId,
+        before: Option<u64>,
+        most: u32,
+    ) -> Result<Vec<String>> {
+        self.read_with(move |r| r.audit_of(&id, before, most)).await
+    }
 }
 
 fn stopped() -> Error {

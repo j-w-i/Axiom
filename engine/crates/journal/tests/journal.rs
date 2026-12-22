@@ -678,3 +678,22 @@ fn the_last_frames_are_kept() {
     j.delete(&s).unwrap();
     assert!(r.frames(&s, &b).unwrap().is_empty());
 }
+
+#[test]
+fn the_record_of_one_session_the_last_first() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("j");
+    let mut j = Journal::open(&p).unwrap();
+    let body = |s: &str, n: u64| format!(r#"{{"seq":{n},"session":"{s}"}}"#);
+    for (n, s) in ["s", "t", "s", "s"].into_iter().enumerate() {
+        let n = n as u64 + 1;
+        j.put_audit(n, &body(s, n)).unwrap();
+    }
+    let r = Reader::open(&p).unwrap();
+    let of = |s: &str, before, most| r.audit_of(&SessionId(s.into()), before, most).unwrap();
+    assert_eq!(of("s", None, 10), [body("s", 4), body("s", 3), body("s", 1)]);
+    assert_eq!(of("s", None, 2), [body("s", 4), body("s", 3)]);
+    assert_eq!(of("s", Some(3), 10), [body("s", 1)]);
+    assert_eq!(of("t", None, 10), [body("t", 2)]);
+    assert!(of("u", None, 10).is_empty());
+}

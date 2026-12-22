@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
+import 'deed.dart';
 import 'link.dart';
 import 'proto.dart';
 import 'session_model.dart';
@@ -779,6 +780,14 @@ class HostStore extends ChangeNotifier {
     unawaited(loadLists().catchError((Object _) {}));
     return all;
   }
+
+  /// What was allowed in a session, the last first, as the host has it on record (SI-23).
+  Future<List<Deed>> allowed(String session, {int? before, int most = 50}) async => [
+    for (final j
+        in (await _live.call('audit.read', {'session': session, 'before': ?before, 'limit': most}))!
+            as List<Object?>)
+      Deed.decode(j! as Json),
+  ];
 
   /// What the host keeps everything to.
   Future<List<HostLimit>> limits() async {

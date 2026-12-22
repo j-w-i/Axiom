@@ -717,6 +717,16 @@ impl Reader {
         let rows = q.query_map(params![as_i64(after), most], |r| r.get(0))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
+    /// What is on record of one session, the last first, before the entry `before`: at most `most`.
+    pub fn audit_of(&self, id: &SessionId, before: Option<u64>, most: u32) -> Result<Vec<String>> {
+        let mut q = self.db.prepare_cached(
+            "select body from audit where seq<? and json_extract(body, '$.session')=?
+             order by seq desc limit ?",
+        )?;
+        let before = before.map_or(i64::MAX, as_i64);
+        let rows = q.query_map(params![before, id.0, most], |r| r.get(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
     /// Looks through the whole file.
     pub fn check(&self) -> Result<()> {
         let ok: String = self.db.query_row("pragma quick_check(1)", [], |r| r.get(0))?;

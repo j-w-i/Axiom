@@ -2306,9 +2306,13 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             ErrorCode::NotFound,
             "what an agent's program runs ends with the program: stop the agent's run",
         )),
-        Call::Audit { after, limit } => {
-            let all =
-                st.store.audit(after, limit.min(500)).await.map_err(|e| internal(e.to_string()))?;
+        Call::Audit { after, limit, session, before } => {
+            let most = limit.min(500);
+            let all = match session {
+                Some(s) => st.store.audit_of(s, before, most).await,
+                None => st.store.audit(after, most).await,
+            };
+            let all = all.map_err(|e| internal(e.to_string()))?;
             let mut size = 0;
             let all: Vec<Value> = all
                 .iter()

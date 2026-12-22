@@ -213,7 +213,11 @@ impl T {
         }
     }
     async fn audit(&mut self) -> Vec<String> {
-        let v = self.c.call(Call::Audit { after: 0, limit: 200 }).await.unwrap();
+        let v = self
+            .c
+            .call(Call::Audit { after: 0, limit: 200, session: None, before: None })
+            .await
+            .unwrap();
         let all: Vec<axiom_policy::audit::Entry> = serde_json::from_value(v).unwrap();
         all.into_iter().filter(|e| e.tool == "texts").map(|e| e.subject).collect()
     }
