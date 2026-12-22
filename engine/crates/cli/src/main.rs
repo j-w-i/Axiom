@@ -453,6 +453,23 @@ async fn waited(
     }
 }
 
+/// What has come of it, as `--json` says it.
+fn came(said: &str, end: &End) -> Result<Value, Error> {
+    Ok(match end {
+        End::Ran(outcome, error, limit) => {
+            let mut v = serde_json::json!({"outcome": outcome, "error": error, "text": said});
+            // When it can go on, for a script that means to.
+            if let Some(l) = limit {
+                v["limit"] = serde_json::to_value(l)?;
+            }
+            v
+        }
+        End::Asks { request, what, subject } => {
+            serde_json::json!({"request": request, "what": what, "subject": subject})
+        }
+    })
+}
+
 fn ends(w: &Watch, end: End, compact: bool) -> Result<u8, Error> {
     let mut out = io::stdout().lock();
     let code = match &end {
@@ -461,20 +478,7 @@ fn ends(w: &Watch, end: End, compact: bool) -> Result<u8, Error> {
         End::Asks { .. } => ASKS,
     };
     if compact {
-        let v = match &end {
-            End::Ran(outcome, error, limit) => {
-                let mut v = serde_json::json!({"outcome": outcome, "error": error, "text": w.said});
-                // When it can go on, for a script that means to.
-                if let Some(l) = limit {
-                    v["limit"] = serde_json::to_value(l)?;
-                }
-                v
-            }
-            End::Asks { request, what, subject } => {
-                serde_json::json!({"request": request, "what": what, "subject": subject})
-            }
-        };
-        writeln!(out, "{}", json(&serde_json::to_string(&v)?))?;
+        writeln!(out, "{}", json(&serde_json::to_string(&came(&w.said, &end)?)?))?;
     } else {
         if !w.said.is_empty() {
             writeln!(out, "{}", block(&w.said))?;
@@ -579,6 +583,23 @@ mod tests {
         // What was shown and is not so any more stays, and the truth follows.
         let cut = screen(vec![delta("né\n[more is not kept]"), end("né\n[9 more bytes]")]);
         assert_eq!(cut, "né\n[more is not kept]\n[9 more bytes]\n");
+    }
+
+    /// Through what a script waits with: from the event to its line.
+    #[test]
+    fn a_script_learns_when_a_spent_plan_resets() {
+        let run = RunId("r".into());
+        let said = |limit: Option<LimitStop>| {
+            let (agent, items) = (AgentId("a".into()), HashMap::new());
+            let mut w = Watch { agent, items, said: String::new(), run: Some(run.clone()) };
+            let (outcome, error) = (Outcome::Failed, Some("no more".into()));
+            let limit = limit.map(Box::new);
+            let end = w.event(Body::RunEnded { run: run.clone(), outcome, error, limit }).unwrap();
+            came("", &end).unwrap()
+        };
+        let l = LimitStop { window: Some("week".into()), resets_at: Some(7), billing: false };
+        assert_eq!(said(Some(l))["limit"], serde_json::json!({"window": "week", "resets_at": 7}));
+        assert!(said(None).get("limit").is_none());
     }
 
     #[test]
