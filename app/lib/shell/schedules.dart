@@ -422,7 +422,7 @@ class _SchedulesPageState extends State<SchedulesPage> {
   /// The line of one time it came, and the way to what it began.
   Widget _turn(AxTheme t, Turn x, DateTime now) {
     final c = t.colors, session = x.session;
-    final asks = widget.store.needs.any((w) => w.need == Need.asks && w.session == session);
+    final asks = widget.store.needs.any((w) => w.open && w.session == session);
     final (state, words) = turnWords(x, now, asks: asks);
     Widget line({bool hovered = false}) => Ground(
       hovered ? c.hover : null,

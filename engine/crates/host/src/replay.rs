@@ -135,7 +135,7 @@ pub async fn start(
             from: None,
             plan: false,
         }),
-        Say::Event(Body::RunStarted { run: run.clone(), agent: agent.clone() }),
+        Say::Event(Body::RunStarted { run: run.clone(), agent: agent.clone(), why: None }),
         Say::Event(Body::AgentState { agent: agent.clone(), state: AgentState::Running }),
     ])
     .await?;

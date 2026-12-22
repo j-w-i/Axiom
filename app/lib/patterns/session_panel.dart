@@ -612,7 +612,11 @@ class NeedsRow extends StatelessWidget {
     super.key,
     this.state = AgentState.asking,
     this.words = false,
+    this.act,
   });
+
+  /// What can be done about it from here.
+  final Widget? act;
   final AgentState state;
 
   /// [subject] is words, and not a command or a file.
@@ -622,7 +626,7 @@ class NeedsRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = Ax.of(context), c = t.colors;
-    return Pressable(
+    final row = Pressable(
       label: subject.isEmpty ? '$agent $what, in $session' : '$agent $what: $subject, in $session',
       hint: age,
       onPressed: onOpen,
@@ -678,6 +682,18 @@ class NeedsRow extends StatelessWidget {
           ),
         ),
       ),
+    );
+    if (act == null) return row;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        row,
+        // On the line of its words.
+        Padding(
+          padding: const EdgeInsets.fromLTRB(36, 2, 10, 6),
+          child: Align(alignment: Alignment.centerLeft, child: act),
+        ),
+      ],
     );
   }
 }

@@ -151,7 +151,7 @@ impl T {
         let mut mine: Option<RunId> = None;
         let id = a.id.clone();
         self.until(|b| match b {
-            Body::RunStarted { run, agent } if *agent == id => {
+            Body::RunStarted { run, agent, .. } if *agent == id => {
                 mine = Some(run.clone());
                 None
             }

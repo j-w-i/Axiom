@@ -23,7 +23,7 @@ use tokio::{
 
 use crate::{
     agents::{self, Agents, Apart, Finished, Holder, Setup, Spoken, Switch, Told},
-    catalogue, changes,
+    awake, catalogue, changes,
     connections::{Connections, MemoryVault, Vault},
     copies,
     faults::{Access, Faults},
@@ -44,6 +44,9 @@ use crate::{
     texts::{self, Texts},
     waiting::{self, Waiting},
 };
+
+mod told;
+mod work;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
@@ -95,6 +98,9 @@ pub struct Config {
 
     /// How long an agent waits in the tool `ask` for its answer, before it goes on without.
     pub patience: Duration,
+
+    /// How the computer is kept awake.
+    pub awake: awake::How,
 }
 impl Config {
     pub fn new(paths: Paths) -> Self {
@@ -116,6 +122,7 @@ impl Config {
             clock_every: Duration::from_secs(20),
             folder_remotes: false,
             patience: questions::PATIENCE,
+            awake: awake::How::default(),
         }
     }
 }
@@ -166,6 +173,7 @@ pub(crate) struct State {
     folders: crate::folders::Folders,
     schedules: Arc<Schedules>,
     pub(crate) links: crate::links::Links,
+    awake: awake::Keeper,
     #[cfg(unix)]
     terminals: crate::terminals::Terminals,
 }
@@ -357,6 +365,7 @@ impl Host {
             over: watch::Sender::new(false),
             open: watch::Sender::new((String::new(), None)),
             folders: crate::folders::Folders::open(&p.data.join("folders.json"))?,
+            awake: awake::Keeper::open(&p.data.join("awake.json"), cfg.awake.clone())?,
             texts: Arc::new(Texts::open(&p.data.join("texts.json"))?),
             schedules: Arc::new(Schedules::open(
                 &p.data.join("schedules.json"),
@@ -419,13 +428,18 @@ impl Host {
         let mut look = tokio::time::interval(st.cfg.look_every);
         look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let keeps = tokio::spawn(quota::Quota::keep(st.agents.quota.clone()));
-        let (mut lost, mut failed) = (None, 0u32);
+        let (mut lost, mut failed, mut by_system) = (None, 0u32, false);
         tokio::pin!(stop);
         let clock =
             tokio::spawn(schedules::keep(st.schedules.clone(), st.clone(), st.cfg.clock_every));
         {
             let idle = idle(&st);
             tokio::pin!(idle);
+            // Let go of when the host ends.
+            let home = st.cfg.home.clone().unwrap_or_else(|| "/".into());
+            let work = work::Working(st.clone());
+            let awake = awake::keep(&st.awake, &work, &home);
+            tokio::pin!(awake);
             loop {
                 let room = connections.len() < CONNECTIONS;
                 tokio::select! {
@@ -455,12 +469,19 @@ impl Host {
                     },
                     () = st.stop.notified() => break,
                     () = &mut idle => break,
-                    () = &mut stop => break,
+                    () = &mut awake => {}
+                    () = &mut stop => {
+                        by_system = true;
+                        break;
+                    }
                 }
             }
         }
         st.close(true);
         clock.abort();
+        if by_system {
+            told::cut(&st);
+        }
         for (_, c) in st.runs().live.values() {
             let _ = c.send(true);
         }
@@ -1286,7 +1307,10 @@ async fn on_record(
 
 /// What is said to an agent whose copy of the folder is made, or looked through, first.
 async fn copies_first(st: &Arc<State>, c: &Call) -> bool {
-    let (Call::Prompt { session, agent, .. } | Call::PromptNow { session, agent, .. }) = c else {
+    let (Call::Prompt { session, agent, .. }
+    | Call::PromptNow { session, agent, .. }
+    | Call::Continue { session, agent, .. }) = c
+    else {
         return false;
     };
     let s = setup(st, session, agent).await;
@@ -1442,6 +1466,10 @@ async fn now(
 /// An agent as it would be set up in a folder, checked.
 async fn to_be(st: &Arc<State>, workspace: String, new: agents::New) -> Result<Setup, WireError> {
     let agents::New { name, execution, access, trust, apart, parent } = new;
+    // What stands under it is Axiom's word (`told`).
+    if name.trim().eq_ignore_ascii_case(told::AXIOM) {
+        return Err(agents::bad("an agent cannot be called Axiom: that is Axiom's own name"));
+    }
     let a = st.agents.clone();
     let written = a.written(&st.store).await?;
     blocking(move || {
@@ -1493,6 +1521,11 @@ async fn add(st: &Arc<State>, session: &SessionId, new: agents::New) -> Result<A
 
 /// Why a run begins.
 enum Opening {
+    /// Its last was cut short, and its person has it go on: with a word of Axiom's, if what waits to
+    /// be heard is not enough.
+    Continued { word: Option<Word>, key: Option<String> },
+    /// Its program is at work by itself (decision 0032).
+    Itself,
     /// Something is said to the agent: by a person, or by those in the chain.
     Said { word: Word, key: Option<String>, chain: Vec<AgentId> },
     /// What others have come to is told to it.
@@ -1618,6 +1651,8 @@ async fn forgive(st: &Arc<State>, s: &Session, agent: &AgentId, name: &str, slot
     let owed = slot.forgive();
     let runs = owed.iter().map(|(r, _)| r.clone()).collect();
     let _ = st.store.drop_owed(s.id.clone(), agent.clone(), runs).await;
+    let began: Vec<_> = owed.iter().filter(|(_, d)| d.began).map(|(r, _)| r.clone()).collect();
+    told::stopping(st, &s.id, &began).await;
     for (run, debt) in owed {
         if debt.began {
             st.stop(&run);
@@ -1668,7 +1703,17 @@ async fn start(
     let run = RunId::new();
     let (live, cancel) = Live::new(st, &session, &run)?;
     let anew = matches!(opening, Opening::Waits);
+    let why = match opening {
+        Opening::Continued { .. } => Some(Why::Continued),
+        Opening::Itself => Some(Why::Itself),
+        Opening::Said { .. } | Opening::Told | Opening::Waits => None,
+    };
     let (word, key) = match opening {
+        // Now at the asking of its person.
+        Opening::Continued { word, key } => {
+            *slot.chain.lock().unwrap_or_else(PoisonError::into_inner) = vec![agent.clone()];
+            (word, key)
+        }
         Opening::Said { word, key, chain } => {
             let mut now = slot.chain.lock().unwrap_or_else(PoisonError::into_inner);
             *now = chain;
@@ -1680,8 +1725,8 @@ async fn start(
             *now = vec![agent.clone()];
             (None, None)
         }
-        // As deep as it was when it told them.
-        Opening::Told => {
+        // As deep as it was when it told them, or began what has ended now.
+        Opening::Told | Opening::Itself => {
             let mut now = slot.chain.lock().unwrap_or_else(PoisonError::into_inner);
             if now.is_empty() {
                 now.push(agent.clone());
@@ -1711,7 +1756,7 @@ async fn start(
             setup = copies::ready(a, &st.store, &session, &agent, setup.clone(), c).await?;
             // What is taken in here is answered.
             let owed = collect(&st, &session, &agent, &slot).await?;
-            if word.is_none() && owed.is_empty() && !anew {
+            if why.is_none() && word.is_none() && owed.is_empty() && !anew {
                 return Err(agents::bad("there is nothing to tell it"));
             }
             // What waits is told it as it begins.
@@ -1723,7 +1768,7 @@ async fn start(
             let owed = owed.into_iter().flat_map(|(item, by, show)| {
                 said::said(&item, &run, &agent, &show, &by, None, false)
             });
-            a.begin(&run, owed.collect(), word).await.map_err(refused)?;
+            a.begin(&run, why, owed.collect(), word).await.map_err(refused)?;
             Ok(a)
         };
         let mut a = match begin.await {
@@ -1746,7 +1791,8 @@ async fn start(
             let (mut inbox, e, last) = a.run(run, cancel.clone()).await;
             (outcome, error, limit, text) = (e.outcome, e.error, e.limit, last);
             let stopped = *cancel.borrow();
-            if stopped {
+            let cut = runs.last().is_some_and(|r| st.agents.cut_short(r));
+            if stopped && !cut {
                 st.agents.questions(&session).forget(&agent);
                 forgive(&st, &s, &agent, &setup.name, &slot).await;
             }
@@ -1773,7 +1819,7 @@ async fn start(
                     break;
                 }
             };
-            if a.begin(&run, Vec::new(), None).await.is_err() {
+            if a.begin(&run, None, Vec::new(), None).await.is_err() {
                 slot.leave().await;
                 break;
             }
@@ -1783,6 +1829,7 @@ async fn start(
         let body = serde_json::to_string(&end).unwrap_or_default();
         let parents =
             st.store.end_owed(session.clone(), agent.clone(), end.runs.clone(), body).await;
+        told::kept(&st, &session, &agent, &slot, &end).await;
         slot.finish(end);
         tokio::spawn(unseen(st.clone(), session.clone(), agent.clone()));
         for p in parents.unwrap_or_default().into_iter().chain([agent]) {
@@ -1827,6 +1874,13 @@ impl Switch for State {
         if let Some((_, c)) = self.runs().live.get(run) {
             let _ = c.send(true);
         }
+    }
+    fn goes_on(
+        self: Arc<Self>,
+        session: SessionId,
+        agent: AgentId,
+    ) -> Pin<Box<dyn Future<Output = Result<RunId, WireError>> + Send>> {
+        Box::pin(async move { told::itself(&self, session, agent).await })
     }
     fn add(
         self: Arc<Self>,
@@ -1971,6 +2025,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                 "version": env!("CARGO_PKG_VERSION"),
                 "pid": std::process::id(),
                 "clients": CLIENTS - st.clients.available_permits(),
+                "awake": st.awake.now().held,
                 "runs": st.runs().live.len(),
                 "faults": st.faults.list(),
             });
@@ -2649,13 +2704,16 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
         Call::ImportOriginal { session } => {
             value(import::original(&st.agents, &st.store, session).await?)
         }
-        Call::Cancel { session, run } => match st.runs().live.get(&run) {
-            Some((s, c)) if *s == session => {
-                let _ = c.send(true);
-                Ok(json!({}))
-            }
-            _ => Err(WireError::new(ErrorCode::NotFound, "no such run in this session")),
-        },
+        Call::Cancel { session, run } => told::cancel(st, session, run).await,
+        Call::AwakeLook {} => value(st.awake.now()),
+        Call::AwakeSet { stay } => {
+            let s = st.clone();
+            blocking(move || s.awake.set(stay)).await??;
+            value(st.awake.now())
+        }
+        Call::Continue { session, agent, run, key, anew } => {
+            told::go_on(st, session, agent, run, key, anew).await
+        }
     }
 }
 

@@ -15,7 +15,7 @@ use axiom_policy::{
 };
 use axiom_proto::{
     AgentId, AgentState, Body, ErrorCode, Execution, HarnessInfo, Hears, ItemId, LimitStop,
-    Outcome, RunId, SessionId, WireError, limits, now_ms,
+    Outcome, RunId, SessionId, Why, WireError, limits, now_ms,
 };
 use axiom_tools::{Output, Site, browse};
 use serde::{Deserialize, Serialize};
@@ -263,6 +263,12 @@ pub trait Switch: Send + Sync {
         text: String,
         key: String,
     ) -> Pin<Box<dyn Future<Output = Result<(), WireError>> + Send>>;
+    /// An agent's program works by itself: a run for it, that can be stopped as any, or why not.
+    fn goes_on(
+        self: Arc<Self>,
+        session: SessionId,
+        agent: AgentId,
+    ) -> Pin<Box<dyn Future<Output = Result<RunId, WireError>> + Send>>;
     /// Adds an agent to the session, as a person would.
     fn add(
         self: Arc<Self>,
@@ -378,6 +384,8 @@ pub struct Agents {
     parties: Mutex<HashMap<SessionId, Party>>,
     audit: tokio::sync::Mutex<Option<Entry>>,
     pub switch: OnceLock<Weak<dyn Switch>>,
+    /// Runs the end of the host stops, and no person: they are cut short.
+    pub cut: OnceLock<HashSet<RunId>>,
     /// What opens the tool `agent` for an installed program, while its attempt lives.
     grants: Mutex<HashMap<String, Holder>>,
     data: PathBuf,
@@ -421,6 +429,7 @@ impl Agents {
             parties: Mutex::default(),
             audit: tokio::sync::Mutex::default(),
             switch: OnceLock::new(),
+            cut: OnceLock::new(),
             grants: Mutex::default(),
             data: paths.data.clone(),
             bridge: bridge.and_then(|b| real_file(&b)),
@@ -446,6 +455,11 @@ impl Agents {
             forget_idle(&mut all);
         }
         f(all.entry(s.clone()).or_default())
+    }
+
+    /// Whether the end of the host stops this run, and nobody asked for that.
+    pub fn cut_short(&self, run: &RunId) -> bool {
+        self.cut.get().is_some_and(|all| all.contains(run))
     }
 
     /// Somebody joined the session.
@@ -1219,16 +1233,18 @@ impl Worker {
             bridge: agents.bridge.clone(),
             inbox,
             waits,
+            adopts: false,
         })))
     }
 
     pub async fn begin(
         &mut self,
         run: &RunId,
+        why: Option<Why>,
         before: Vec<Say>,
         prompt: Option<Word>,
     ) -> Result<(), Refused> {
-        self.0.begin(run, before, prompt).await
+        self.0.begin(run, why, before, prompt).await
     }
 
     /// Runs, and gives back what is still to be heard, how it ended and what it said last.

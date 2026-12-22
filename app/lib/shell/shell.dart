@@ -32,6 +32,7 @@ import '../ui/surface.dart';
 import '../ui/tokens.dart';
 import '../ui/zoom.dart';
 import 'allowed.dart';
+import 'awake.dart';
 import 'bring.dart';
 import 'browser.dart';
 import 'changes.dart';
@@ -39,10 +40,12 @@ import 'drafts.dart';
 import 'drafts_file.dart';
 import 'drop.dart';
 import 'find.dart';
+import 'goes_on.dart';
 import 'folder.dart';
 import 'link_area.dart';
 import 'terminal.dart';
 import 'texts.dart';
+import 'told.dart';
 import 'new_session.dart';
 import 'schedules.dart';
 import 'plans.dart';
@@ -54,11 +57,14 @@ import 'window.dart';
 
 /// The application's window, on what the host says. Nothing here is specimen data.
 class Shell extends StatefulWidget {
-  const Shell(this.store, {super.key, this.titleInset = 0, this.drags, this.kept});
+  const Shell(this.store, {super.key, this.titleInset = 0, this.drags, this.kept, this.notices});
   final HostStore store;
 
   /// Where what is being written outlives the window; without it nothing of it does.
   final DraftsFile? kept;
+
+  /// What tells of something outside the window; null: nobody is told there.
+  final Notices? notices;
 
   /// Folders that are dropped on the window.
   final Drags? drags;
@@ -131,6 +137,54 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   StartDraft _asKept(StartDraft d) {
     if (_drafts.start case (final words, final folder)) d.restore(words, folder);
     return d..addListener(() => _drafts.start = (d.say.text, d.folder.text));
+  }
+
+  Teller? _teller;
+
+  /// What the window has before its person.
+  Sight _sight() {
+    final m = widget.store.current;
+    final shown = _view == _View.work && m != null;
+    return (
+      attended: _Display._attended,
+      session: shown ? m.id : null,
+      agent: shown ? m.agents[_agent]?.id ?? m.agents.keys.firstOrNull : null,
+    );
+  }
+
+  /// It is asked whether all that were cut short are to go on.
+  bool _asksAll = false;
+  List<Waits> get _cut => [
+    for (final w in widget.store.needs)
+      if (w.need == Need.cut && w.run != null) w,
+  ];
+
+  Future<void> _goOn(Waits w) async {
+    // Its program has forgotten what was said: what can be done is said where it is.
+    if (!await goOn(widget.store, w.session, w.agent, w.run!) && mounted) _answer(w);
+  }
+
+  void _allGoOn() {
+    setState(() => _asksAll = false);
+    final all = _cut;
+    _do('Not all could go on', () async {
+      Object? failed;
+      var forgot = 0;
+      // One after another: each asks a person whether its program may start.
+      for (final w in all) {
+        try {
+          if (!await goOn(widget.store, w.session, w.agent, w.run!)) forgot++;
+        } on Object catch (e) {
+          failed ??= e;
+        }
+      }
+      if (failed != null) throw failed;
+      if (forgot > 0) {
+        _say(
+          '${AllGoOn.agents(forgot)} cannot take up what was said before. Open them to begin again.',
+        );
+      }
+    });
   }
 
   /// Another agent for a session, while it is set up.
@@ -458,6 +512,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         () => _open(x.id),
         detail: x.workspace == null ? null : folderName(x.workspace!),
       ),
+    if (_cut case final all when all.isNotEmpty)
+      Found(
+        'Continue all that was cut short',
+        () => setState(() => _asksAll = true),
+        detail: AllGoOn.agents(all.length),
+        icon: AxIcon.more,
+      ),
     // A yes is said where the question is, not from a list.
     for (final c in Command.values)
       if (switch (c) {
@@ -556,6 +617,18 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _drafts.keep(PrefsScope.of(context).keepDrafts);
+    final prefs = PrefsScope.maybeOf(context);
+    if (widget.notices case final n? when prefs != null) {
+      _teller ??= Teller(
+        widget.store,
+        n,
+        prefs,
+        sight: _sight,
+        onAnswer: (w) {
+          if (mounted) _answer(w);
+        },
+      );
+    }
   }
 
   /// The system asks whether the window may go.
@@ -589,6 +662,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       ..onFolder = null
       ..onFilled = null;
     widget.drags?.stop();
+    _teller?.dispose();
     _changes?.dispose();
     _look?.dispose();
     _forget?.cancel();
@@ -666,6 +740,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
               onSchedules: () => _show(_View.schedules),
               onHide: () => setState(() => _list = false),
               onAnswer: _answer,
+              onGoOn: (w) => _do('It could not go on', () => _goOn(w)),
               onOpen: _open,
             );
             final page = switch (view) {
@@ -727,6 +802,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                     unawaited(widget.store.chooseHarness(id).catchError((Object _) {})),
                 onLook: () => unawaited(widget.store.loadHarnesses().catchError((Object _) {})),
                 texts: TextsChoice(widget.store),
+                notices: widget.notices,
+                awake: AwakeChoice(widget.store),
                 plans: PlansPart(widget.store, known: true),
                 onSchedules: () => _show(_View.schedules),
               ),
@@ -858,7 +935,21 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
             return Stack(
               children: [
                 Positioned.fill(
-                  child: ExcludeFocus(excluding: _finding, child: window),
+                  child: ExcludeFocus(
+                    excluding: _finding,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(child: window),
+                        if (_asksAll && _cut.isNotEmpty)
+                          AllGoOn(
+                            _cut.length,
+                            onYes: _allGoOn,
+                            onNo: () => setState(() => _asksAll = false),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
                 if (_finding)
                   Positioned.fill(
@@ -1242,7 +1333,7 @@ class _Strip extends StatelessWidget {
     ];
     final stopped = [
       for (final w in needs)
-        if (w.need == Need.failed || w.need == Need.limit) w,
+        if (w.need == Need.failed || w.need == Need.limit || w.need == Need.cut) w,
     ];
     final (state, count, first, ink) = asks.isNotEmpty
         ? (AgentState.asking, '${asks.length} asking', asks.first, c.attentionText)
@@ -1325,6 +1416,7 @@ class _Side extends StatelessWidget {
     required this.onSchedules,
     required this.onOpen,
     required this.onAnswer,
+    required this.onGoOn,
     required this.onFind,
     required this.onHide,
     required this.view,
@@ -1335,7 +1427,7 @@ class _Side extends StatelessWidget {
 
   /// Closes the panel it is in, where there is no room beside the display: then it is the list alone.
   final VoidCallback? close;
-  final ValueChanged<Waits> onAnswer;
+  final ValueChanged<Waits> onAnswer, onGoOn;
   final HostStore store;
   final double inset;
   final String? agent;
@@ -1606,11 +1698,13 @@ class _Side extends StatelessWidget {
         Need.failed => 'failed',
         Need.limit => limitWords(w.resetsAt),
         Need.finished => 'has finished',
+        Need.cut => 'was cut short',
         _ => oneLine(literal(w.what), 60),
       },
       state: switch (w.need) {
         Need.failed || Need.limit => AgentState.failed,
         Need.finished => AgentState.done,
+        Need.cut => AgentState.paused,
         _ => AgentState.asking,
       },
       subject: oneLine(literal(w.subject), 120),
@@ -1618,6 +1712,9 @@ class _Side extends StatelessWidget {
       session: w.title.isEmpty ? 'Session' : oneLine(literal(w.title), 60),
       age: ageOf(w.at),
       onOpen: () => _then(() => onAnswer(w)),
+      act: w.need == Need.cut && w.run != null
+          ? AxButton(label: 'Continue', size: 26, onPressed: () => onGoOn(w))
+          : null,
     );
     // When it resets passes without a word of the host's.
     return w.resetsAt == null ? row() : EachMinute(key: key, (_, _) => row());
@@ -1855,6 +1952,7 @@ class _Display extends StatelessWidget {
                         key: view,
                         takes: true,
                         onQuote: acts && !a.loop ? (q) => drafts.of(session.id, a.id).add(q) : null,
+                        after: acts ? GoesOn(store, session.id, a, live: !stale) : null,
                         foot: acts && !a.loop
                             ? WaitingRows(
                                 store,

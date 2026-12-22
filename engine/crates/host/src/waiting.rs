@@ -7,9 +7,9 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
-use axiom_journal::Unseen;
+use axiom_journal::{CUT, Unseen};
 use axiom_proto::{
-    AgentId, Answerable, Body, Event, Need, QuestionId, RequestId, SessionId, Waits, limits,
+    AgentId, Answerable, Body, Event, Need, QuestionId, RequestId, RunId, SessionId, Waits, limits,
 };
 use tokio::sync::watch;
 
@@ -180,6 +180,7 @@ impl Waiting {
                 Name::Request(_) => None,
                 Name::Question(q) => Some(q.clone()),
             },
+            run: None,
             what: o.what.clone(),
             subject: o.subject.clone(),
             at: o.at,
@@ -189,18 +190,26 @@ impl Waiting {
         let mut ends: Vec<Unseen> = self.ends().values().cloned().collect();
         // What went wrong before what is only to be read.
         ends.sort_by_key(|u| (need(&u.kind) == Need::Finished, u.at));
-        out.extend(ends.into_iter().map(|u| Waits {
-            need: need(&u.kind),
-            resets_at: resets(&u.kind),
-            session: u.session,
-            title: String::new(),
-            agent: u.agent,
-            name: String::new(),
-            request: None,
-            question: None,
-            what: String::new(),
-            subject: u.words,
-            at: u.at,
+        out.extend(ends.into_iter().map(|u| {
+            // The journal says of this one also which run it was.
+            let (run, words) = match u.words.split_once('\n').filter(|_| u.kind == CUT) {
+                Some((run, words)) => (Some(RunId(run.into())), words.to_owned()),
+                None => (None, u.words),
+            };
+            Waits {
+                need: need(&u.kind),
+                resets_at: resets(&u.kind),
+                session: u.session,
+                title: String::new(),
+                agent: u.agent,
+                name: String::new(),
+                request: None,
+                question: None,
+                run,
+                what: String::new(),
+                subject: words,
+                at: u.at,
+            }
         }));
         out
     }
@@ -231,6 +240,7 @@ fn need(kind: &str) -> Need {
         FINISHED => Need::Finished,
         FAILED => Need::Failed,
         LIMIT => Need::Limit,
+        CUT => Need::Cut,
         _ => Need::Unknown,
     }
 }

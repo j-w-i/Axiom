@@ -49,7 +49,7 @@ fn main() -> Result<(), serde_json::Error> {
             plan: true,
         },
         Body::AgentState { agent: a.clone(), state: AgentState::Asking },
-        Body::RunStarted { run: r.clone(), agent: a.clone() },
+        Body::RunStarted { run: r.clone(), agent: a.clone(), why: None },
         Body::RunEnded {
             run: r.clone(),
             outcome: Outcome::Failed,
@@ -159,6 +159,7 @@ fn main() -> Result<(), serde_json::Error> {
         },
         Body::PromptTaken { agent: AgentId("a_1".into()), item: ItemId("i_5".into()) },
         Body::AgentHears { agent: AgentId("a_1".into()), how: Hears::After },
+        Body::RunStopping { run: RunId("r_2".into()) },
         Body::QuestionOpened {
             question: QuestionId("w_1".into()),
             agent: AgentId("a_1".into()),
@@ -762,6 +763,7 @@ fn main() -> Result<(), serde_json::Error> {
                 name: "Lead".into(),
                 request: None,
                 question: None,
+                run: None,
                 what: String::new(),
                 subject: "words".into(),
                 at: 3,
@@ -799,11 +801,61 @@ fn main() -> Result<(), serde_json::Error> {
                 name: "Lead".into(),
                 request: None,
                 question: Some(QuestionId("w_1".into())),
+                run: None,
                 what: "wants to know".into(),
                 resets_at: None,
                 subject: "Which one?".into(),
                 at: 7,
             }])?,
+        },
+        Message::Ok {
+            id: 44,
+            result: serde_json::to_value([Waits {
+                need: Need::Cut,
+                session: SessionId("s_1".into()),
+                title: "T".into(),
+                agent: AgentId("a_1".into()),
+                name: "Lead".into(),
+                request: None,
+                question: None,
+                resets_at: None,
+                run: Some(RunId("r_1".into())),
+                what: String::new(),
+                subject: "The host ended while it worked.".into(),
+                at: 7,
+            }])?,
+        },
+        Message::Ok {
+            id: 45,
+            result: serde_json::to_value(Continued {
+                run: Some(RunId("r_3".into())),
+                anew: false,
+            })?,
+        },
+        Message::Ok { id: 46, result: serde_json::to_value(Continued { run: None, anew: true })? },
+        Message::Ok {
+            id: 47,
+            result: serde_json::to_value(Awake {
+                stay: StayAwake::Plugged,
+                held: Held::Unavailable,
+                why: Some("no logind here".into()),
+            })?,
+        },
+        Message::Events {
+            session: SessionId("s_1".into()),
+            events: [Why::Itself, Why::Continued]
+                .into_iter()
+                .zip(20..)
+                .map(|(why, seq)| Event {
+                    seq,
+                    at: 1000 + seq,
+                    body: Body::RunStarted {
+                        run: RunId(format!("r_{seq}")),
+                        agent: AgentId("a_1".into()),
+                        why: Some(why),
+                    },
+                })
+                .collect(),
         },
     ] {
         println!("{}", serde_json::to_string(&m)?);

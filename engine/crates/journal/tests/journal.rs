@@ -29,7 +29,7 @@ fn delta(seq: u64, i: &str, t: &str) -> Event {
     ev(seq, Body::ItemDelta { item: ItemId(i.into()), text: t.into() })
 }
 fn run(seq: u64) -> Event {
-    ev(seq, Body::RunStarted { run: RunId("r".into()), agent: AgentId("a".into()) })
+    ev(seq, Body::RunStarted { run: RunId("r".into()), agent: AgentId("a".into()), why: None })
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn recovery_ends_what_was_open_and_keeps_the_text() {
             Body::RunEnded {
                 run: RunId("r".into()),
                 outcome: Outcome::Interrupted,
-                error: None,
+                error: Some("the host ended meanwhile".into()),
                 limit: None
             },
             paused("a"),
@@ -205,6 +205,114 @@ fn recovery_ends_what_was_open_and_keeps_the_text() {
     assert_eq!(r.ending(&s, 10).unwrap(), Some((20, vec![])));
     assert_eq!(r.ending(&done, 10).unwrap(), Some((1, vec![])));
     assert_eq!(r.ending(&SessionId::new(), 10).unwrap(), None);
+}
+
+fn begins(seq: u64, r: &str, a: &str) -> Event {
+    let (run, agent) = (RunId(r.into()), AgentId(a.into()));
+    ev(seq, Body::RunStarted { run, agent, why: None })
+}
+fn says(seq: u64, i: &str, r: &str, a: &str, by: &str) -> [Event; 2] {
+    let item = ItemId(i.into());
+    let start = Body::ItemStarted {
+        item: item.clone(),
+        run: RunId(r.into()),
+        agent: AgentId(a.into()),
+        kind: ItemKind::Prompt,
+        name: by.into(),
+        args: None,
+        args_cut: 0,
+        key: None,
+    };
+    let text = format!("said {i}");
+    let outcome = Outcome::Completed;
+    let end = Body::ItemEnded { item, outcome, text, result: None, result_cut: 0 };
+    [ev(seq, start), ev(seq + 1, end)]
+}
+
+/// Whoever was cut short waits for its person from the same commit on; whoever was stopped does not,
+/// nor one whose teller was at work too.
+#[test]
+fn what_was_cut_short_is_kept_for_its_person() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("j.db");
+    let s = SessionId("s".into());
+    let a = |a: &str| AgentId(a.into());
+    let mut j = Journal::open(&p).unwrap();
+    j.create(&s, "T", None, 1).unwrap();
+    // `replay` is not set up.
+    for x in ["asks", "works", "stopped", "told", "helps", "done"] {
+        j.put_agent(&s, &a(x), "{}").unwrap();
+    }
+    let mut all = Vec::new();
+    for (n, x) in (2..).step_by(2).zip(["works", "stopped", "told", "helps", "replay", "a", "done"])
+    {
+        all.push(begins(n, &format!("r_{x}"), x));
+        all.push(state(n + 1, x, AgentState::Running));
+    }
+    all.push(asks(16, "q"));
+    all.push(ev(17, Body::RunStopping { run: RunId("r_stopped".into()) }));
+    let (run, outcome) = (RunId("r_done".into()), Outcome::Completed);
+    all.push(ev(18, Body::RunEnded { run, outcome, error: None, limit: None }));
+    all.push(state(19, "done", AgentState::Done));
+    j.append(&s, &all).unwrap();
+    j.put_agent(&s, &a("a"), "{}").unwrap();
+    // One that works told `told`; one that has ended told `helps`.
+    j.put_owed(&s, &a("works"), &RunId("r_told".into()), &a("told")).unwrap();
+    j.put_owed(&s, &a("done"), &RunId("r_helps".into()), &a("helps")).unwrap();
+    j.put_unseen(&s, &a("works"), "finished", "before", 1).unwrap();
+    j.recover(9).unwrap();
+    let r = Reader::open(&p).unwrap();
+    let mut seen: Vec<_> =
+        r.unseen().unwrap().into_iter().map(|u| (u.agent.0, u.kind, u.words, u.at)).collect();
+    seen.sort();
+    let one = |a: &str, words: &str| (a.into(), "cut".into(), format!("r_{a}\n{words}"), 9);
+    let worked = "The host ended while it worked.";
+    assert_eq!(
+        seen,
+        [
+            one("a", "What it asked can no longer be answered."),
+            one("helps", worked),
+            one("works", worked)
+        ]
+    );
+    let of = |x: &str| r.last_run(&s, &a(x)).unwrap().unwrap().outcome;
+    assert_eq!(of("stopped"), Some(Outcome::Cancelled));
+    assert_eq!(of("told"), Some(Outcome::Interrupted));
+    // It is ended once: another host finds nothing to end and says nothing twice.
+    j.drop_unseen(&s, &a("a")).unwrap();
+    j.recover(10).unwrap();
+    assert_eq!(r.unseen().unwrap().len(), 2);
+}
+
+#[test]
+fn the_last_run_of_an_agent_and_what_was_said_to_it() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("j.db");
+    let s = SessionId("s".into());
+    let mut j = Journal::open(&p).unwrap();
+    j.create(&s, "T", None, 1).unwrap();
+    let end = |seq, r: &str, outcome| {
+        ev(seq, Body::RunEnded { run: RunId(r.into()), outcome, error: None, limit: None })
+    };
+    let r = Reader::open(&p).unwrap();
+    let last = |a: &str| {
+        let l = r.last_run(&s, &AgentId(a.into())).unwrap();
+        l.map(|l| (l.run.0, l.outcome, l.prompt))
+    };
+    assert_eq!(last("a"), None);
+    let mut all = vec![begins(2, "r1", "a")];
+    all.extend(says(3, "i1", "r1", "a", ""));
+    all.extend(says(5, "i2", "r1", "a", ""));
+    all.push(end(7, "r1", Outcome::Completed));
+    j.append(&s, &all).unwrap();
+    assert_eq!(last("a"), Some(("r1".into(), Some(Outcome::Completed), Some("said i2".into()))));
+    // One nobody's word began: what was said last was said before. An agent's word is no person's.
+    let mut all = vec![begins(8, "r2", "a")];
+    all.extend(says(9, "i3", "r2", "a", "Builder"));
+    all.push(begins(11, "r3", "b"));
+    j.append(&s, &all).unwrap();
+    assert_eq!(last("a"), Some(("r2".into(), None, Some("said i2".into()))));
+    assert_eq!(last("b"), Some(("r3".into(), None, None)));
 }
 
 /// Damages one event behind the journal's back.

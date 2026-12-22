@@ -11,7 +11,7 @@ use axiom_host::{client::Client, paths::Paths, signal};
 use axiom_proto::{
     Access, AccountLimits, AgentId, Answer, Answerable, Body, Call, Connection, Event, Execution,
     ItemId, ItemKind, Limit, LimitStop, Message, Moment, Outcome, QuestionId, RequestId, RunId,
-    SecretText, SessionId, Unit, now_ms,
+    SecretText, SessionId, StayAwake, Unit, now_ms,
 };
 use plain::{block, json, line};
 use serde_json::Value;
@@ -67,6 +67,10 @@ const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for eac
                                                 brings those in, each as a session
   axiom answer SESSION REQUEST DIGEST once|session|deny
   axiom cancel SESSION RUN
+  axiom continue SESSION AGENT RUN [--anew]     one that was cut short (axiom waiting); --anew:
+                                                its program has forgotten what was said, and
+                                                begins again with your last message
+  axiom awake [never|working|plugged]           whether the computer stays awake while agents work
   axiom audit [AFTER]
   axiom stop [--force]";
 
@@ -169,6 +173,19 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
         ["sessions"] => Call::list(),
         ["plans"] => Call::AccountLimits {},
         ["waiting"] => Call::Waiting {},
+        ["continue", s, a, run, ref rest @ ..] if rest.iter().all(|r| *r == "--anew") => {
+            Call::Continue {
+                session: SessionId(s.into()),
+                agent: AgentId(a.into()),
+                run: RunId(run.into()),
+                key: None,
+                anew: !rest.is_empty(),
+            }
+        }
+        ["awake"] => Call::AwakeLook {},
+        ["awake", "never"] => Call::AwakeSet { stay: StayAwake::Never },
+        ["awake", "working"] => Call::AwakeSet { stay: StayAwake::Working },
+        ["awake", "plugged"] => Call::AwakeSet { stay: StayAwake::Plugged },
         ["new", title] => Call::SessionCreate { title: title.into(), workspace: None },
         ["new", title, w] => {
             let w = std::fs::canonicalize(w).map_err(|e| format!("{w}: {e}"))?;
@@ -436,7 +453,7 @@ struct Watch {
 impl Watch {
     fn event(&mut self, body: Body) -> Option<End> {
         match body {
-            Body::RunStarted { run, agent } if agent == self.agent => self.run = Some(run),
+            Body::RunStarted { run, agent, .. } if agent == self.agent => self.run = Some(run),
             Body::ItemStarted { item, agent, kind: ItemKind::Prose, .. } if agent == self.agent => {
                 self.items.insert(item.0, String::new());
             }

@@ -6,9 +6,12 @@ import 'earlier.dart';
 import 'filled.dart';
 import 'limits.dart';
 import 'terminal_modes.dart';
+import 'told.dart';
 
+export 'awake.dart';
 export 'limits.dart';
 export 'terminal_modes.dart';
+export 'told.dart';
 
 part 'prompts.dart';
 part 'questions.dart';
@@ -784,7 +787,7 @@ class Moved {
 
 /// What it is that waits: whether an agent may do something, what one wants to know, or what one came
 /// to that nobody has seen.
-enum Need { asks, question, failed, limit, finished, unknown }
+enum Need { asks, question, failed, limit, cut, finished, unknown }
 
 /// Something that waits for a person, wherever it is.
 class Waits {
@@ -800,6 +803,8 @@ class Waits {
     this.need = Need.asks,
     this.resetsAt,
     this.question = '',
+    this.run,
+    this.snoozed = false,
   });
   Waits.decode(Json j)
     : need = _enum(Need.values, j['need'] ?? 'asks', Need.unknown),
@@ -812,7 +817,9 @@ class Waits {
       what = j['what'] as String? ?? '',
       subject = j['subject']! as String,
       at = j['at']! as int,
-      resetsAt = j['resets_at'] as int?;
+      resetsAt = j['resets_at'] as int?,
+      run = j['run'] as String?,
+      snoozed = j['snoozed'] as bool? ?? false;
   final Need need;
 
   /// Of a limit: when it resets, if that is known.
@@ -820,6 +827,12 @@ class Waits {
 
   /// An answer is waited for.
   bool get open => need == Need.asks || need == Need.question;
+
+  /// Of what was cut short: the run that can be gone on with.
+  final String? run;
+
+  /// Its person wants to hear of it later.
+  final bool snoozed;
 
   /// [subject]: how it begins. All of it is where it is asked.
   final String session, title, agent, name, request, question, what, subject;
@@ -1124,7 +1137,12 @@ sealed class Body {
           j['agent']! as String,
           _enum(AgentPhase.values, j['state'], AgentPhase.unknown),
         ),
-        'run.started' => RunStarted(j['run']! as String, j['agent']! as String),
+        'run.started' => RunStarted(
+          j['run']! as String,
+          j['agent']! as String,
+          why: Why.decode(j['why']),
+        ),
+        'run.stopping' => RunStopping(j['run']! as String),
         'run.ended' => RunEnded(
           j['run']! as String,
           _enum(Outcome.values, j['outcome'], Outcome.unknown),
@@ -1219,6 +1237,7 @@ sealed class Body {
     'agent.changed',
     'agent.state',
     'run.started',
+    'run.stopping',
     'run.ended',
     'item.started',
     'item.delta',
@@ -1294,8 +1313,17 @@ class AgentStateChanged extends Body {
 }
 
 class RunStarted extends Body {
-  const RunStarted(this.run, this.agent);
+  const RunStarted(this.run, this.agent, {this.why});
   final String run, agent;
+
+  /// Null: something was said to it.
+  final Why? why;
+}
+
+/// Its person has asked for it to stop. How it ends is said when it has.
+class RunStopping extends Body {
+  const RunStopping(this.run);
+  final String run;
 }
 
 class RunEnded extends Body {

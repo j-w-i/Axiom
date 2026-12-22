@@ -159,6 +159,25 @@ void main() {
     expect(s.schedules, isEmpty);
   });
 
+  test('an agent is told to go on as the host understands it', () async {
+    final s = HostStore(paths: paths, binary: null, spawn: false);
+    await s.start();
+    final id = await s.create('S', workspace: dir.path);
+    // There is no such agent: it was understood.
+    await expectLater(
+      s.goOn(id, 'a_none', 'r', key: 'k', anew: true),
+      throwsA(isA<Failed>().having((f) => f.message, 'message', contains('no such agent'))),
+    );
+    for (var i = 0; i < 100 && !s.needsKnown; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect((s.needsKnown, s.needs.length), (true, 0));
+    expect((await s.awake()).stay, StayAwake.never);
+    expect((await s.stayAwake(StayAwake.plugged)).stay, StayAwake.plugged);
+    expect((await s.stayAwake(StayAwake.never)).held, Held.no);
+    s.dispose();
+  });
+
   test('a wrong token and a missing host are errors with words', () async {
     await expectLater(
       HostLink.connect(endpoint: File(paths.endpointFile).readAsStringSync(), token: 'no'),

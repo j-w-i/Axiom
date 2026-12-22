@@ -125,6 +125,7 @@ class HostStore extends ChangeNotifier {
 
   /// Lets go of the connection, whatever state it is in.
   void _drop() {
+    needsKnown = false;
     _list?.cancel();
     unawaited(_sub?.cancel());
     _sub = null;
@@ -265,6 +266,9 @@ class HostStore extends ChangeNotifier {
 
   /// What waits for a person, in all sessions, the longest first.
   List<Waits> needs = const [];
+
+  /// [needs] is what the host says now, and not what one said that has gone.
+  bool needsKnown = false;
   bool _asksNeeds = false, _needsAgain = false;
 
   Future<void> loadNeeds() async {
@@ -279,6 +283,7 @@ class HostStore extends ChangeNotifier {
         final r = await _live.call('host.waiting');
         if (_disposed) return;
         needs = [for (final j in r! as List<Object?>) Waits.decode(j! as Json)];
+        needsKnown = true;
         notifyListeners();
         // What a schedule has begun asks before anybody has heard of its session.
         if (needs.any((w) => !sessions.any((s) => s.id == w.session))) {
@@ -1002,6 +1007,29 @@ class HostStore extends ChangeNotifier {
   /// Has it heard as soon as it can be; by an agent that is not at work, at once.
   Future<void> sayNow(String session, String agent, String item) =>
       _live.call('prompt.now', {'session': session, 'agent': agent, 'item': item}, _long);
+
+  Future<Awake> awake() async => Awake.decode((await _live.call('awake.look'))! as Json);
+  Future<Awake> stayAwake(StayAwake v) async =>
+      Awake.decode((await _live.call('awake.set', {'stay': v.name}))! as Json);
+
+  /// Has an agent go on whose run was cut short by the end of the host. [anew]: its program cannot take
+  /// up what was said, and begins again with what its person said last.
+  Future<Continued> goOn(
+    String session,
+    String agent,
+    String run, {
+    required String key,
+    bool anew = false,
+  }) async {
+    final r = await _live.call('agent.continue', {
+      'session': session,
+      'agent': agent,
+      'run': run,
+      'key': key,
+      if (anew) 'anew': true,
+    }, _long);
+    return Continued.decode(r! as Json);
+  }
 
   /// [words]: with a no, why.
   Future<void> answer(String session, RequestOpened r, Answer a, {String? words}) =>

@@ -19,4 +19,5 @@ mod repos;
 mod schedules;
 mod terminals;
 mod texts;
+mod told;
 mod trouble;

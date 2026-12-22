@@ -188,9 +188,13 @@ class TranscriptView extends StatefulWidget {
     this.onLink,
     this.onQuote,
     this.takes = false,
+    this.after,
     this.foot,
   });
   final AgentModel agent;
+
+  /// Stands under how its last run ended.
+  final Widget? after;
 
   /// What stands after everything else, and scrolls with it.
   final Widget? foot;
@@ -667,7 +671,13 @@ class TranscriptViewState extends State<TranscriptView> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              ListenableBuilder(listenable: a, builder: (context, _) => _Ending(a)),
+                              ListenableBuilder(
+                                listenable: a,
+                                builder: (context, _) => Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [_Ending(a), ?widget.after],
+                                ),
+                              ),
                               ?widget.foot,
                             ],
                           ),

@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod awake;
 mod filled;
 pub mod git;
 mod import;
@@ -16,12 +17,15 @@ mod quota;
 mod schedules;
 pub mod script;
 pub mod terminal;
+mod told;
 
+pub use awake::{Awake, Held, StayAwake};
 pub use filled::{Filled, PROMPT};
 pub use import::*;
 pub use prompts::{Hears, Moment};
 pub use quota::{AccountLimits, LimitStop, PlanWindow, WindowKind};
 pub use schedules::*;
+pub use told::{Continued, Why};
 
 pub use questions::{Ask, AskOption, Pick};
 
@@ -353,7 +357,17 @@ pub enum Body {
     #[serde(rename = "agent.state")]
     AgentState { agent: AgentId, state: AgentState },
     #[serde(rename = "run.started")]
-    RunStarted { run: RunId, agent: AgentId },
+    RunStarted {
+        run: RunId,
+        agent: AgentId,
+        /// Absent: something was said to it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<Why>,
+    },
+    /// Its person has asked for it to stop, and it is told so next. Recovery ends such a run as
+    /// stopped, not as cut short.
+    #[serde(rename = "run.stopping")]
+    RunStopping { run: RunId },
     #[serde(rename = "run.ended")]
     RunEnded {
         run: RunId,
@@ -564,6 +578,8 @@ pub enum Need {
     Limit,
     /// It has finished, and nobody has seen that.
     Finished,
+    /// The host ended while it worked.
+    Cut,
     #[serde(other)]
     Unknown,
 }
@@ -582,6 +598,9 @@ pub struct Waits {
     pub request: Option<RequestId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<QuestionId>,
+    /// Of what was cut short: what [`Call::Continue`] names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunId>,
     #[serde(default)]
     pub what: String,
     /// The beginning of what it is about. All of it is where it is asked, and is answered there.
@@ -1522,6 +1541,27 @@ pub enum Call {
     /// A person puts it away: the agent hears that nobody answered.
     #[serde(rename = "question.dismiss")]
     QuestionDismiss { session: SessionId, question: QuestionId },
+    /// An agent whose last run was cut short goes on. Refused unless `run` is that run and nothing of
+    /// it runs. Answers with [`Continued`].
+    #[serde(rename = "agent.continue")]
+    Continue {
+        session: SessionId,
+        agent: AgentId,
+        run: RunId,
+        /// As [`Call::Prompt`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+        /// Its program cannot take up what was said before: it begins again, with what its person
+        /// said last.
+        #[serde(default, skip_serializing_if = "not")]
+        anew: bool,
+    },
+    /// Whether the computer is kept awake while agents work, and when its person wants that. Answers
+    /// with [`Awake`].
+    #[serde(rename = "awake.look")]
+    AwakeLook {},
+    #[serde(rename = "awake.set")]
+    AwakeSet { stay: StayAwake },
     /// A person has seen what an agent came to.
     #[serde(rename = "agent.seen")]
     Seen { session: SessionId, agent: AgentId },
@@ -2011,6 +2051,7 @@ pub const KNOWN: &[&str] = &[
     "agent.changed",
     "agent.state",
     "run.started",
+    "run.stopping",
     "run.ended",
     "item.started",
     "item.delta",

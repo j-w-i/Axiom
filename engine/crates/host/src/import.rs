@@ -250,7 +250,7 @@ fn events(told: Told, setup: &Setup, mut from: BroughtIn, program: &str) -> Vec<
         }
         let r = run.get_or_insert_with(|| {
             let r = RunId::new();
-            all.push((at, Body::RunStarted { run: r.clone(), agent: agent.clone() }));
+            all.push((at, Body::RunStarted { run: r.clone(), agent: agent.clone(), why: None }));
             r
         });
         let (kind, name, text, outcome) = match p.what {

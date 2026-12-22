@@ -1,4 +1,4 @@
-# NNNN Who gives work sees it and can call it back
+# 0030 Who gives work sees it and can call it back
 **Decision** (2026-12-22, on 0024). Axiom's tool `agent` has `stop {name}`: it ends the run its caller began by telling or starting that agent, and by the existing path what that one began (SI-24). `list` says of each agent whether it is at work, waits for a person, waits for agents it gave work, has finished, was stopped, failed and why, or was never spoken to, and since when. `wait` returns when one of those waited for has waited five seconds for a person.
 
 **Nobody is asked about a stop.** It takes away what the caller was allowed to give, and allows nothing (SI-1, SI-2). It is on the audit record before it is done, with who asked (SI-23), and the stopped agent's transcript says who stopped it.

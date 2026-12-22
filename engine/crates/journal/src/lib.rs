@@ -131,6 +131,33 @@ pub struct Unseen {
     pub at: u64,
 }
 
+/// The kind of what was cut short by the end of the host. The first line of its words is the run.
+pub const CUT: &str = "cut";
+/// Why a run ended that was on when its host ended.
+pub const HOST_ENDED: &str = "the host ended meanwhile";
+/// What is said of it to its person.
+pub const WORKED: &str = "The host ended while it worked.";
+/// Why one ended whose session could not be written any more, and is opened again.
+const NOT_WRITTEN: &str = "what it did could not be put in the journal any more";
+
+/// The end of what a session has open.
+struct Ending {
+    last: u64,
+    events: Vec<Event>,
+    /// Runs nobody had asked to stop, whose they are, and what is said of it.
+    cut: Vec<(AgentId, RunId, &'static str)>,
+}
+
+/// What an agent did last, as its session has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastRun {
+    pub run: RunId,
+    /// None: it is on.
+    pub outcome: Option<Outcome>,
+    /// What a person said to it last, in this run or before.
+    pub prompt: Option<String>,
+}
+
 /// How much a commit must survive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Durability {
@@ -146,6 +173,7 @@ pub fn durability(b: &Body) -> Durability {
         | Body::SessionTitled { .. }
         | Body::AgentAdded { .. }
         | Body::RunStarted { .. }
+        | Body::RunStopping { .. }
         | Body::ItemStarted { kind: ItemKind::Prompt | ItemKind::Tool, .. }
         | Body::RequestOpened { .. }
         | Body::RequestClosed { .. }
@@ -408,12 +436,21 @@ impl Journal {
         Ok((n, failed))
     }
 
-    /// Ends what is open in one session. The caller knows that nothing runs in it.
+    /// Ends what is open in one session. The caller knows that nothing runs in it. What was cut short
+    /// waits for its person from the same commit on.
     fn recover_session(&mut self, id: &SessionId, at: u64) -> Result<()> {
-        match ending(&self.db, id, at)? {
-            Some((_, events)) => self.append(id, &events),
-            None => Ok(()),
-        }
+        let Some(e) = ending(&self.db, id, at, HOST_ENDED)? else { return Ok(()) };
+        self.commit(Durability::Intent, |j| {
+            j.append_in(id, &e.events)?;
+            let mut put = j.db.prepare_cached(
+                "insert or replace into unseen(session, agent, kind, words, at) values(?,?,?,?,?)",
+            )?;
+            for (agent, run, words) in &e.cut {
+                let words = format!("{run}\n{words}");
+                put.execute(params![id.0, agent.0, CUT, words, as_i64(at)])?;
+            }
+            Ok(())
+        })
     }
 
     /// Keeps how an agent is set up.
@@ -719,7 +756,46 @@ impl Reader {
     /// Where a session's history ends, and the events that would end what is open in it. `None` if
     /// there is no such session.
     pub fn ending(&self, id: &SessionId, at: u64) -> Result<Option<(u64, Vec<Event>)>> {
-        ending(&self.db, id, at)
+        Ok(ending(&self.db, id, at, NOT_WRITTEN)?.map(|e| (e.last, e.events)))
+    }
+    /// The last run of an agent. Reads back from the end, as far as it must.
+    pub fn last_run(&self, id: &SessionId, agent: &AgentId) -> Result<Option<LastRun>> {
+        let mut q = self.db.prepare_cached(
+            "select seq, body from event where session=? and delta_of is null order by seq desc",
+        )?;
+        let mut rows = q.query([&id.0])?;
+        let (mut last, mut ends) = (None::<LastRun>, Vec::new());
+        while let Some(r) = rows.next()? {
+            let text = r.get_ref(1)?.as_str().unwrap_or_default();
+            // Most of a session is neither, and need not be understood.
+            if !["\"run.", "\"prompt\""].iter().any(|t| text.contains(t)) {
+                continue;
+            }
+            match (decode(text), &mut last) {
+                (Some(Body::RunEnded { run, outcome, .. }), None) => ends.push((run, outcome)),
+                (Some(Body::RunStarted { run, agent: a, .. }), None) if a == *agent => {
+                    let outcome = ends.iter().find(|e| e.0 == run).map(|e| e.1);
+                    // What began it follows it.
+                    let prompt = said_after(&self.db, id, as_u64(r.get(0)?), &run)?;
+                    let found = prompt.is_some();
+                    last = Some(LastRun { run, outcome, prompt });
+                    if found {
+                        break;
+                    }
+                }
+                (
+                    Some(Body::ItemStarted {
+                        item, agent: a, kind: ItemKind::Prompt, name, ..
+                    }),
+                    Some(l),
+                ) if a == *agent && name.is_empty() => {
+                    l.prompt = text_of(&self.db, id, as_u64(r.get(0)?), &item)?;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        Ok(last)
     }
     /// The agents of a session, with how they are set up.
     pub fn agents(&self, id: &SessionId) -> Result<Vec<(AgentId, String)>> {
@@ -863,18 +939,63 @@ fn decode(text: &str) -> Option<Body> {
     Some(b)
 }
 
-fn ending(db: &Connection, id: &SessionId, at: u64) -> Result<Option<(u64, Vec<Event>)>> {
+/// What a person said last in a run that began at `seq`.
+fn said_after(db: &Connection, id: &SessionId, seq: u64, run: &RunId) -> Result<Option<String>> {
+    let mut q = db.prepare_cached(
+        "select seq, body from event where session=? and seq>? and delta_of is null order by seq",
+    )?;
+    let mut rows = q.query(params![id.0, as_i64(seq)])?;
+    let mut last = None;
+    while let Some(r) = rows.next()? {
+        let text = r.get_ref(1)?.as_str().unwrap_or_default();
+        if !text.contains("\"prompt\"") {
+            continue;
+        }
+        if let Some(Body::ItemStarted { item, run: of, kind: ItemKind::Prompt, name, .. }) =
+            decode(text)
+            && of == *run
+            && name.is_empty()
+        {
+            last = Some((as_u64(r.get(0)?), item));
+        }
+    }
+    last.map_or(Ok(None), |(seq, item)| text_of(db, id, seq, &item))
+}
+
+/// The text of an item that began at `seq` and has ended.
+fn text_of(db: &Connection, id: &SessionId, seq: u64, item: &ItemId) -> Result<Option<String>> {
+    let mut q = db.prepare_cached(
+        "select body from event where session=? and seq>? and delta_of is null order by seq",
+    )?;
+    let mut rows = q.query(params![id.0, as_i64(seq)])?;
+    while let Some(r) = rows.next()? {
+        let body = r.get_ref(0)?.as_str().unwrap_or_default();
+        if body.contains(&item.0)
+            && let Some(Body::ItemEnded { item: i, text, .. }) = decode(body)
+            && i == *item
+        {
+            return Ok(Some(text));
+        }
+    }
+    Ok(None)
+}
+
+/// `why`: of the runs that are open.
+fn ending(db: &Connection, id: &SessionId, at: u64, why: &str) -> Result<Option<Ending>> {
     let Some(last) = session(db, id)?.map(|s| s.last_seq) else {
         return Ok(None);
     };
-    let open: Vec<(i64, String)> = {
+    let open: Vec<(i64, String, i64)> = {
         let mut q =
-            db.prepare_cached("select kind, id from open where session=? order by kind, seq")?;
-        let rows = q.query_map([&id.0], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            db.prepare_cached("select kind, id, seq from open where session=? order by kind, seq")?;
+        let rows = q.query_map([&id.0], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         rows.collect::<std::result::Result<_, _>>()?
     };
-    let mut out = Vec::new();
-    for (kind, it) in open {
+    let working: Vec<String> = open.iter().filter(|o| o.0 == AGENT).map(|o| o.1.clone()).collect();
+    let mut events = Vec::new();
+    // Whose runs were on, and whose questions.
+    let (mut runs, mut asked) = (Vec::new(), Vec::new());
+    for (kind, it, seq) in open {
         let body = match kind {
             ITEM => Body::ItemEnded {
                 text: text_so_far(db, id, &it)?,
@@ -883,13 +1004,31 @@ fn ending(db: &Connection, id: &SessionId, at: u64) -> Result<Option<(u64, Vec<E
                 result: None,
                 result_cut: 0,
             },
-            REQUEST => Body::RequestClosed { request: RequestId(it), answer: "expired".into() },
-            RUN => Body::RunEnded {
-                run: RunId(it),
-                outcome: Outcome::Interrupted,
-                error: None,
-                limit: None,
-            },
+            REQUEST => {
+                if let Some(Body::RequestOpened { agent, .. }) = at_seq(db, id, seq)? {
+                    asked.push(agent);
+                }
+                Body::RequestClosed { request: RequestId(it), answer: "expired".into() }
+            }
+            RUN => {
+                let run = RunId(it);
+                match at_seq(db, id, seq)? {
+                    // A stop had been asked for: whatever became of it, it is stopped.
+                    Some(Body::RunStopping { .. }) => Body::RunEnded {
+                        run,
+                        outcome: Outcome::Cancelled,
+                        error: None,
+                        limit: None,
+                    },
+                    began => {
+                        if let Some(Body::RunStarted { agent, .. }) = began {
+                            runs.push((agent, run.clone()));
+                        }
+                        let error = Some(why.to_owned());
+                        Body::RunEnded { run, outcome: Outcome::Interrupted, error, limit: None }
+                    }
+                }
+            }
             AGENT => Body::AgentState { agent: AgentId(it), state: AgentState::Paused },
             QUESTION => Body::QuestionClosed {
                 question: QuestionId(it),
@@ -898,9 +1037,36 @@ fn ending(db: &Connection, id: &SessionId, at: u64) -> Result<Option<(u64, Vec<E
             },
             k => return Err(Error::Damaged(format!("an open thing of kind {k}"))),
         };
-        out.push(Event { seq: last + 1 + out.len() as u64, at, body });
+        events.push(Event { seq: last + 1 + events.len() as u64, at, body });
     }
-    Ok(Some((last, out)))
+    let mut cut = Vec::new();
+    for (agent, run) in runs {
+        // One that is not set up (a replay's) cannot go on.
+        let mut q = db.prepare_cached("select 1 from agent where session=? and id=?")?;
+        if !q.exists(params![id.0, agent.0])? {
+            continue;
+        }
+        // Of one whose teller was at work too, the teller is told when it goes on; and if that was
+        // stopped, so is this.
+        let mut q = db.prepare_cached("select parent from owed where session=? and run=?")?;
+        let tellers = q.query_map(params![id.0, run.0], |r| r.get(0))?;
+        let tellers = tellers.collect::<std::result::Result<Vec<String>, _>>()?;
+        if !tellers.iter().any(|t| working.contains(t)) {
+            let words = match asked.contains(&agent) {
+                true => "What it asked can no longer be answered.",
+                false => WORKED,
+            };
+            cut.push((agent, run, words));
+        }
+    }
+    Ok(Some(Ending { last, events, cut }))
+}
+
+/// One event, if it can be read.
+fn at_seq(db: &Connection, id: &SessionId, seq: i64) -> Result<Option<Body>> {
+    let mut q = db.prepare_cached("select body from event where session=? and seq=?")?;
+    let text: Option<String> = q.query_row(params![id.0, seq], |r| r.get(0)).optional()?;
+    Ok(text.and_then(|t| decode(&t)))
 }
 
 /// Stands where a part of an unfinished item's text cannot be read.
@@ -965,6 +1131,12 @@ fn track(db: &Connection, id: &SessionId, seq: u64, body: &Body) -> Result<()> {
         Body::RunEnded { run, .. } => (RUN, &run.0, false),
         Body::AgentState { agent, state } => {
             (AGENT, &agent.0, matches!(state, AgentState::Running | AgentState::Asking))
+        }
+        // Where it stands says that a stop was asked for.
+        Body::RunStopping { run } => {
+            db.prepare_cached("update open set seq=? where session=? and kind=? and id=?")?
+                .execute(params![as_i64(seq), id.0, RUN, run.0])?;
+            return Ok(());
         }
         _ => return Ok(()),
     };
@@ -1066,7 +1238,8 @@ mod tests {
                 },
                 Intent,
             ),
-            (Body::RunStarted { run: r.clone(), agent: a.clone() }, Intent),
+            (Body::RunStarted { run: r.clone(), agent: a.clone(), why: None }, Intent),
+            (Body::RunStopping { run: r.clone() }, Intent),
             (item(ItemKind::Prompt), Intent),
             (item(ItemKind::Tool), Intent),
             (item(ItemKind::Prose), Stream),

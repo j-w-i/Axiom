@@ -4,6 +4,7 @@
 
 #include "drop.h"
 #include "flutter/generated_plugin_registrant.h"
+#include "notices.h"
 
 struct _MyApplication {
   GtkApplication parent_instance;
@@ -62,6 +63,7 @@ static void my_application_activate(GApplication* application) {
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
   drop_register(view);
+  notices_register(view);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

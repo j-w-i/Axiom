@@ -43,7 +43,7 @@ jiff.workspace = true
 # A person's terminals are kept as screens in the host, so that no program's bytes reach the client
 # (decision 0022, T42). MIT.
 vt100 = "0.18"
-# What a link says is read by the same rules as browsers have (decision NNNN-git-links); reqwest has
+# What a link says is read by the same rules as browsers have (decision 0028); reqwest has
 # the crate in the tree anyway. MIT or Apache-2.0.
 url = "2"
 

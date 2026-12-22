@@ -1,4 +1,4 @@
-# NNNN Limits of plans: the account's, as its program says them
+# 0029 Limits of plans: the account's, as its program says them
 **Decision.** How much of a plan is used is a state of the account, by the harness and the connection, and no event of a conversation. The host keeps the last word
 of each window with its age (`quota.json`, beside the journal), tells every window of the client when it changes, and shows it over Accounts (`docs/design/system.md`, 9c). It comes only from what a program
 says while it runs for its person: Claude Code's `rate_limit_event`; Codex's `account/rateLimits/updated`, and `account/rateLimits/read`, asked once of a program that has just begun a thread. No program is started

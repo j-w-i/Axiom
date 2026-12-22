@@ -6,6 +6,9 @@ import 'tokens.dart';
 
 enum Look { system, light, dark }
 
+/// How a person is told of something outside the window.
+enum Tell { off, quiet, sound }
+
 /// What a person chose about the window.
 @immutable
 class Prefs {
@@ -26,6 +29,9 @@ class Prefs {
     this.diffSpace = true,
     this.diffWrap = false,
     this.keys = const Keymap(),
+    this.tellNeeds = Tell.quiet,
+    this.tellDone = Tell.off,
+    this.tellNames = false,
   });
 
   /// Whatever is not known is as it comes: an older or a newer Axiom may have written it.
@@ -58,6 +64,9 @@ class Prefs {
       diffSpace: j['diffSpace'] is! bool || j['diffSpace'] as bool,
       diffWrap: j['diffWrap'] is bool && j['diffWrap'] as bool,
       keys: Keymap.decode(j['keys']),
+      tellNeeds: of(Tell.values, j['tellNeeds'], Tell.quiet),
+      tellDone: of(Tell.values, j['tellDone'], Tell.off),
+      tellNames: j['tellNames'] is bool && j['tellNames'] as bool,
     );
   }
 
@@ -106,6 +115,11 @@ class Prefs {
   /// Which keys do what.
   final Keymap keys;
 
+  /// Outside the window: that an agent needs them, that one has finished, and whether a session is
+  /// named by its title there, which often begins as what was asked.
+  final Tell tellNeeds, tellDone;
+  final bool tellNames;
+
   /// One has been chosen.
   Prefs using(String model) =>
       copyWith(used: [model, ...used.where((m) => m != model)].take(lately).toList());
@@ -134,6 +148,9 @@ class Prefs {
     bool? diffSpace,
     bool? diffWrap,
     Keymap? keys,
+    Tell? tellNeeds,
+    Tell? tellDone,
+    bool? tellNames,
   }) => Prefs(
     look: look ?? this.look,
     text: text ?? this.text,
@@ -151,6 +168,9 @@ class Prefs {
     diffSpace: diffSpace ?? this.diffSpace,
     diffWrap: diffWrap ?? this.diffWrap,
     keys: keys ?? this.keys,
+    tellNeeds: tellNeeds ?? this.tellNeeds,
+    tellDone: tellDone ?? this.tellDone,
+    tellNames: tellNames ?? this.tellNames,
   );
 
   /// The next one up or down, as far as there is one.
@@ -176,6 +196,9 @@ class Prefs {
     'diffSpace': diffSpace,
     'diffWrap': diffWrap,
     if (keys != const Keymap()) 'keys': keys.encode(),
+    'tellNeeds': tellNeeds.name,
+    'tellDone': tellDone.name,
+    'tellNames': tellNames,
   };
 
   @override
@@ -196,7 +219,10 @@ class Prefs {
       other.diffSide == diffSide &&
       other.diffSpace == diffSpace &&
       other.diffWrap == diffWrap &&
-      other.keys == keys;
+      other.keys == keys &&
+      other.tellNeeds == tellNeeds &&
+      other.tellDone == tellDone &&
+      other.tellNames == tellNames;
   @override
   int get hashCode => Object.hash(
     look,
@@ -215,6 +241,9 @@ class Prefs {
     diffSpace,
     diffWrap,
     keys,
+    tellNeeds,
+    tellDone,
+    tellNames,
   );
 }
 

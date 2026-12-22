@@ -243,6 +243,7 @@ impl Body {
             | Body::AgentState { .. }
             | Body::AgentContext { .. }
             | Body::RunStarted { .. }
+            | Body::RunStopping { .. }
             | Body::PromptWaits { .. }
             | Body::PromptHeard { .. }
             | Body::PromptTaken { .. }

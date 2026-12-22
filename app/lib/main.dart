@@ -9,6 +9,7 @@ import 'shell/drafts_file.dart';
 import 'shell/drop.dart';
 import 'shell/prefs.dart';
 import 'shell/shell.dart';
+import 'shell/told.dart';
 import 'ui/surface.dart';
 
 Future<void> main() async {
@@ -32,6 +33,7 @@ Future<void> main() async {
         titleInset: Platform.isMacOS ? 72 : 0,
         drags: SystemDrags(),
         kept: DraftsFile('${paths.data}/drafts.json'),
+        notices: SystemNotices(),
       ),
     ),
   );
