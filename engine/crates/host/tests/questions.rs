@@ -74,7 +74,9 @@ impl T {
         self.log.iter().filter_map(of).collect()
     }
     async fn until_closed(&mut self, q: &Q) -> Closed {
+        let since = std::time::Instant::now();
         while self.closed(q).is_empty() {
+            assert!(since.elapsed() < Duration::from_secs(20), "it stays open");
             self.hear_for(Duration::from_millis(50)).await;
         }
         self.closed(q)[0].0
