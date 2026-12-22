@@ -455,6 +455,7 @@ fn main() -> Result<(), serde_json::Error> {
                     path: "a.rs".into(),
                     what: "changed".into(),
                     digest: Some("d1".into()),
+                    kept: Some("it is protected".into()),
                 }],
                 diff: "--- a.rs\n+++ a.rs\n".into(),
                 whole: false,

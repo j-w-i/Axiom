@@ -322,10 +322,11 @@ void main() {
     expect(sc.text, '\$ red\n');
     final ch = Changes.decode(result(17)! as Json);
     expect(
-      [ch.branch, ch.files.single.digest, ch.repositories, ch.upstream],
+      [ch.branch, ch.files.single.digest, ch.files.single.kept, ch.repositories, ch.upstream],
       [
         'topic',
         'd1',
+        'it is protected',
         ['', 'api'],
         'origin/topic',
       ],

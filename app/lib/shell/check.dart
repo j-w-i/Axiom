@@ -70,6 +70,55 @@ class Work {
     ];
   }();
 
+  /// Of [diff], what is about [files]: nothing of any other, nor of one whose name is not read.
+  static String only(String diff, Set<String> files) {
+    final out = StringBuffer();
+    final part = <String>[];
+    var olds = 0, news = 0, header = false;
+    String? from, to;
+    void end() {
+      if (files.contains(to)) out.writeAll(part.map((l) => '$l\n'));
+      part.clear();
+      from = to = null;
+    }
+
+    String name(String l) => l.endsWith('\t') ? l.substring(4, l.length - 1) : l.substring(4);
+    for (final l in diff.split('\n')) {
+      if (olds > 0 || news > 0) {
+        part.add(l);
+        switch (l.isEmpty ? ' ' : l[0]) {
+          case '+':
+            news--;
+          case '-':
+            olds--;
+          case ' ':
+            olds--;
+            news--;
+        }
+        continue;
+      }
+      final hunk = _hunk.firstMatch(l);
+      if (hunk != null) {
+        olds = int.parse(hunk[1] ?? '1');
+        news = int.parse(hunk[2] ?? '1');
+        header = false;
+      } else if (l.startsWith('diff ') || l.startsWith('--- ') && !header) {
+        end();
+        header = true;
+      }
+      if (hunk == null && l.startsWith('--- ')) {
+        from = name(l);
+      } else if (hunk == null && l.startsWith('+++ ')) {
+        to = name(l) == '/dev/null' ? from : name(l);
+      }
+      part.add(l);
+    }
+    end();
+    return out.toString();
+  }
+
+  static final _hunk = RegExp(r'^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@');
+
   static const _begins = 'Check of agent ', _changed = 'What it changed, as a unified diff';
 
   /// What the one that checks is told. What is quoted is indented: nothing in it can end the

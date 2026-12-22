@@ -206,7 +206,10 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         a.id,
         a.name,
         Work.toldTo(a),
-        [for (final f in c.files) ?f.diff].join('\n'),
+        [
+          for (final f in c.files)
+            if (f.kept == null) ?f.diff,
+        ].join('\n'),
         [for (final f in c.files) f.path],
         whole: c.whole,
         apart: true,
@@ -220,7 +223,11 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         a.id,
         a.name,
         Work.toldTo(a),
-        c.diff,
+        // What is protected or kept from agents goes to no model: it is named.
+        Work.only(c.diff, {
+          for (final f in c.files)
+            if (f.kept == null) f.path,
+        }),
         [for (final f in c.files) f.path],
         repository: now.shown ?? '',
         whole: c.whole,

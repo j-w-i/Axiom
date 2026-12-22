@@ -147,6 +147,7 @@ class Changes {
             (f! as Json)['path']! as String,
             (f as Json)['what']! as String,
             digest: f['digest'] as String?,
+            kept: f['kept'] as String?,
           ),
       ],
       diff = j['diff']! as String,
@@ -278,11 +279,14 @@ class Suggested {
 }
 
 class Changed {
-  const Changed(this.path, this.what, {this.digest});
+  const Changed(this.path, this.what, {this.digest, this.kept});
   final String path, what;
 
   /// Of what is there now; none if there is nothing, or it is too large to commit from here.
   final String? digest;
+
+  /// Why what is in it is given to no model, if it is not.
+  final String? kept;
 }
 
 /// A file of a folder, for its person to read.
@@ -719,6 +723,7 @@ class CopyFile extends Changed {
     super.path,
     super.what, {
     super.digest,
+    super.kept,
     this.run = false,
     this.there,
     this.diff,
@@ -737,7 +742,12 @@ class CopyFile extends Changed {
       never = j['never'] as String?,
       runs = j['runs'] as bool? ?? false,
       others = [for (final o in j['others'] as List<Object?>? ?? const []) o! as String],
-      super(j['path']! as String, j['what']! as String, digest: j['digest'] as String?);
+      super(
+        j['path']! as String,
+        j['what']! as String,
+        digest: j['digest'] as String?,
+        kept: j['kept'] as String?,
+      );
 
   /// What the folder has now; null if it has none. The copy's is [digest].
   final String? there;

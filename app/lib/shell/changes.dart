@@ -1499,8 +1499,6 @@ class _CopyViewState extends State<CopyView>
                       label: 'Update from folder',
                       onPressed: quiet ? null : () => unawaited(_renew()),
                     ),
-                    if (widget.onCheck case final f? when files.isNotEmpty)
-                      AxButton(label: 'Have it checked', onPressed: f),
                   ],
                 ),
                 if (files.isNotEmpty)
@@ -1542,6 +1540,8 @@ class _CopyViewState extends State<CopyView>
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (widget.onCheck case final f? when files.isNotEmpty)
+              AxButton(label: 'Have it checked', tone: AxTone.quiet, size: 26, onPressed: f),
             if (files.isNotEmpty) ...[
               findKey,
               DiffMenu(

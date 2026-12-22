@@ -3,6 +3,7 @@ import 'package:axiom/host/session_model.dart';
 import 'package:axiom/patterns/transcript_parts.dart';
 import 'package:axiom/shell/changes.dart';
 import 'package:axiom/shell/check.dart';
+import 'package:axiom/shell/shell.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -129,6 +130,46 @@ void main() {
     });
   });
 
+  test('only what is about the files that may be sent is', () {
+    const sly =
+        'diff --git .envrc .envrc\nindex 1..2 100644\n--- .envrc\n+++ .envrc\n@@ -1,2 +1,3 @@\n x\n--- a.txt\n+++ a.txt\n+KEY=1\n'
+        'diff --git a.txt a.txt\n--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-x\n+y\n'
+        'diff --git b.png b.png\nBinary files differ\n'
+        'diff --git gone gone\ndeleted file mode 100644\n--- gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-KEY=2\n'
+        '--- new b.txt\n+++ new b.txt\t\n@@ -0,0 +1 @@\n+n\n--- "q\\t"\n+++ "q\\t"\n@@ -0,0 +1 @@\n+KEY=3\n';
+    final all = readDiffs(sly).map((f) => f.path);
+    expect(all, ['.envrc', 'a.txt', 'gone', 'new b.txt', '"q\\t"']);
+    final some = Work.only(sly, {'a.txt', 'new b.txt', 'b.png', 'q\t'});
+    expect(readDiffs(some).map((f) => f.path), ['a.txt', 'new b.txt']);
+    expect(some, isNot(contains('KEY')));
+    expect(readDiffs(some).first.lines, readDiffs(sly)[1].lines);
+    expect(Work.only(diff, {'lib/cache.dart', 'lib/other.dart'}).trim(), diff.trim());
+  });
+
+  testWidgets('what is protected is named and not sent', (t) async {
+    final s = await changed(
+      t,
+      Changes(
+        repository: true,
+        branch: 'main',
+        files: [
+          changes.files.first,
+          const Changed('lib/other.dart', 'changed', digest: 'd2', kept: 'it is protected'),
+        ],
+        diff: diff,
+        repositories: const [''],
+        shown: '',
+      ),
+      set: (s) => s.harnesses = const [dsh, claude],
+    );
+    await press(t, find.text('Have it checked'));
+    expect(find.textContaining('Of 1 file only the name is sent.'), findsOneWidget);
+    await press(t, find.bySemanticsLabel('Start the check'));
+    final told = s.calls.firstWhere((c) => c.first == 'prompt').last! as String;
+    expect(told, contains('Changed too, and not in the diff: lib/other.dart.'));
+    expect(told, isNot(contains('+y')));
+  });
+
   group('what was found', () {
     final files = readDiffs(diff);
     List<(String, String, String)> read(String s) => [
@@ -243,6 +284,68 @@ void main() {
     await press(t, find.bySemanticsLabel('Cancel'));
     await press(t, find.bySemanticsLabel(RegExp('^Add an agent')).first);
     expect(t.widget<EditableText>(field('Task')).controller.text, 'Write the tests.');
+  });
+
+  testWidgets('the work in a copy is what is in the copy', (t) async {
+    var n = 0;
+    Event e(Body b) => Event(++n, n, b);
+    final m = SessionModel('s')
+      ..apply([
+        e(const SessionCreated('Fix the cache', '/w')),
+        e(const AgentAdded('a', 'Lead', x, null, access: Access.ask, apart: true)),
+        e(const RunStarted('r', 'a')),
+        e(const ItemStarted('p', 'r', 'a', ItemKind.prompt, '', null)),
+        e(const ItemEnded('p', Outcome.completed, 'Make the cache forget.', null)),
+        e(const RunEnded('r', Outcome.completed, null)),
+        e(const AgentStateChanged('a', AgentPhase.done)),
+      ]);
+    final s = Asked()
+      ..current = m
+      ..connections = const [key]
+      ..harnesses = const [dsh, claude]
+      ..copy = const CopyChanges(
+        made: true,
+        files: [
+          CopyFile(
+            'a.txt',
+            'changed',
+            digest: 'd1',
+            diff: '--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-x\n+y\n',
+          ),
+          CopyFile(
+            '.envrc',
+            'new',
+            digest: 'd2',
+            kept: 'it is protected',
+            diff: '--- .envrc\n+++ .envrc\n@@ -0,0 +1 @@\n+KEY\n',
+          ),
+        ],
+      );
+    addTearDown(s.dispose);
+    await mount(t, Shell(s), size: const Size(1179, 900), dpr: 1);
+    if (find.byType(CopyView).evaluate().isEmpty) {
+      await press(t, find.bySemanticsLabel(RegExp('^(Show|Hide) the panel')));
+    }
+    await settled(t);
+    await snap(t, 'check-copy');
+    await press(t, find.text('Have it checked'));
+    await press(t, find.bySemanticsLabel('Start the check'));
+    final told = s.calls.firstWhere((c) => c.first == 'prompt').last! as String;
+    expect(told, contains('It worked in a copy of the folder'));
+    expect(told, contains('    +y\n'));
+    expect(told, contains('Changed too, and not in the diff: .envrc.'));
+    expect(told, isNot(contains('KEY')));
+    // What is found stands beside the copy as well.
+    checks(m, told, answer: 'a.txt:1: why y?');
+    await press(
+      t,
+      find.bySemanticsLabel('Cancel').hitTestable().evaluate().isEmpty
+          ? find.bySemanticsLabel(RegExp('^Lead')).first
+          : find.bySemanticsLabel('Cancel'),
+    );
+    await settled(t);
+    expect(find.text('1 remark by Reviewer'), findsOneWidget);
+    expect(find.text('Reviewer, on line 1'), findsOneWidget);
   });
 
   testWidgets('nothing that has changed cannot be checked', (t) async {

@@ -758,6 +758,9 @@ pub struct Changed {
     /// it is too large to be committed from here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
+    /// Why what is in it is given to no model: it is protected, or kept from agents. A person sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
 }
 
 /// What an agent has changed in its own copy of the folder.
@@ -813,6 +816,9 @@ pub struct CopyFile {
     /// Why it is never brought in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub never: Option<String>,
+    /// Why what is in it is given to no other model, as of what has changed in the folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
     /// It runs when someone builds, tests or installs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub runs: bool,
