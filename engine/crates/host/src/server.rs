@@ -768,6 +768,7 @@ async fn requests(st: &Arc<State>, mut r: Reading, out: &Arc<Outbox>, stranger: 
                             _place = Some(place);
                             peer = Some(grant);
                             stranger = None;
+                            r.lines.set_limit(crate::mcp::LINE);
                             out.answer(req.id, Ok(json!({ "tools": tools_of() })));
                         }
                         (None, _) => {

@@ -1261,3 +1261,20 @@ async fn one_that_was_added_and_not_told_can_be_told() {
     assert!(used[1].0.contains("there is an agent named Helper: tell it"), "{used:?}");
     assert_eq!(added(&t.log).len(), 2);
 }
+
+/// What one may tell another is as long as it says: longer than what a stranger may say to the host.
+#[tokio::test]
+async fn a_long_task_is_told_whole() {
+    let mut t = T::new().await;
+    let long = format!("{}the end", "word ".repeat(12_000));
+    let over = "x".repeat(65 * 1024);
+    let lead =
+        t.agent("Lead", &acp(&turn(&[tell("Looker", &long), wait(), tell("Looker", &over)]))).await;
+    let looker = t.agent("Looker", &acp(&turn(&[words("read")]))).await;
+    let run = t.prompt(&lead, "go").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let used = lead.used();
+    assert!(used[0].1, "{}", used[0].0);
+    assert_eq!(looker.told("word the end"), 1);
+    assert!(used[2].0.contains("the text is longer than 65536 bytes"), "{}", used[2].0);
+}
