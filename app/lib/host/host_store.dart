@@ -7,6 +7,7 @@ import 'package:flutter/scheduler.dart';
 import 'deed.dart';
 import 'link.dart';
 import 'proto.dart';
+import 'schedule.dart';
 import 'session_model.dart';
 
 /// Where the host keeps its files. Mirrors `paths.rs`.
@@ -211,6 +212,7 @@ class HostStore extends ChangeNotifier {
     notifyListeners();
     // Nothing depends on it, and it may be slow.
     unawaited(_status(link));
+    unawaited(loadSchedules().catchError((_) {}));
   }
 
   /// The journal is checked in the background after the host starts, so this is asked again.
@@ -271,6 +273,12 @@ class HostStore extends ChangeNotifier {
         if (_disposed) return;
         needs = [for (final j in r! as List<Object?>) Waits.decode(j! as Json)];
         notifyListeners();
+        // What a schedule has begun asks before anybody has heard of its session.
+        if (needs.any((w) => !sessions.any((s) => s.id == w.session))) {
+          unawaited(refresh().catchError((_) {}));
+        } else if (schedules.isNotEmpty) {
+          unawaited(loadSchedules().catchError((_) {}));
+        }
       } while (_needsAgain);
     } on Object {
       // It is asked for again with the next connection, or the next change.
@@ -330,6 +338,40 @@ class HostStore extends ChangeNotifier {
   Future<void> forgetFolder(String id) async {
     await _live.call('folder.remove', {'id': id});
     await loadFolders();
+  }
+
+  /// What the host starts at a time (decision 0027), as they were made.
+  List<ScheduleInfo> schedules = const [];
+
+  Future<void> loadSchedules() async {
+    final r = await _live.call('schedule.list');
+    if (_disposed) return;
+    schedules = [for (final j in r! as List<Object?>) ScheduleInfo.decode(j! as Json)];
+    notifyListeners();
+  }
+
+  /// Says all of a schedule; without [id], adds one.
+  Future<void> setSchedule(Schedule what, {String? id, bool on = true}) async {
+    await _live.call('schedule.set', {'id': ?id, ...what.encode(), 'on': on});
+    await loadSchedules();
+  }
+
+  Future<void> turnSchedule(String id, bool on) async {
+    await _live.call('schedule.turn', {'id': id, 'on': on});
+    await loadSchedules();
+  }
+
+  /// Starts it now. The session it began.
+  Future<String> runSchedule(String id) async {
+    // What works in a copy has that made first.
+    final r = await _live.call('schedule.run', {'id': id}, _long);
+    await refresh().catchError((Object _) {});
+    return (r! as Json)['session']! as String;
+  }
+
+  Future<void> removeSchedule(String id) async {
+    await _live.call('schedule.remove', {'id': id});
+    await loadSchedules();
   }
 
   /// What the host can run agents with beside itself; found without running any of it.

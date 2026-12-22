@@ -6,7 +6,7 @@ use axiom_journal::FRAMES;
 use axiom_proto::{Limit, Unit, limits as wire};
 use axiom_tools::copy;
 
-use crate::{agents, connections, delegated, peers, server};
+use crate::{agents, connections, delegated, peers, schedules, server};
 
 /// Of an installed program that is an agent.
 pub fn program() -> axiom_harness::Limits {
@@ -36,13 +36,14 @@ pub fn kept() -> Vec<Limit> {
     let bytes = |of: &str, what: &str, most: u64| one(of, what, most, Unit::Bytes);
     let time = |of: &str, what: &str, most: Duration| one(of, what, most.as_secs(), Unit::Seconds);
     let none = |l: Limit, there: bool| Limit { most: l.most.filter(|_| there), ..l };
-    let (p, a, s, f, h, t) = (
+    let (p, a, s, f, h, t, c) = (
         "An installed program's agent",
         "Agents together",
         "What is said and kept",
         "Files",
         "The host",
         "Short texts",
+        "Schedules",
     );
     vec![
         none(
@@ -81,6 +82,9 @@ pub fn kept() -> Vec<Limit> {
         one(t, "Tokens the model may answer with", u64::from(TEXT_OUTPUT), Unit::Count),
         bytes(t, "The answer that is kept", TEXT_ANSWER as u64),
         time(t, "How long it may take to answer", TEXT_TIME),
+        n(c, "Schedules", schedules::MOST),
+        n(c, "The last starts of one that are kept", schedules::PAST),
+        time(c, "How late one is still started after the host was away", schedules::LATE),
     ]
 }
 
@@ -116,6 +120,9 @@ mod tests {
             ("Tokens the model", u64::from(TEXT_OUTPUT)),
             ("The answer that is kept", TEXT_ANSWER as u64),
             ("may take to answer", TEXT_TIME.as_secs()),
+            ("Schedules", schedules::MOST as u64),
+            ("last starts of one", schedules::PAST as u64),
+            ("How late", schedules::LATE.as_secs()),
         ] {
             let of: Vec<_> = all.iter().filter(|l| l.what.contains(what)).collect();
             assert_eq!(of.iter().map(|l| l.most).collect::<Vec<_>>(), [Some(most)], "{what}");

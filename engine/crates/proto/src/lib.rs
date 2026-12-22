@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod limits;
+mod schedules;
 pub mod script;
+
+pub use schedules::*;
 
 /// Raised when a change would be misread by the other side.
 pub const PROTOCOL: u32 = 1;
@@ -1509,6 +1512,29 @@ pub enum Call {
     /// Forgets what is kept of a folder. Its sessions stay.
     #[serde(rename = "folder.remove")]
     FolderRemove { id: String },
+    /// What is started at a time (decision 0027): an array of [`ScheduleInfo`], as they were made.
+    #[serde(rename = "schedule.list")]
+    Schedules {},
+    /// Says all of a schedule; without `id`, adds one. It is checked as `agent.add` is. Answers with
+    /// the [`ScheduleInfo`]. What it starts is asked about as anything a person starts.
+    #[serde(rename = "schedule.set")]
+    ScheduleSet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(flatten)]
+        what: Schedule,
+        #[serde(default = "yes")]
+        on: bool,
+    },
+    /// Turns it on, from now, or off. What it has started goes on.
+    #[serde(rename = "schedule.turn")]
+    ScheduleTurn { id: String, on: bool },
+    /// Starts it now, also while it is off. Its times stay as they are. Answers with the session.
+    #[serde(rename = "schedule.run")]
+    ScheduleRun { id: String },
+    /// Forgets it. The sessions it has started stay.
+    #[serde(rename = "schedule.remove")]
+    ScheduleRemove { id: String },
     /// Opens a terminal of the person's own in a session's folder (decision 0022); `command` is typed
     /// into it, as a folder's command. Answers with its id.
     #[serde(rename = "terminal.open")]
@@ -1664,6 +1690,9 @@ pub struct ModelList {
     /// When it was said. 0: it is from its documentation.
     pub at: u64,
     pub models: Vec<ModelInfo>,
+}
+fn yes() -> bool {
+    true
 }
 fn one() -> f64 {
     1.0

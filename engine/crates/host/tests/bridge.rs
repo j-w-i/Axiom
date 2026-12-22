@@ -317,6 +317,9 @@ async fn its_key_opens_one_tool_and_dies_with_it() {
         Call::SessionList { limit: 1, offset: 0 },
         Call::Shutdown { force: true },
         Call::Connections {},
+        // No agent makes itself a next time (decision 0027).
+        Call::Schedules {},
+        Call::ScheduleRun { id: "k_1".into() },
         Call::Cancel { session: t.s.clone(), run: run.clone() },
         Call::Follow { session: t.s.clone(), after: 0 },
         Call::Audit { after: 0, limit: 1, session: None, before: None },

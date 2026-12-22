@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:axiom/host/link.dart';
 import 'package:axiom/host/proto.dart';
+import 'package:axiom/host/schedule.dart';
 import 'package:axiom/host/session_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -75,7 +76,7 @@ void main() {
     expect([s.id, s.lastSeq, s.running], ['s_1', 3, true]);
     expect((messages[3] as Failed).code, 'not_found');
     expect((messages[4] as Fault).words, 'cannot be read');
-    expect((messages.last as FolderOpened).path, '/w');
+    expect(messages.whereType<FolderOpened>().single.path, '/w');
     final status = (messages[5] as Answered).result! as Json;
     expect([status['damaged'], (status['faults']! as List<Object?>).length], ['why', 1]);
     final cut = (messages[6] as Events).events;
@@ -201,6 +202,29 @@ void main() {
     expect(suggested.left, [
       (path: '.envrc', why: 'it is protected: a shell runs what is written there'),
     ]);
+    final all = [for (final k in result(40)! as List<Object?>) ScheduleInfo.decode(k! as Json)];
+    final k = all.first, w = k.what;
+    expect([k.id, k.on, k.stopped, k.next], ['k_1', true, null, 1798016400000]);
+    expect(
+      [w.name, w.workspace, w.access, w.trust, w.apart, w.text, w.execution.connection],
+      ['Morning review', '/w', Access.ask, true, true, 'Look at what came in.', 'c_1'],
+    );
+    expect((w.when as OnDays).days, [1, 2, 3, 4, 5]);
+    final turn = k.past.first;
+    expect(
+      [turn.at, turn.began, turn.came, turn.session, turn.agent, turn.outcome, turn.words],
+      [1797930000000, 1797937200000, Came.started, 's_1', 'a_1', Outcome.failed, 'why'],
+    );
+    expect([turn.before, k.past.last.came, k.past.last.outcome], [2, Came.skipped, null]);
+    expect(all[1].stopped, 'It failed 3 times in a row.');
+    expect((all[1].what.when as OnceAt).day, '2026-12-24');
+    expect((all[2].what.when as EveryMinutes).minutes, 120);
+    // As it is said to the host it is what the host says.
+    for (final (i, k) in all.indexed) {
+      final said = (result(40)! as List<Object?>)[i]! as Json;
+      final sent = k.what.encode();
+      expect(sent, {for (final f in sent.keys) f: said[f]});
+    }
     final b = BrowserInfo.decode((result(20)! as List<Object?>).single! as Json);
     expect(
       [b.session, b.agent, b.url, b.title, b.person],

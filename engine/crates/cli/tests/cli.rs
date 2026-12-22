@@ -438,4 +438,45 @@ mod scripted {
         let o = f.run(&["say", "--wait", &s, v["agent"].as_str().unwrap(), "go"]);
         assert_eq!(o.status.code(), Some(3), "{}", String::from_utf8_lossy(&o.stderr));
     }
+
+    /// What starts at a time (decision 0027), from a terminal.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_schedule_is_made_run_and_removed() {
+        let t = asked(&acp(&[]), false).await;
+        let at = t.f.dir.path().join("w").to_str().unwrap().to_owned();
+        let list = || -> Vec<Value> {
+            serde_json::from_slice(&t.f.run(&["--json", "schedule"]).stdout).unwrap()
+        };
+        let add = ["schedule", "add", "Review", &at, "weekdays 09:00", "ask", "hello"];
+        // Refused as an agent is: its folder's own settings are not allowed to take effect.
+        let out = t.f.run(&[&add[..], &["--harness", "goose"]].concat());
+        assert!(clean(&out.stderr).contains("may take effect"));
+        for wrong in [
+            &["schedule", "add", "Review", &at, "nine", "ask", "hello", "--harness", "goose"][..],
+            &["schedule", "add", "Review", "/no/such", "09:00", "ask", "hello"],
+            &["schedule", "add", "Review", &at, "09:00", "ask", "hello", "--model"],
+            &["schedule", "add", "Review", &at, "09:00", "all", "hello"],
+            &["schedule", "run", "k_none"],
+            &["schedule", "off"],
+        ] {
+            assert!(!t.f.run(wrong).status.success(), "{wrong:?}");
+        }
+        assert!(list().is_empty());
+        let out = t.f.run(&[&add[..], &["--harness", "goose", "--trust"]].concat());
+        assert!(out.status.success(), "{}", clean(&out.stderr));
+        let one = list().remove(0);
+        assert_eq!(one["when"], json!({"kind": "daily", "minute": 540, "days": [1, 2, 3, 4, 5]}));
+        assert!(one["on"] == true && one["next"].is_u64());
+        let id = one["id"].as_str().unwrap();
+        assert!(t.f.run(&["schedule", "off", id]).status.success());
+        assert!(list()[0]["on"] == false && list()[0].get("next").is_none());
+        // Now, by hand: it waits for its person, as `axiom waiting` says.
+        let run: Value = serde_json::from_slice(&t.f.run(&["schedule", "run", id]).stdout).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !clean(&t.f.run(&["waiting"]).stdout).contains(run["session"].as_str().unwrap()) {
+            assert!(std::time::Instant::now() < until);
+        }
+        assert!(t.f.run(&["schedule", "remove", id]).status.success());
+        assert!(list().is_empty());
+    }
 }
