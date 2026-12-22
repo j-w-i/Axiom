@@ -353,6 +353,26 @@ void main() {
       expect(field('About line 12'), findsOneWidget);
     });
 
+    testWidgets('are read again when their file is not in the list any more', (t) async {
+      final s = await opened(t);
+      await press(t, number('41'));
+      await t.enterText(field('About line 41'), 'too far');
+      // It was committed meanwhile.
+      s.now = const Changes(repository: true, branch: 'main', repositories: [''], shown: '');
+      await t.widget<ChangesView>(find.byType(ChangesView)).changes.look();
+      await settled(t);
+      FocusManager.instance.primaryFocus?.unfocus();
+      await press(t, find.text('1 comment with this message'));
+      await press(t, find.bySemanticsLabel('Review'));
+      await settled(t);
+      expect(field('About line 41').hitTestable(), findsOneWidget);
+      expect(find.text('lib/cache.dart is not in this list'), findsOneWidget);
+      expect(draftOf(t).remarks.wanted, isNull);
+      expect(t.widget<EditableText>(field('About line 41')).focusNode.hasFocus, isTrue);
+      await press(t, find.bySemanticsLabel('Remove'));
+      expect(find.textContaining('is not in this list'), findsNothing);
+    });
+
     testWidgets('stay on the side they began on', (t) async {
       await opened(t, prefs: const Prefs(diffSide: true), size: const Size(1500, 900));
       final was = number('11').first, now = number('11').last;
