@@ -620,12 +620,12 @@ void main() {
       await store.open(id);
       await until(() => store.current?.agents[agent]?.waits.length == 1);
       expect(a().named, contains('k2'));
-      // Said again under its name it is not said again.
-      await store.prompt(id, agent, 'Two.', key: 'k2');
       final two = a().waits.single.item.id;
       await store.sayNow(id, agent, two);
       await allow();
       await until(() => a().ended == Outcome.completed && a().waits.isEmpty);
+      // Said again under its name it is not said again.
+      await store.prompt(id, agent, 'Two.', key: 'k2');
       await expectLater(
         store.takeBack(id, agent, two),
         throwsA(isA<Failed>().having((e) => e.code, 'code', 'heard')),
