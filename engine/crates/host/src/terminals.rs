@@ -6,12 +6,16 @@ use std::{
     collections::BTreeMap,
     io::{Read, Write},
     num::NonZeroU16,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc,
+    },
     time::Duration,
 };
 
 use axiom_policy::{PersonsOwn, Place, Unsandboxed};
-use axiom_proto::{ErrorCode, Screen, SessionId, Span, TerminalInfo, WireError};
+use axiom_proto::{ErrorCode, Screen, SessionId, Span, TerminalInfo, WireError, terminal::Mouse};
 use axiom_spawn::{Contain, Env, Job};
 use tokio::sync::watch;
 
@@ -27,11 +31,18 @@ const TITLE: usize = 200;
 const WAIT: Duration = Duration::from_secs(10);
 /// Of what is typed at once.
 const INPUT: usize = 64 * 1024;
+/// How often something may be typed that the program has not read yet.
+const UNREAD: usize = 64;
 const SIZE: std::ops::RangeInclusive<u16> = 2..=1000;
+
+/// Answers to a program's questions that wait to be typed, at most; the rest are dropped.
+const ANSWERS: usize = 64;
 
 #[derive(Default)]
 struct Said {
     title: String,
+    /// To be typed once the screen is let go.
+    answers: Vec<String>,
 }
 
 impl vt100::Callbacks for Said {
@@ -43,6 +54,35 @@ impl vt100::Callbacks for Said {
             .collect();
         self.title = t;
     }
+
+    /// Four questions have an answer, and it is made of numbers of the host's own: a program that
+    /// asks where the cursor is waits for it. Nothing it wrote is ever said back to it (T42): not its
+    /// title, not the clipboard, not what is on the screen.
+    fn unhandled_csi(
+        &mut self,
+        s: &mut vt100::Screen,
+        i1: Option<u8>,
+        i2: Option<u8>,
+        params: &[&[u16]],
+        c: char,
+    ) {
+        let first = params.first().and_then(|p| p.first()).copied().unwrap_or(0);
+        if i2.is_some() || params.len() > 1 || self.answers.len() >= ANSWERS {
+            return;
+        }
+        let answer = match (i1, first, c) {
+            (None, 5, 'n') => "\x1b[0n".to_owned(),
+            (None, 6, 'n') => {
+                let ((r, c), cols) = (s.cursor_position(), s.size().1.get());
+                format!("\x1b[{};{}R", r + 1, (c + 1).min(cols))
+            }
+            // A VT220 with colours; its version is none of the program's business.
+            (None, 0, 'c') => "\x1b[?62;22c".to_owned(),
+            (Some(b'>'), 0, 'c') => "\x1b[>1;0;0c".to_owned(),
+            _ => return,
+        };
+        self.answers.push(answer);
+    }
 }
 
 struct Term {
@@ -51,10 +91,14 @@ struct Term {
     /// Told, it ends with all it runs.
     stop: watch::Sender<bool>,
     pty: axiom_spawn::Pty,
-    input: Mutex<std::fs::File>,
+    /// What is typed waits here: a program that does not read holds up nobody but itself.
+    input: mpsc::SyncSender<String>,
+    /// It is closed: what waits is not typed any more.
+    closed: Arc<AtomicBool>,
     screen: Mutex<vt100::Parser<Said>>,
     version: watch::Sender<u64>,
-    ended: Mutex<Option<String>>,
+    /// When, and how.
+    ended: Mutex<Option<(std::time::Instant, String)>>,
 }
 
 #[derive(Default)]
@@ -149,7 +193,7 @@ impl Terminals {
                 session: t.session.clone(),
                 title: t.title(),
                 busy: t.busy(),
-                ended: lock(&t.ended).clone(),
+                ended: t.how_ended(),
             })
             .collect()
     }
@@ -170,14 +214,7 @@ impl Terminals {
         if command.as_ref().is_some_and(|c| c.len() > INPUT || c.contains('\0')) {
             return Err(bad("that command cannot be typed"));
         }
-        {
-            let mut all = lock(&self.all);
-            // Those that have ended give their room up.
-            all.retain(|_, t| lock(&t.ended).is_none());
-            if all.len() >= MOST {
-                return Err(bad(format!("there are {MOST} terminals; close one")));
-            }
-        }
+        self.make_room()?;
         let job = Job {
             program: match program {
                 Some(p) => p,
@@ -193,14 +230,30 @@ impl Terminals {
             .map_err(|e| bad(format!("the terminal could not be opened: {e}")))?;
         let shell = running.id().unwrap_or(0);
         let mut reader = pty.reader().map_err(|e| bad(e.to_string()))?;
-        let input = pty.writer().map_err(|e| bad(e.to_string()))?;
+        let mut writer = pty.writer().map_err(|e| bad(e.to_string()))?;
         let (stop, mut stopped) = watch::channel(false);
+        let (input, typed) = mpsc::sync_channel::<String>(UNREAD);
+        let closed = Arc::new(AtomicBool::new(false));
+        // It waits for as long as the program does not read, and ends with the terminal: then nobody
+        // has the other end, and what it writes fails.
+        let over = closed.clone();
+        std::thread::Builder::new()
+            .name(format!("typed-{shell}"))
+            .spawn(move || {
+                for text in typed {
+                    if over.load(Relaxed) || writer.write_all(text.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| bad(format!("the terminal could not be opened: {e}")))?;
         let t = Arc::new(Term {
             session,
             shell,
             stop,
             pty,
-            input: Mutex::new(input),
+            input,
+            closed: closed.clone(),
             screen: Mutex::new(vt100::Parser::new_with_callbacks(r, c, BACK, Said::default())),
             version: watch::Sender::new(1),
             ended: Mutex::new(None),
@@ -215,7 +268,15 @@ impl Terminals {
                 match reader.read(&mut b) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        lock(&r.screen).process(&b[..n]);
+                        let answers = {
+                            let mut s = lock(&r.screen);
+                            s.process(&b[..n]);
+                            std::mem::take(&mut s.callbacks_mut().answers)
+                        };
+                        for a in answers {
+                            // It does not read: it has no use for an answer either.
+                            let _ = r.input.try_send(a);
+                        }
                         r.version.send_modify(|v| *v += 1);
                     }
                 }
@@ -239,13 +300,30 @@ impl Terminals {
                 },
                 None => "ended".into(),
             };
-            *lock(&w.ended) = Some(words);
+            *lock(&w.ended) = Some((std::time::Instant::now(), words));
             w.version.send_modify(|v| *v += 1);
         });
         if let Some(c) = command {
             t.type_in(&format!("{c}\r"))?;
         }
         Ok(id)
+    }
+
+    /// Room for one more. Those that have ended are kept to be read, and give it up, the first that
+    /// ended first.
+    fn make_room(&self) -> Result<(), WireError> {
+        let mut all = lock(&self.all);
+        while all.len() >= MOST {
+            let first = all
+                .iter()
+                .filter_map(|(id, t)| lock(&t.ended).as_ref().map(|e| (e.0, id.clone())))
+                .min();
+            let Some((_, id)) = first else {
+                return Err(bad(format!("there are {MOST} terminals; close one")));
+            };
+            all.remove(&id);
+        }
+        Ok(())
     }
 
     pub fn input(&self, id: &str, text: &str) -> Result<(), WireError> {
@@ -284,7 +362,7 @@ impl Terminals {
         if t.busy() && !force && lock(&t.ended).is_none() {
             return Err(WireError::new(ErrorCode::Busy, format!("{} still runs in it", t.title())));
         }
-        let _ = t.stop.send(true);
+        t.over();
         lock(&self.all).remove(id);
         Ok(())
     }
@@ -293,7 +371,7 @@ impl Terminals {
     pub fn end(&self) {
         let all = std::mem::take(&mut *lock(&self.all));
         for t in all.values() {
-            let _ = t.stop.send(true);
+            t.over();
         }
     }
 }
@@ -303,8 +381,23 @@ impl Term {
         if lock(&self.ended).is_some() {
             return Err(bad("the terminal has ended"));
         }
-        let mut w = lock(&self.input);
-        w.write_all(text.as_bytes()).and_then(|()| w.flush()).map_err(|e| bad(e.to_string()))
+        self.input.try_send(text.to_owned()).map_err(|e| match e {
+            mpsc::TrySendError::Full(_) => WireError::new(
+                ErrorCode::Busy,
+                "what runs in the terminal does not read what is typed",
+            ),
+            mpsc::TrySendError::Disconnected(_) => bad("the terminal has ended"),
+        })
+    }
+
+    /// It ends, with all that runs in it and what was still to be typed.
+    fn over(&self) {
+        self.closed.store(true, Relaxed);
+        let _ = self.stop.send(true);
+    }
+
+    fn how_ended(&self) -> Option<String> {
+        lock(&self.ended).as_ref().map(|e| e.1.clone())
     }
 
     fn busy(&self) -> bool {
@@ -326,7 +419,7 @@ impl Term {
         let s = p.screen();
         let back = s.scrollback();
         let (r, c) = s.cursor_position();
-        let ended = lock(&self.ended).clone();
+        let ended = self.how_ended();
         Screen {
             terminal: id.to_owned(),
             version,
@@ -342,7 +435,55 @@ impl Term {
             most_back: u32::try_from(s.scrollback_len()).unwrap_or(u32::MAX),
             app_cursor: s.application_cursor(),
             bracketed: s.bracketed_paste(),
+            alternate: s.alternate_screen(),
+            mouse: match s.mouse_protocol_mode() {
+                vt100::MouseProtocolMode::None => Mouse::None,
+                vt100::MouseProtocolMode::Press => Mouse::Press,
+                vt100::MouseProtocolMode::PressRelease => Mouse::Release,
+                vt100::MouseProtocolMode::ButtonMotion => Mouse::Drag,
+                vt100::MouseProtocolMode::AnyMotion => Mouse::Motion,
+            },
+            sgr: s.mouse_protocol_encoding() == vt100::MouseProtocolEncoding::Sgr,
             ended,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asked(bytes: &str) -> Vec<String> {
+        let (r, c) = size(10, 20).expect("a size");
+        let mut p = vt100::Parser::new_with_callbacks(r, c, BACK, Said::default());
+        p.process(bytes.as_bytes());
+        std::mem::take(&mut p.callbacks_mut().answers)
+    }
+
+    #[test]
+    fn four_questions_are_answered_and_no_other() {
+        assert_eq!(asked("\x1b[3;5H\x1b[6n"), ["\x1b[3;5R"]);
+        // At the end of a row the cursor stands on the last column still.
+        assert_eq!(asked("12345678901234567890\x1b[6n"), ["\x1b[1;20R"]);
+        assert_eq!(asked("\x1b[5n"), ["\x1b[0n"]);
+        assert_eq!(asked("\x1b[c\x1b[0c"), ["\x1b[?62;22c", "\x1b[?62;22c"]);
+        assert_eq!(asked("\x1b[>c"), ["\x1b[>1;0;0c"]);
+        for no in [
+            "\x1b]2;rm -rf x\x07\x1b[21t",
+            "\x1b]52;c;?\x07",
+            "\x1b]10;?\x07",
+            "\x1b[?6n",
+            "\x1b[7n",
+            "\x1b[1c",
+            "\x1b[=c",
+            "\x1b[>q",
+            "\x1b[?u",
+            "\x1b[18t",
+            "\x1bP$qm\x1b\\",
+            "\x1b[5;1n",
+        ] {
+            assert!(asked(no).is_empty(), "{no:?}: {:?}", asked(no));
+        }
+        assert_eq!(asked(&"\x1b[6n".repeat(1000)).len(), ANSWERS);
     }
 }

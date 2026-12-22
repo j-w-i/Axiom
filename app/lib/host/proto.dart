@@ -5,8 +5,10 @@ library;
 import 'earlier.dart';
 import 'filled.dart';
 import 'limits.dart';
+import 'terminal_modes.dart';
 
 export 'limits.dart';
+export 'terminal_modes.dart';
 
 part 'prompts.dart';
 
@@ -121,6 +123,7 @@ class Changes {
     this.diff = '',
     this.whole = true,
     this.repositories = const [],
+    this.shown,
     this.upstream,
     this.ahead,
     this.behind,
@@ -146,6 +149,7 @@ class Changes {
       repositories = [
         for (final r in j['repositories'] as List<Object?>? ?? const []) r! as String,
       ],
+      shown = j['shown'] as String?,
       upstream = j['upstream'] as String?,
       ahead = j['ahead'] as int?,
       behind = j['behind'] as int?,
@@ -161,6 +165,9 @@ class Changes {
 
   /// The repositories in the folder: `''` is its own.
   final List<String> repositories;
+
+  /// Which of them this is of.
+  final String? shown;
 
   /// What the branch follows, and how far apart they were at the last fetch.
   final String? upstream;
@@ -607,6 +614,9 @@ class Screen {
     this.mostBack = 0,
     this.appCursor = false,
     this.bracketed = false,
+    this.alternate = false,
+    this.mouse = Mouse.none,
+    this.sgr = false,
     this.ended,
   });
   Screen.decode(Json j)
@@ -626,6 +636,9 @@ class Screen {
       mostBack = j['most_back'] as int? ?? 0,
       appCursor = j['app_cursor'] == true,
       bracketed = j['bracketed'] == true,
+      alternate = j['alternate'] == true,
+      mouse = Mouse.of(j['mouse']),
+      sgr = j['sgr'] == true,
       ended = j['ended'] as String?;
   final String terminal, title;
   final int version, cols, back, mostBack;
@@ -636,6 +649,13 @@ class Screen {
 
   /// Arrow keys as an application has them; pasted text marked.
   final bool appCursor, bracketed;
+
+  /// A program has the whole screen: there is nothing to scroll back through.
+  final bool alternate;
+
+  /// What the program wants to be told of the mouse; and whether without a limit of columns.
+  final Mouse mouse;
+  final bool sgr;
   final String? ended;
 
   /// Its text, a line for each row.

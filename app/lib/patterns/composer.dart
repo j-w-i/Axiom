@@ -269,7 +269,7 @@ class _ComposerState extends State<Composer> {
                     const SizedBox(width: 4),
                     // A click meant to send does not stop, nor the other way round.
                     Settle(
-                      stamp: (widget.onStop == null, empty),
+                      stamp: (widget.onStop == null, empty && !(widget.ready ?? false)),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -284,9 +284,9 @@ class _ComposerState extends State<Composer> {
                               size: 30,
                               onPressed: stop,
                             ),
-                            if (!empty) const SizedBox(width: 6),
+                            if (!empty || (widget.ready ?? false)) const SizedBox(width: 6),
                           ],
-                          if (!empty || widget.onStop == null)
+                          if (!empty || widget.onStop == null || (widget.ready ?? false))
                             AxButton.icon(
                               widget.sign,
                               key: const ValueKey('send'),

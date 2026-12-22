@@ -4,6 +4,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:axiom/host/earlier.dart';
+import 'package:axiom/host/git.dart';
 import 'package:axiom/host/link.dart';
 import 'package:axiom/host/proto.dart';
 import 'package:axiom/host/schedule.dart';
@@ -208,6 +209,7 @@ void main() {
     final sc = Screen.decode(result(16)! as Json);
     expect([sc.terminal, sc.version, sc.cols, sc.cursor, sc.title], ['t_1', 7, 80, (0, 5), 'T']);
     expect([sc.back, sc.mostBack, sc.appCursor, sc.bracketed, sc.ended], [3, 40, true, true, null]);
+    expect([sc.alternate, sc.mouse, sc.sgr], [true, Mouse.drag, true]);
     expect(sc.text, '\$ red\n');
     final ch = Changes.decode(result(17)! as Json);
     expect(
@@ -223,6 +225,14 @@ void main() {
       [ch.ahead, ch.behind, ch.against, ch.defaultBranch, ch.hooks],
       [2, 1, 'main', 'main', true],
     );
+    expect(ch.shown, 'api');
+    final branches = [for (final b in result(130)! as List<Object?>) Branch.decode(b! as Json)];
+    expect(
+      [for (final b in branches) (b.name, b.remote, b.current, b.upstream, b.at)],
+      [('main', false, true, 'origin/main', 1764547200), ('origin/topic', true, false, null, 0)],
+    );
+    final out = Switched.decode(result(131)! as Json);
+    expect([out.branch, out.said], ['topic', 'topic is new, from origin/topic']);
     expect([ch.remote, ch.remoteUrl, ch.whole], ['origin', 'git@example.com:a/b.git', false]);
     final shown = CommitShown.decode(result(18)! as Json);
     expect(

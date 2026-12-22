@@ -376,6 +376,53 @@ void main() {
     });
   });
 
+  testWidgets('a branch is chosen and made, and a link is weighed, by the host itself', (t) async {
+    // Git runs in a sandbox, and there is none there yet.
+    if (Platform.isWindows) return;
+    await t.runAsync(() async {
+      // Not in the system's temporary folder, which is another one in the sandbox on Linux.
+      final work = Directory('build/e2e')..createSync(recursive: true);
+      final w = work.absolute.createTempSync('w');
+      addTearDown(() => w.deleteSync(recursive: true));
+      void git(List<String> args) {
+        final r = Process.runSync('git', [
+          for (final c in ['user.name=t', 'user.email=t@example.com', 'commit.gpgsign=false']) ...[
+            '-c',
+            c,
+          ],
+          ...args,
+        ], workingDirectory: w.path);
+        expect(r.exitCode, 0, reason: '$args: ${r.stderr}');
+      }
+
+      git(['init', '-q', '-b', 'main']);
+      File('${w.path}/a.txt').writeAsStringSync('one\n');
+      git(['add', '-A']);
+      git(['commit', '-q', '-m', 'first']);
+      final store = HostStore(paths: paths, binary: hostBinary, spawn: false);
+      await store.start();
+      final id = await store.create('S', workspace: w.path);
+      final made = await store.switchBranch(id, 'topic', create: true);
+      expect([made.branch, made.said], ['topic', 'topic is new, from what was out']);
+      final c = await store.changes(id);
+      expect([c.branch, c.shown], ['topic', '']);
+      final all = await store.gitBranches(id);
+      expect({for (final b in all) (b.name, b.current)}, {('topic', true), ('main', false)});
+      expect((await store.switchBranch(id, 'main')).said, 'main is out');
+      await expectLater(store.switchBranch(id, '-f'), throwsA(isA<Failed>()));
+      await expectLater(
+        store.fetch(id),
+        throwsA(isA<Failed>().having((e) => e.message, 'why', contains('no remote'))),
+      );
+      // As a window it is heard, and refused for what it is. Nothing is opened.
+      await expectLater(
+        store.openLink(id, 'file:///etc/passwd'),
+        throwsA(isA<Failed>().having((e) => e.message, 'why', contains('only http and https'))),
+      );
+      store.dispose();
+    });
+  });
+
   testWidgets('an agent works, asks, and is answered, all the way to a file', (t) async {
     await t.runAsync(() async {
       // A provider that would answer, to see that nobody asks it.

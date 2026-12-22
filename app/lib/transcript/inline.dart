@@ -8,6 +8,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import '../ui/tokens.dart';
+import 'links.dart';
 import 'markdown.dart';
 import 'safe_text.dart';
 
@@ -295,18 +296,85 @@ List<InlineRun> inlineRuns(String source) {
   return (url, end + 1);
 }
 
-/// [onLink] is asked, never bypassed: a person sees the address before anything opens it.
+/// [onLink] is asked, never bypassed: a person sees the address before anything opens it. With
+/// [links] they are taken there, and one that leads nowhere is words, with where it says it leads.
 TextSpan inlineSpan(
   String source,
   TextStyle base,
   TextStyle code,
   AxColors c, {
   void Function(String url)? onLink,
+  LinkScope? links,
   List<GestureRecognizer>? recognizers,
-}) => TextSpan(
-  style: base,
-  children: [for (final r in inlineRuns(source)) _span(r, code, c, onLink, recognizers)],
-);
+}) {
+  final runs = inlineRuns(source);
+  if (links == null || recognizers == null) {
+    return TextSpan(
+      style: base,
+      children: [for (final r in runs) _span(r, code, c, onLink, recognizers)],
+    );
+  }
+  final out = <InlineSpan>[];
+  for (final (words, url, all) in linkedRuns(runs)) {
+    final link = url == null ? null : linkOf(url, words, root: links.root);
+    void Function()? press({required bool asks, required Rect? Function() at}) => link == null
+        ? null
+        : () {
+            if (at() case final r?) links.onLink(link, r, asks: asks);
+          };
+    for (final r in all) {
+      Offset? where;
+      Rect? at() => where == null ? null : (where! - const Offset(8, 10)) & const Size(16, 20);
+      TapGestureRecognizer? tap;
+      if (link != null) {
+        tap = TapGestureRecognizer()
+          ..onTapDown = ((d) => where = d.globalPosition)
+          ..onTap = press(asks: false, at: at);
+        if (link is WebLink) {
+          tap
+            ..onSecondaryTapDown = ((d) => where = d.globalPosition)
+            ..onSecondaryTap = press(asks: true, at: at);
+        }
+        recognizers.add(tap);
+      }
+      // What opens nothing does not look as if it did.
+      final shown = link == null && r.url != null ? (InlineRun(r.text, r.style)) : r;
+      out.add(_drawn(shown, code, c, tap, links: link != null));
+    }
+    // Where it says it leads can be read, if that is more than a place on the page.
+    if (link == null && url != null && url.contains(':') && !words.contains(url)) {
+      out.add(
+        TextSpan(
+          text: ' (${oneLine(literal(url), 300)})',
+          style: TextStyle(color: c.ink3),
+        ),
+      );
+    }
+  }
+  return TextSpan(style: base, children: out);
+}
+
+/// The runs, those of one link together: its words, where it leads, and its runs. A path that is
+/// written as code is one too.
+Iterable<(String, String?, List<InlineRun>)> linkedRuns(List<InlineRun> runs) sync* {
+  for (var i = 0; i < runs.length; i++) {
+    final r = runs[i];
+    if (r.url == null) {
+      yield (r.text, r.code && pathOf(r.text) ? r.text : null, [r]);
+      continue;
+    }
+    var k = i + 1;
+    while (k < runs.length && identical(runs[k].url, r.url)) {
+      k++;
+    }
+    final all = runs.sublist(i, k);
+    yield (all.map((x) => x.text).join(), r.url, all);
+    i = k - 1;
+  }
+}
+
+/// Whether it reads as the path of a file, also as a whole one.
+bool pathOf(String s) => pathIn(s) != null || (s.startsWith('/') && pathIn(s.substring(1)) != null);
 
 /// A path as agents write it, with a line after a colon or `#L`: `src/a.rs:42`, `lib/x.dart#L7`.
 /// Only what has a name with an extension, and more than one letter on one side of its dot, so that
@@ -328,17 +396,27 @@ TextSpan _span(
   List<GestureRecognizer>? recognizers,
 ) {
   final to = r.url ?? (r.code && onLink != null && pathIn(r.text) != null ? r.text : null);
+  TapGestureRecognizer? tap;
+  if (to != null && onLink != null && recognizers != null) {
+    tap = TapGestureRecognizer()..onTap = () => onLink(to);
+    recognizers.add(tap);
+  }
+  return _drawn(r, code, c, tap, links: to != null);
+}
+
+/// [links]: it is heard as a link, and with [tap] it is one under the hand.
+TextSpan _drawn(
+  InlineRun r,
+  TextStyle code,
+  AxColors c,
+  GestureRecognizer? tap, {
+  required bool links,
+}) {
   return TextSpan(
     text: r.text,
-    recognizer: to == null || onLink == null || recognizers == null
-        ? null
-        : (() {
-            final t = TapGestureRecognizer()..onTap = () => onLink(to);
-            recognizers.add(t);
-            return t;
-          })(),
-    mouseCursor: to == null || onLink == null ? null : SystemMouseCursors.click,
-    semanticsLabel: to == null ? null : '${r.text}, link',
+    recognizer: tap,
+    mouseCursor: tap == null ? null : SystemMouseCursors.click,
+    semanticsLabel: links ? '${r.text}, link' : null,
     style: (r.code ? code : const TextStyle()).copyWith(
       fontVariations: r.strong && !r.code ? const [FontVariation('wght', 640)] : null,
       fontStyle: r.em ? FontStyle.italic : null,

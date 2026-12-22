@@ -321,10 +321,14 @@ class AxMenu<T> extends StatelessWidget {
     super.key,
     this.value,
     this.label = 'Menu',
+    this.takes = true,
   });
   final List<AxMenuItem<T>> items;
   final T? value;
   final String label;
+
+  /// It has the keyboard when it comes. Not where a field over it has.
+  final bool takes;
   final ValueChanged<T> onChosen;
   @override
   Widget build(BuildContext context) => AxNarrow<T>(
@@ -338,7 +342,7 @@ class AxMenu<T> extends StatelessWidget {
         value: value,
         label: label,
         onChosen: onChosen,
-        take: items.length <= AxNarrow.most,
+        take: takes && items.length <= AxNarrow.most,
       ),
     ),
   );

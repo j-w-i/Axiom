@@ -7,12 +7,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod filled;
+pub mod git;
 mod import;
 pub mod limits;
 mod prompts;
 mod quota;
 mod schedules;
 pub mod script;
+pub mod terminal;
 
 pub use filled::{Filled, PROMPT};
 pub use import::*;
@@ -580,6 +582,9 @@ pub struct Changes {
     /// The repositories in the folder: `""` is the folder's own, others are paths below it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<String>,
+    /// Which of them this is of: the one that was asked for, or that was taken where none was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
     /// The branch it follows, and how far it is ahead and behind as git knew at the last fetch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream: Option<String>,
@@ -1043,6 +1048,15 @@ pub struct Screen {
     pub app_cursor: bool,
     #[serde(default, skip_serializing_if = "not")]
     pub bracketed: bool,
+    /// A program has the whole screen, and there is nothing to scroll back through.
+    #[serde(default, skip_serializing_if = "not")]
+    pub alternate: bool,
+    /// What the program wants to be told of the mouse, and whether in the form that has no limit of
+    /// columns (SGR).
+    #[serde(default, skip_serializing_if = "terminal::Mouse::none")]
+    pub mouse: terminal::Mouse,
+    #[serde(default, skip_serializing_if = "not")]
+    pub sgr: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<String>,
 }
@@ -1327,7 +1341,30 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repository: Option<String>,
     },
-    /// The branches there are, its own and the remotes': an array of names.
+    /// Has another branch out, by its name or a remote's (`origin/x`: then one of its own name is
+    /// made from it), or a new one with `create`, from what is out or from `from`. Never with force:
+    /// refused if changes would be lost, a protected name would change, or an agent is at work in
+    /// the folder. Answers with a [`git::Switched`].
+    #[serde(rename = "git.switch")]
+    GitSwitch {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<String>,
+        branch: String,
+        #[serde(default, skip_serializing_if = "not")]
+        create: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
+    /// Asks the remote what it has now, and changes nothing of the folder or of any branch here.
+    #[serde(rename = "git.fetch")]
+    GitFetch {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<String>,
+    },
+    /// The branches there are, its own first and then the remotes', the latest first: an array of
+    /// [`git::Branch`].
     #[serde(rename = "git.branches")]
     GitBranches {
         session: SessionId,
@@ -1551,6 +1588,11 @@ pub enum Call {
         agent: Option<AgentId>,
         path: String,
     },
+    /// Opens an address in the person's browser: `http` and `https` only, after they were shown all
+    /// of it and pressed for it. Only a client with a window may say so. Answers with the `host`
+    /// that is asked, as browsers spell it.
+    #[serde(rename = "link.open")]
+    LinkOpen { session: SessionId, url: String },
     /// The person's editors that were found: an array of [`EditorInfo`].
     #[serde(rename = "editor.list")]
     Editors {},

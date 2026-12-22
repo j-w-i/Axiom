@@ -30,48 +30,102 @@ String? keyBytes(KeyEvent e, {bool appCursor = false}) {
   if (e is KeyUpEvent) return null;
   final k = HardwareKeyboard.instance;
   final key = e.logicalKey;
-  final arrow = appCursor ? '\x1bO' : '\x1b[';
+  final (shift, alt, control) = (k.isShiftPressed, k.isAltPressed, k.isControlPressed);
+  // Command is the window's.
+  if (k.isMetaPressed) return null;
+  // How xterm says which are held; 1: none.
+  final held = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (control ? 4 : 0);
+  String letter(String l, {bool app = false}) =>
+      held > 1 ? '\x1b[1;$held$l' : '${app ? '\x1bO' : '\x1b['}$l';
+  String number(int n) => held > 1 ? '\x1b[$n;$held~' : '\x1b[$n~';
   switch (key) {
     case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter:
       return '\r';
     case LogicalKeyboardKey.backspace:
-      return k.isAltPressed ? '\x1b\x7f' : '\x7f';
+      return alt ? '\x1b\x7f' : '\x7f';
     case LogicalKeyboardKey.tab:
-      return k.isShiftPressed ? '\x1b[Z' : '\t';
+      return control ? null : (shift ? '\x1b[Z' : '\t');
     case LogicalKeyboardKey.escape:
       return '\x1b';
     case LogicalKeyboardKey.arrowUp:
-      return '${arrow}A';
+      return letter('A', app: appCursor);
     case LogicalKeyboardKey.arrowDown:
-      return '${arrow}B';
+      return letter('B', app: appCursor);
+    // A word on, as shells have it.
     case LogicalKeyboardKey.arrowRight:
-      return k.isAltPressed ? '\x1bf' : '${arrow}C';
+      return held == 3 ? '\x1bf' : letter('C', app: appCursor);
     case LogicalKeyboardKey.arrowLeft:
-      return k.isAltPressed ? '\x1bb' : '${arrow}D';
-    case LogicalKeyboardKey.home:
-      return '\x1b[H';
-    case LogicalKeyboardKey.end:
-      return '\x1b[F';
+      return held == 3 ? '\x1bb' : letter('D', app: appCursor);
+    // With Shift they go through what was said before.
+    case LogicalKeyboardKey.home || LogicalKeyboardKey.end:
+      return held == 2 ? null : letter(key == LogicalKeyboardKey.home ? 'H' : 'F');
+    case LogicalKeyboardKey.pageUp || LogicalKeyboardKey.pageDown:
+      // With Shift too; with Control it is another terminal.
+      if (held == 2 || held == 5) return null;
+      return number(key == LogicalKeyboardKey.pageUp ? 5 : 6);
+    case LogicalKeyboardKey.insert:
+      return number(2);
     case LogicalKeyboardKey.delete:
-      return '\x1b[3~';
-    case LogicalKeyboardKey.pageUp:
-      return '\x1b[5~';
-    case LogicalKeyboardKey.pageDown:
-      return '\x1b[6~';
+      return number(3);
+    case LogicalKeyboardKey.space when control && !shift:
+      return alt ? '\x1b\x00' : '\x00';
   }
-  // Command is the window's; Control with a letter is the terminal's own.
-  if (k.isMetaPressed) return null;
-  if (k.isControlPressed) {
+  final f = _functions.indexOf(key);
+  if (f >= 0) {
+    // F6 goes from one part of the window to the next, here too, or nobody could leave.
+    if (f == 5 && (held == 1 || held == 2)) return null;
+    return f < 4
+        ? (held > 1 ? letter('PQRS'[f]) : '\x1bO${'PQRS'[f]}')
+        : number(const [15, 17, 18, 19, 20, 21, 23, 24][f - 4]);
+  }
+  if (control) {
+    // With Shift it is the window's, never a control code: who copies does not interrupt.
+    if (shift) return null;
     final label = key.keyLabel;
     if (label.length == 1) {
       final c = label.toUpperCase().codeUnitAt(0);
-      if (c >= 0x40 && c <= 0x5F) return String.fromCharCode(c - 0x40);
+      final code = c == 0x2F ? 0x1F : (c >= 0x40 && c <= 0x5F ? c - 0x40 : -1);
+      if (code >= 0) return '${alt ? '\x1b' : ''}${String.fromCharCode(code)}';
     }
     return null;
   }
   final ch = e.character;
   if (ch == null || ch.isEmpty || ch.codeUnitAt(0) < 0x20 && ch != '\t') return null;
-  return k.isAltPressed && ch.length == 1 && ch.codeUnitAt(0) < 0x80 ? '\x1b$ch' : ch;
+  return alt && ch.length == 1 && ch.codeUnitAt(0) < 0x80 ? '\x1b$ch' : ch;
+}
+
+final _functions = [
+  LogicalKeyboardKey.f1,
+  LogicalKeyboardKey.f2,
+  LogicalKeyboardKey.f3,
+  LogicalKeyboardKey.f4,
+  LogicalKeyboardKey.f5,
+  LogicalKeyboardKey.f6,
+  LogicalKeyboardKey.f7,
+  LogicalKeyboardKey.f8,
+  LogicalKeyboardKey.f9,
+  LogicalKeyboardKey.f10,
+  LogicalKeyboardKey.f11,
+  LogicalKeyboardKey.f12,
+];
+
+/// What the mouse does, for a program that wants to know. [button]: 0 left, 1 middle, 2 right, 64 and
+/// 65 the wheel, 3 none. [col] and [row] from 0. Null: it cannot be said in the way the program reads.
+String? mouseBytes(
+  int button,
+  int col,
+  int row, {
+  required bool sgr,
+  bool down = true,
+  bool moves = false,
+}) {
+  final k = HardwareKeyboard.instance;
+  final code = button + (moves ? 32 : 0) + (k.isAltPressed ? 8 : 0) + (k.isControlPressed ? 16 : 0);
+  if (sgr) return '\x1b[<$code;${col + 1};${row + 1}${down ? 'M' : 'm'}';
+  // The old way: one byte each, of which more than 127 cannot be typed as text.
+  if (col > 93 || row > 93) return null;
+  final b = down ? code : (code & ~3) | 3;
+  return '\x1b[M${String.fromCharCodes([32 + b, 33 + col, 33 + row])}';
 }
 
 /// Whether a key is the terminal's while it has the keyboard. The window has those with Command, or
@@ -124,8 +178,18 @@ class TerminalView extends StatefulWidget {
     super.key,
     this.draft,
     this.onPath,
+    this.onShow,
     this.autofocus = true,
   });
+
+  /// Another terminal of the session is to be shown.
+  final ValueChanged<String>? onShow;
+
+  /// Whether somebody types into one: then Control with a letter is a program's, and not the
+  /// window's.
+  static bool get hasKeyboard => _all.any((n) => n.hasFocus);
+  static final _all = <FocusNode>{};
+
   final HostStore store;
   final String terminal;
   final Draft? draft;
@@ -150,12 +214,14 @@ class _TerminalViewState extends State<TerminalView> {
   @override
   void initState() {
     super.initState();
+    TerminalView._all.add(_focus);
     unawaited(_follow());
   }
 
   @override
   void dispose() {
     _gone = true;
+    TerminalView._all.remove(_focus);
     _resize?.cancel();
     _focus.dispose();
     _select.dispose();
@@ -202,6 +268,15 @@ class _TerminalViewState extends State<TerminalView> {
       unawaited(_fromClipboard());
       return KeyEventResult.handled;
     }
+    // Elsewhere it is a command of the window's, with Shift.
+    if (Command.isMac &&
+        e is KeyDownEvent &&
+        e.logicalKey == LogicalKeyboardKey.keyC &&
+        k.isMetaPressed &&
+        !k.isShiftPressed) {
+      _copy();
+      return KeyEventResult.handled;
+    }
     final bytes = terminalKeeps(e) ? keyBytes(e, appCursor: _screen?.appCursor ?? false) : null;
     if (bytes == null) return KeyEventResult.ignored;
     if ((_screen?.back ?? 0) > 0) unawaited(widget.store.scrollTerminal(widget.terminal, 0));
@@ -221,13 +296,129 @@ class _TerminalViewState extends State<TerminalView> {
     _type(pasted(text, bracketed: bracketed));
   }
 
-  void _scroll(PointerSignalEvent e) {
-    if (e is! PointerScrollEvent) return;
+  void _copy() {
+    final text = _selected ?? '';
+    if (text.isEmpty) return;
+    unawaited(Clipboard.setData(ClipboardData(text: text)));
+    setState(() => _said = 'Copied.');
+  }
+
+  /// The program in it wants to know of the mouse, and its person does not hold Shift, which keeps
+  /// the mouse for choosing text.
+  bool get _told =>
+      _screen != null &&
+      _screen!.mouse != Mouse.none &&
+      _screen!.ended == null &&
+      !HardwareKeyboard.instance.isShiftPressed;
+
+  void _mouse(int button, (int, int) at, {bool down = true, bool moves = false}) {
+    final (col, row) = at;
+    final s = _screen!;
+    final b = mouseBytes(button, col, row, sgr: s.sgr, down: down, moves: moves);
+    if (b != null) _type(b);
+  }
+
+  /// The button that is held, as the program was told, and the cell it was told of last.
+  int? _button;
+  (int, int)? _over;
+
+  /// Where on the screen [at] is, from 0.
+  (int, int) _cellAt(Offset at) {
+    final (w, h) = _cellSize;
+    final s = _screen;
+    return (
+      (at.dx / w).floor().clamp(0, (s?.cols ?? 80) - 1),
+      (at.dy / h).floor().clamp(0, ((s?.rows.length ?? 24) - 1).clamp(0, 1000)),
+    );
+  }
+
+  (double, double) _cellSize = (8, 18);
+
+  void _moved(PointerEvent e) {
+    if (!_told) return;
+    final m = _screen!.mouse, at = _cellAt(e.localPosition);
+    if (at == _over) return;
+    if (_button != null && (m == Mouse.drag || m == Mouse.motion)) {
+      _over = at;
+      _mouse(_button!, at, moves: true);
+    } else if (_button == null && m == Mouse.motion) {
+      _over = at;
+      _mouse(3, at, moves: true);
+    }
+  }
+
+  /// What the wheel has gone and nobody was told of yet.
+  double _rolled = 0;
+
+  /// The wheel, or two fingers, went [dy] down there.
+  void _roll(double dy, Offset at) {
     final s = _screen;
     if (s == null) return;
-    final by = (e.scrollDelta.dy / 18).round();
-    final back = (s.back - by).clamp(0, s.mostBack);
-    if (back != s.back) unawaited(widget.store.scrollTerminal(widget.terminal, back));
+    if (!_told && !(s.alternate && s.ended == null)) {
+      final back = (s.back - (dy / 18).round()).clamp(0, s.mostBack);
+      if (back != s.back) unawaited(_to(back));
+      return;
+    }
+    // A notch of a wheel is one; what comes in little pieces is one when it amounts to that.
+    const notch = 40.0;
+    _rolled = _rolled.sign == dy.sign ? _rolled + dy : dy;
+    if (_rolled.abs() < notch) return;
+    final n = (_rolled.abs() / 100).round().clamp(1, 5), down = _rolled > 0;
+    _rolled = 0;
+    if (_told) {
+      for (var i = 0; i < n; i++) {
+        _mouse(down ? 65 : 64, _cellAt(at));
+      }
+    } else {
+      // A program with the whole screen and no use for a mouse: three lines, as its arrows go.
+      final arrow = '${s.appCursor ? '\x1bO' : '\x1b['}${down ? 'B' : 'A'}';
+      _type(arrow * (3 * n));
+    }
+  }
+
+  Future<void> _to(int back) async {
+    try {
+      await widget.store.scrollTerminal(widget.terminal, back);
+      // One that has ended is not followed any more: it is looked at once for this.
+      if (_screen?.ended == null) return;
+      final s = await widget.store.screen(widget.terminal, 0);
+      if (!_gone) setState(() => _screen = s);
+    } on Object catch (e) {
+      if (!_gone) setState(() => _problem = wordsOf(e));
+    }
+  }
+
+  void _signal(PointerSignalEvent e) {
+    if (e is PointerScrollEvent) _roll(e.scrollDelta.dy, e.localPosition);
+  }
+
+  /// Through what was said before: by so many screens, or to an end.
+  void _page(int by) {
+    final s = _screen;
+    if (s == null) return;
+    final back = (s.back - by * (s.rows.length - 1)).clamp(0, s.mostBack);
+    if (back != s.back) unawaited(_to(back));
+  }
+
+  void _end({required bool top}) {
+    final s = _screen;
+    if (s != null) unawaited(_to(top ? s.mostBack : 0));
+  }
+
+  /// The session's terminal so far from this one, around the end.
+  Future<void> _other(int by) async {
+    try {
+      final all = await widget.store.terminals();
+      final of = all.where((x) => x.terminal == widget.terminal).firstOrNull?.session;
+      final here = [
+        for (final x in all)
+          if (x.session == of) x.terminal,
+      ];
+      if (_gone || here.length < 2) return;
+      widget.onShow?.call(here[(here.indexOf(widget.terminal) + by) % here.length]);
+    } on Object catch (e) {
+      if (!_gone) setState(() => _problem = wordsOf(e));
+    }
   }
 
   Future<void> _close({bool force = false}) async {
@@ -403,7 +594,7 @@ class _TerminalViewState extends State<TerminalView> {
 
   Widget _grid(AxTheme t, BoxConstraints box) {
     final c = t.colors, s = _screen;
-    final (w, h) = _cell(t);
+    final (w, h) = _cellSize = _cell(t);
     final cols = (box.maxWidth / w).floor().clamp(2, 1000);
     final rows = (box.maxHeight / h).floor().clamp(2, 1000);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -439,9 +630,19 @@ class _TerminalViewState extends State<TerminalView> {
           ),
       ],
     );
-    return Listener(
-      onPointerSignal: _scroll,
-      child: Focus(
+    Widget commands(Widget child) => {
+      Command.terminalUp: () => _page(-1),
+      Command.terminalDown: () => _page(1),
+      Command.terminalTop: () => _end(top: true),
+      Command.terminalEnd: () => _end(top: false),
+      Command.terminalCopy: _copy,
+      if (widget.onShow != null) ...{
+        Command.terminalNext: () => unawaited(_other(1)),
+        Command.terminalPrevious: () => unawaited(_other(-1)),
+      },
+    }.entries.fold(child, (w, e) => OnCommand(e.key, e.value, child: w));
+    return commands(
+      Focus(
         focusNode: _focus,
         autofocus: widget.autofocus,
         onKeyEvent: _key,
@@ -451,8 +652,35 @@ class _TerminalViewState extends State<TerminalView> {
           value: s?.text ?? '',
           // Under whatever selecting text takes: a press that did not move.
           child: Listener(
-            onPointerDown: (d) => _down = d.localPosition,
+            onPointerSignal: _signal,
+            // Two fingers on a trackpad push what they are on: the other way round.
+            onPointerPanZoomUpdate: (d) => _roll(-d.panDelta.dy, d.localPosition),
+            onPointerHover: _moved,
+            onPointerMove: _moved,
+            onPointerCancel: (_) => _button = _down = null,
+            onPointerDown: (d) {
+              if (!_told) {
+                _down = d.localPosition;
+                return;
+              }
+              _focus.requestFocus();
+              _button = switch (d.buttons) {
+                final b when b & kSecondaryButton != 0 => 2,
+                final b when b & kMiddleMouseButton != 0 => 1,
+                _ => 0,
+              };
+              _over = _cellAt(d.localPosition);
+              _mouse(_button!, _over!);
+            },
             onPointerUp: (d) {
+              // What was told of a press is told of its end, whatever is held by now.
+              if (_button case final b?) {
+                _button = null;
+                if (_screen?.mouse != Mouse.press && _screen?.mouse != Mouse.none) {
+                  _mouse(b, _cellAt(d.localPosition), down: false);
+                }
+                return;
+              }
               final from = _down;
               _down = null;
               if (from == null || (d.localPosition - from).distance > 4) return;
@@ -468,13 +696,30 @@ class _TerminalViewState extends State<TerminalView> {
               onSelectionChanged: (v) => setState(() => _selected = v?.plainText),
               contextMenuBuilder: (context, st) =>
                   AxContextMenu(anchors: st.contextMenuAnchors, items: st.contextMenuButtonItems),
-              child: SizedBox(width: cols * w, height: rows * h, child: grid),
+              child: RawGestureDetector(
+                // What the program is told of chooses no text.
+                gestures: {
+                  _Told: GestureRecognizerFactoryWithHandlers<_Told>(
+                    () => _Told(() => _told),
+                    (_) {},
+                  ),
+                },
+                child: SizedBox(width: cols * w, height: rows * h, child: grid),
+              ),
             ),
           ),
         ),
       ),
     );
   }
+}
+
+/// Takes every press, while the program in a terminal is told of them.
+class _Told extends EagerGestureRecognizer {
+  _Told(this.when);
+  final bool Function() when;
+  @override
+  bool isPointerAllowed(PointerDownEvent event) => when() && super.isPointerAllowed(event);
 }
 
 /// What was selected in a terminal, as it goes into a message: marked as output, so that it is not

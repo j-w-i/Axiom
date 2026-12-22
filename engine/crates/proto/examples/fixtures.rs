@@ -402,6 +402,9 @@ fn main() -> Result<(), serde_json::Error> {
                 most_back: 40,
                 app_cursor: true,
                 bracketed: true,
+                alternate: true,
+                mouse: terminal::Mouse::Drag,
+                sgr: true,
                 ended: None,
             })?,
         },
@@ -418,6 +421,7 @@ fn main() -> Result<(), serde_json::Error> {
                 diff: "--- a.rs\n+++ a.rs\n".into(),
                 whole: false,
                 repositories: vec![String::new(), "api".into()],
+                shown: Some("api".into()),
                 upstream: Some("origin/topic".into()),
                 ahead: Some(2),
                 behind: Some(1),
@@ -727,6 +731,26 @@ fn main() -> Result<(), serde_json::Error> {
             }])?,
         },
         Message::Limits { limits: 4 },
+        Message::Ok {
+            id: 130,
+            result: serde_json::to_value([
+                git::Branch {
+                    name: "main".into(),
+                    remote: false,
+                    current: true,
+                    upstream: Some("origin/main".into()),
+                    at: 1_764_547_200,
+                },
+                git::Branch { name: "origin/topic".into(), remote: true, ..Default::default() },
+            ])?,
+        },
+        Message::Ok {
+            id: 131,
+            result: serde_json::to_value(git::Switched {
+                branch: "topic".into(),
+                said: "topic is new, from origin/topic".into(),
+            })?,
+        },
     ] {
         println!("{}", serde_json::to_string(&m)?);
     }

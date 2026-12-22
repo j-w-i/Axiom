@@ -26,6 +26,7 @@ String keyGroupOf(Command c) => switch (c) {
   Command.areaBack => 'Going',
   Command.findHere || Command.askedBefore || Command.askedNext || Command.stop => 'Conversation',
   Command.model || Command.access || Command.allow || Command.deny || Command.suggest => 'Agents',
+  _ when c.ofTerminal => 'Terminal',
   _ => 'View',
 };
 

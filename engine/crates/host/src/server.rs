@@ -29,14 +29,14 @@ use crate::{
     faults::{Access, Faults},
     files,
     import::{self, Of},
-    log,
+    links, log,
     net::{self, Boxed, Listener},
     outbox::{Follower, Outbox},
     paths::{Lock, Paths, Same, private_dir, private_file},
     peers,
     programs::{Programs, Said},
     prompts::{self, Before},
-    quota, replay,
+    quota, replay, repos,
     said::{self, Deed, Word},
     schedules::{self, Schedules},
     session::{Joined, Opened, Refused, Say, Session, encode, lines},
@@ -88,6 +88,10 @@ pub struct Config {
     /// clock was set, is noticed by that.
     pub clock: Arc<dyn schedules::Clock>,
     pub clock_every: Duration,
+
+    /// Git talks to remotes that are folders of this computer. For tests: such a remote's own hooks
+    /// run outside the sandbox (decision 0018).
+    pub folder_remotes: bool,
 }
 impl Config {
     pub fn new(paths: Paths) -> Self {
@@ -107,6 +111,7 @@ impl Config {
             shell: None,
             clock: Arc::new(schedules::SystemClock),
             clock_every: Duration::from_secs(20),
+            folder_remotes: false,
         }
     }
 }
@@ -131,10 +136,10 @@ const AHEAD: usize = 64 * 1024;
 /// How long runs may take to say how they ended when the host stops. Logout allows little more.
 const ENDINGS: Duration = Duration::from_secs(10);
 
-struct State {
-    cfg: Config,
+pub(crate) struct State {
+    pub(crate) cfg: Config,
     token: String,
-    store: Store,
+    pub(crate) store: Store,
     faults: Arc<Faults>,
     waiting: Arc<Waiting>,
     /// What the check after an unclean end found wrong with the journal's file.
@@ -151,11 +156,12 @@ struct State {
     over: watch::Sender<bool>,
     /// The folder a person asked for last in a terminal.
     open: watch::Sender<(String, Option<Filled>)>,
-    agents: Arc<Agents>,
+    pub(crate) agents: Arc<Agents>,
     /// What writes short texts (decision 0023).
     texts: Arc<Texts>,
     folders: crate::folders::Folders,
     schedules: Arc<Schedules>,
+    pub(crate) links: crate::links::Links,
     #[cfg(unix)]
     terminals: crate::terminals::Terminals,
 }
@@ -352,6 +358,7 @@ impl Host {
                 &p.data.join("schedules.json"),
                 cfg.clock.clone(),
             )?),
+            links: crate::links::Links::default(),
             #[cfg(unix)]
             terminals: crate::terminals::Terminals::default(),
             cfg,
@@ -737,6 +744,7 @@ async fn requests(st: &Arc<State>, mut r: Reading, out: &Arc<Outbox>, stranger: 
     // The place this connection takes: a stranger's, until it shows the token.
     let mut stranger = Some(stranger);
     let mut _place = None;
+    let mut has_window = false;
     // An installed program's: nothing is opened for it but its own tool, and that ends with it.
     let mut peer: Option<String> = None;
     let mut asked = JoinSet::new();
@@ -838,6 +846,7 @@ async fn requests(st: &Arc<State>, mut r: Reading, out: &Arc<Outbox>, stranger: 
                         out.answer(req.id, Ok(json!({ "protocol": PROTOCOL, "version": version })));
                         tokio::spawn(tells(st.waiting.watch(), out.clone()));
                         tokio::spawn(quota::tells(st.agents.quota.watch(), out.clone()));
+                        has_window = window;
                         if window {
                             tokio::spawn(opens(st.open.subscribe(), out.clone()));
                         }
@@ -868,6 +877,14 @@ async fn requests(st: &Arc<State>, mut r: Reading, out: &Arc<Outbox>, stranger: 
                     out.unfollow(&session);
                     following.remove(&session);
                     out.answer(req.id, Ok(json!({})));
+                }
+                // Who asks is part of the question.
+                (true, Call::LinkOpen { session, url }) => {
+                    let opened = r.during(links::open(st, session, url, has_window)).await;
+                    match opened {
+                        Some(answer) => out.answer(req.id, answer),
+                        None => return,
+                    }
                 }
                 (true, call) if slow(&call) || copies_first(st, &call).await => {
                     match many.clone().try_acquire_owned() {
@@ -1055,7 +1072,7 @@ impl Drop for AtWork {
 }
 
 /// The folder a session is about.
-async fn workspace(st: &Arc<State>, id: &SessionId) -> Result<String, WireError> {
+pub(crate) async fn workspace(st: &Arc<State>, id: &SessionId) -> Result<String, WireError> {
     let s = st.store.session(id.clone()).await.map_err(|e| internal(e.to_string()))?;
     let s = s.ok_or_else(|| WireError::new(ErrorCode::NotFound, "no such session"))?;
     s.workspace.ok_or_else(|| agents::bad("the session has no folder to work in"))
@@ -1117,6 +1134,8 @@ fn slow(c: &Call) -> bool {
             | Call::TextsOff {}
             | Call::GitPush { .. }
             | Call::GitPull { .. }
+            | Call::GitFetch { .. }
+            | Call::GitSwitch { .. }
             | Call::CopyChanges { .. }
             | Call::CopyBring { .. }
             | Call::CopyBack { .. }
@@ -1204,29 +1223,29 @@ fn processes(pids: &[u32]) -> Vec<ProcessInfo> {
 
 /// What git that talks to a remote for a person is started with: their home, so that their own
 /// configuration and keys are found, their agent's socket if they have one, and no question asked.
-async fn remote_env(st: &Arc<State>) -> Result<axiom_spawn::Env, WireError> {
+pub(crate) async fn remote_env(st: &Arc<State>) -> Result<changes::Outside, WireError> {
     let written = st.agents.written(&st.store).await?;
     let mut env = st.agents.editors(written)?.env()?;
     env.set("GIT_TERMINAL_PROMPT", "0").map_err(|e| agents::bad(e.to_string()))?;
     if let Ok(sock) = std::env::var("SSH_AUTH_SOCK") {
         env.set("SSH_AUTH_SOCK", &sock).map_err(|e| agents::bad(e.to_string()))?;
     }
-    Ok(env)
+    Ok(changes::Outside { env, file: st.cfg.folder_remotes })
 }
 
 /// Done off the runtime's threads.
-async fn off<T: Send + 'static>(
+pub(crate) async fn off<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, WireError> + Send + 'static,
 ) -> Result<T, WireError> {
     tokio::task::spawn_blocking(f).await.map_err(|e| internal(e.to_string()))?
 }
 
-fn value(v: impl serde::Serialize) -> Result<Value, WireError> {
+pub(crate) fn value(v: impl serde::Serialize) -> Result<Value, WireError> {
     serde_json::to_value(v).map_err(|e| internal(e.to_string()))
 }
 
 /// Puts on record what a person had the host do for them (SI-23), before it is done.
-async fn person(
+pub(crate) async fn person(
     st: &Arc<State>,
     session: &SessionId,
     folder: &str,
@@ -1594,6 +1613,8 @@ async fn start(
     if setup.of_the_loop() {
         return Err(agents::bad(agents::NO_LOOP));
     }
+    // A person may be having another branch out there this moment.
+    st.agents.repositories.settled(std::path::Path::new(&setup.workspace)).await;
     let s = st.open(&session).await?;
     let run = RunId::new();
     let (live, cancel) = Live::new(st, &session, &run)?;
@@ -2262,6 +2283,8 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             off(move || w.reveal(&file)).await?;
             Ok(json!({}))
         }
+        // Answered where it is known who asks.
+        Call::LinkOpen { .. } => Err(agents::bad("a link is opened from Axiom's window only")),
         Call::Editors {} => {
             let written = st.agents.written(&st.store).await?;
             let w = st.agents.editors(written)?;
@@ -2276,30 +2299,9 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             value(changes::show(&st.agents, &session, folder, repository, &commit).await?)
         }
         Call::GitCommit { session, repository, files, message, branch, onto_default, author } => {
-            let folder = workspace(st, &session).await?;
-            let names: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
-            let subject = format!(
-                "commit in {}{}: {}",
-                repository.as_deref().map_or_else(|| folder.clone(), |r| format!("{folder}/{r}")),
-                branch.as_deref().map_or_else(String::new, |b| format!(" on a new branch {b}")),
-                names.join(", ")
-            );
-            person(st, &session, &folder, "git", subject).await?;
-            let home = st.cfg.home.clone();
-            let done = changes::commit(
-                &st.agents,
-                &session,
-                folder,
-                repository,
-                files,
-                message,
-                branch,
-                onto_default,
-                author,
-                home,
-            )
-            .await?;
-            value(done)
+            let c = repos::Commit { files, message, branch, onto_default, author };
+            to_its_end(st, |st| async move { repos::commit(&st, session, repository, c).await })
+                .await
         }
         Call::GitMessage { session, repository, files } => {
             // Before anything is looked at: there may be nobody to ask.
@@ -2322,24 +2324,18 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             value(Suggested { message, to, whole: what.whole, left: what.left })
         }
         Call::GitPush { session, repository } => {
-            let folder = workspace(st, &session).await?;
-            let what =
-                changes::remote_words(&st.agents, &session, folder.clone(), repository.clone())
-                    .await?;
-            person(st, &session, &folder, "git", format!("push {what}")).await?;
-            let env = remote_env(st).await?;
-            let said = changes::push(&st.agents, &session, folder, repository, env).await?;
-            Ok(json!({ "said": said }))
+            to_its_end(st, |st| async move { repos::push(&st, session, repository).await }).await
         }
         Call::GitPull { session, repository } => {
-            let folder = workspace(st, &session).await?;
-            let what =
-                changes::remote_words(&st.agents, &session, folder.clone(), repository.clone())
-                    .await?;
-            person(st, &session, &folder, "git", format!("pull {what}")).await?;
-            let env = remote_env(st).await?;
-            let said = changes::pull(&st.agents, &session, folder, repository, env).await?;
-            Ok(json!({ "said": said }))
+            to_its_end(st, |st| async move { repos::pull(&st, session, repository).await }).await
+        }
+        Call::GitFetch { session, repository } => {
+            to_its_end(st, |st| async move { repos::fetch(&st, session, repository).await }).await
+        }
+        Call::GitSwitch { session, repository, branch, create, from } => {
+            let to = changes::Switch { branch, create, from };
+            to_its_end(st, |st| async move { repos::switch(&st, session, repository, to).await })
+                .await
         }
         Call::GitBranches { session, repository } => {
             let folder = workspace(st, &session).await?;

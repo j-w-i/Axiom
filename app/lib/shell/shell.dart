@@ -19,7 +19,6 @@ import '../patterns/session_panel.dart';
 import '../transcript/asked.dart';
 import '../transcript/find_here.dart';
 import '../transcript/safe_text.dart';
-import '../transcript/inline.dart';
 import '../transcript/transcript_view.dart';
 import '../ui/commands.dart';
 import '../ui/controls.dart';
@@ -41,6 +40,7 @@ import 'drafts_file.dart';
 import 'drop.dart';
 import 'find.dart';
 import 'folder.dart';
+import 'link_area.dart';
 import 'terminal.dart';
 import 'texts.dart';
 import 'new_session.dart';
@@ -361,7 +361,14 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
           Command.deny ||
           Command.suggest ||
           Command.askedBefore ||
-          Command.askedNext:
+          Command.askedNext ||
+          Command.terminalUp ||
+          Command.terminalDown ||
+          Command.terminalTop ||
+          Command.terminalEnd ||
+          Command.terminalNext ||
+          Command.terminalPrevious ||
+          Command.terminalCopy:
         // Of what is on the screen. Nothing there: it is nobody's.
         return _commands.run(c);
     }
@@ -381,6 +388,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   bool _pressed(KeyEvent e) {
     if (e is! KeyDownEvent || OwnKeys.keep(e)) return false;
+    // Where the window's keys go with Control, a letter with it alone is a program's in a terminal:
+    // Control-D ends a shell, and does not put the panel away.
+    if (!Command.isMac && TerminalView.hasKeyboard) {
+      final k = HardwareKeyboard.instance, label = e.logicalKey.keyLabel;
+      final letter = label.length == 1 && label.toUpperCase() != label.toLowerCase();
+      if (letter && k.isControlPressed && !k.isShiftPressed && !k.isAltPressed) return false;
+    }
     if (Keymap.place(e) case final n? when !_finding) {
       final all = sessionOrder(widget.store);
       if (n > all.length) return false;
@@ -392,6 +406,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     if (c == null) return false;
     // Nothing is decided on from under the search.
     if (_finding && c != Command.find) return false;
+    if (c.ofTerminal && !TerminalView.hasKeyboard) return false;
     return _run(c);
   }
 
@@ -463,6 +478,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         Command.access ||
         Command.askedBefore ||
         Command.askedNext => _commands.can(c),
+        _ when c.ofTerminal => _commands.can(c),
         _ => false,
       })
         Found(c.label, () => _run(c), icon: AxIcon.more, keys: _keys.labelOf(c)),
@@ -758,6 +774,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                 look: _lookOf(m),
                 onPath: (path, line, agent) =>
                     _inFolder((l) => unawaited(l.read(path, line: line, agent: agent))),
+                onChanges: () => _inFolder((l) => l.clear()),
                 onClose: () => _change(false),
                 panelKey: panelKey,
                 open: () => _panel(context) ?? false,
@@ -1672,6 +1689,7 @@ class _Display extends StatelessWidget {
     required this.changes,
     required this.look,
     required this.onPath,
+    required this.onChanges,
     required this.open,
     required this.onClose,
     required this.panelKey,
@@ -1709,6 +1727,9 @@ class _Display extends StatelessWidget {
 
   /// A path in an answer was pressed: of the folder, or of the copy of the agent named.
   final void Function(String path, int? line, String? agent) onPath;
+
+  /// What has changed is to be shown, whatever the panel shows now.
+  final VoidCallback onChanges;
   final ValueChanged<String> onAgent;
   final HostStore store;
   final Drafts drafts;
@@ -1809,30 +1830,38 @@ class _Display extends StatelessWidget {
                       ),
                 child: CommandArea(
                   1,
-                  child: FindHere(
-                    a,
-                    builder: (view) => TranscriptView(
+                  child: LinkArea(
+                    store,
+                    session.id,
+                    root: session.workspace,
+                    names: {for (final x in session.agents.values) x.id: oneLine(x.name, 40)},
+                    onPath: session.workspace == null
+                        ? null
+                        : (path, line) => onPath(path, line, a.apart ? a.id : null),
+                    onBrowser: Browsers.made
+                        ? (agent) {
+                            onChanges();
+                            look.showBrowser(agent);
+                          }
+                        : null,
+                    child: FindHere(
                       a,
-                      key: view,
-                      takes: true,
-                      onLink: session.workspace == null
-                          ? null
-                          : (url) {
-                              if (pathIn(url) case (final path, final line)) {
-                                onPath(path, line, a.apart ? a.id : null);
-                              }
-                            },
-                      onQuote: acts && !a.loop ? (q) => drafts.of(session.id, a.id).add(q) : null,
-                      foot: acts && !a.loop
-                          ? WaitingRows(
-                              store,
-                              session.id,
-                              a,
-                              draft: drafts.of(session.id, a.id),
-                              live: !stale,
-                              key: ValueKey(('waits', session.id, a.id)),
-                            )
-                          : null,
+                      builder: (view) => TranscriptView(
+                        a,
+                        key: view,
+                        takes: true,
+                        onQuote: acts && !a.loop ? (q) => drafts.of(session.id, a.id).add(q) : null,
+                        foot: acts && !a.loop
+                            ? WaitingRows(
+                                store,
+                                session.id,
+                                a,
+                                draft: drafts.of(session.id, a.id),
+                                live: !stale,
+                                key: ValueKey(('waits', session.id, a.id)),
+                              )
+                            : null,
+                      ),
                     ),
                   ),
                 ),
@@ -1872,6 +1901,14 @@ class _Display extends StatelessWidget {
                                           f.path,
                                         ].where((p) => p.isNotEmpty).join('/'),
                                   ],
+                            onReview: (r) {
+                              if (r.reads) {
+                                onPath(r.path, r.lines.firstOrNull?.number, a.apart ? a.id : null);
+                              } else {
+                                onChanges();
+                              }
+                              drafts.of(session.id, a.id).remarks.review(r);
+                            },
                             live: !stale,
                             onAgent: onAgent,
                             onStop: switch (a.run) {
@@ -1959,6 +1996,7 @@ class _Display extends StatelessWidget {
                             look.terminal!,
                             draft: drafts.of(session.id, a.id),
                             onClose: () => look.showTerminal(null),
+                            onShow: look.showTerminal,
                             onPath: (p, l) => onPath(p, l, null),
                             key: ValueKey((session.id, look.terminal)),
                           )

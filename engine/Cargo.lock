@@ -97,6 +97,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "uds_windows",
+ "url",
  "vt100",
  "windows-native-keyring-store",
  "zeroize",

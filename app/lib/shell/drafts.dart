@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 
 import '../patterns/completion.dart';
 import 'drafts_file.dart';
+import 'remarks.dart';
 
 /// What a person is writing to one agent, and what went wrong with it. It outlives the part of the
 /// window it is written in.
@@ -14,6 +15,9 @@ class Draft {
 
   /// Where it is written.
   final focus = FocusNode();
+
+  /// What is said about files and lines, and goes with it.
+  final remarks = Remarks();
   String? _said, _key;
 
   /// It was sent, and the window went before it was answered: whether it was heard is not known here.
@@ -93,6 +97,7 @@ class Draft {
     text.dispose();
     problem.dispose();
     focus.dispose();
+    remarks.dispose();
   }
 }
 
@@ -119,6 +124,9 @@ class Drafts {
 
   /// So many have a field of their own; the words of others wait to be looked at again.
   static const most = 64;
+
+  /// And so many at all, where something said about lines goes with each.
+  static const atAll = 256;
 
   /// Written so long after the last change, and at least so often while it goes on.
   static const after = Duration(milliseconds: 500), atLeast = Duration(seconds: 5);
@@ -164,11 +172,18 @@ class Drafts {
     _all[id] = d;
     if (_all.length > most) {
       final old = _all.entries.take(_all.length - 1);
-      final drop = old.where((e) => e.value.text.text.isEmpty).firstOrNull ?? old.first;
-      _all.remove(drop.key);
-      drop.value._changed = null;
-      // It may be on the screen for this frame still.
-      WidgetsBinding.instance.addPostFrameCallback((_) => drop.value.dispose());
+      // Words are kept in the file and come back with it; what is said about lines is not.
+      final free = old.where((e) => e.value.remarks.said.isEmpty);
+      final drop =
+          free.where((e) => e.value.text.text.isEmpty).firstOrNull ??
+          free.firstOrNull ??
+          (_all.length > atAll ? old.first : null);
+      if (drop != null) {
+        _all.remove(drop.key);
+        drop.value._changed = null;
+        // It may be on the screen for this frame still.
+        WidgetsBinding.instance.addPostFrameCallback((_) => drop.value.dispose());
+      }
     }
     return d;
   }

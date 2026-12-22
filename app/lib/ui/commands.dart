@@ -38,6 +38,13 @@ enum Command {
   allow('Allow once', LogicalKeyboardKey.keyY, shift: true),
   deny('Deny', LogicalKeyboardKey.keyX, shift: true),
   suggest('Suggest a commit message', LogicalKeyboardKey.keyG, shift: true),
+  terminalUp('Terminal: back a page', LogicalKeyboardKey.pageUp, bare: true, shift: true),
+  terminalDown('Terminal: forward a page', LogicalKeyboardKey.pageDown, bare: true, shift: true),
+  terminalTop('Terminal: to the beginning', LogicalKeyboardKey.home, bare: true, shift: true),
+  terminalEnd('Terminal: to the end', LogicalKeyboardKey.end, bare: true, shift: true),
+  terminalNext('Next terminal', LogicalKeyboardKey.pageDown, control: true),
+  terminalPrevious('Previous terminal', LogicalKeyboardKey.pageUp, control: true),
+  terminalCopy('Copy from the terminal', LogicalKeyboardKey.keyC, shift: true),
   area('Next area', LogicalKeyboardKey.f6, bare: true),
   areaBack('Previous area', LogicalKeyboardKey.f6, bare: true, shift: true),
   askedBefore('Previous prompt', LogicalKeyboardKey.arrowUp, shift: true),
@@ -65,6 +72,9 @@ enum Command {
   final bool eitherShift;
 
   static bool get isMac => defaultTargetPlatform == TargetPlatform.macOS;
+
+  /// Its keys are a terminal's, where somebody types into one, and nothing elsewhere.
+  bool get ofTerminal => index >= terminalUp.index && index <= terminalCopy.index;
 
   /// What a key is called beside what it does.
   static String nameOf(LogicalKeyboardKey k) => switch (k) {
