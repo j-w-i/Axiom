@@ -24,6 +24,7 @@ import 'branches.dart';
 import 'check.dart';
 import 'drafts.dart';
 import 'find_in_diff.dart';
+import 'pulls.dart';
 import 'remarks.dart';
 import 'start.dart';
 import 'texts.dart';
@@ -779,6 +780,14 @@ class _ChangesViewState extends State<ChangesView>
     ];
     final tail = [
       if (commits) _commitBox(t, all, chosen),
+      if (all != null && PullPart.of(all))
+        PullPart(
+          now,
+          all,
+          draft: widget.draft,
+          agent: widget.agent,
+          key: ValueKey((now.session.id, now.shown ?? '', all.branch, 'pull')),
+        ),
       if (all?.repository ?? false)
         GitHistory(now, key: ValueKey((now.session.id, now.shown ?? ''))),
       if (widget.tail.isNotEmpty) const SizedBox(height: 10),

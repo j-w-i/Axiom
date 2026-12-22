@@ -84,6 +84,8 @@ pub enum PersonsOwn {
     Link,
     /// Git talks to a remote with their credentials (0018).
     Remote,
+    /// GitHub's own program asks after a pull request, or opens one, as they are signed in to it (0040).
+    GitHub,
     /// Their own shell, in a terminal of theirs (0022).
     Terminal,
     /// The system's own program that keeps the computer awake, with fixed words, while agents work: once

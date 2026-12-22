@@ -822,7 +822,7 @@ async fn out(git: &Git) -> Result<Out, WireError> {
 }
 
 /// The name of a branch that is to be made.
-fn branch_name(b: &str) -> Result<(), WireError> {
+pub fn branch_name(b: &str) -> Result<(), WireError> {
     revision(b)?;
     if b == "HEAD" || b.contains(['^', '~', '{', '}', '@']) {
         return Err(bad("that is no name of a branch"));
@@ -1404,6 +1404,36 @@ pub async fn remote_words(
     };
     let (remote, url, on, to) = talking(&git, out.file).await?;
     Ok(format!("{on} to {to} of {remote} ({url})"))
+}
+
+/// The branch that is out, and how it stands at its remote.
+pub struct Sent {
+    pub on: String,
+    /// The branch of the remote's it is sent to.
+    pub to: String,
+    pub remote: String,
+    pub url: String,
+    /// So many of its commits are not there, as far as is known here; none if it is not there.
+    pub ahead: Option<u32>,
+}
+
+/// Nothing is asked of the remote for it.
+pub async fn sent(
+    agents: &std::sync::Arc<Agents>,
+    session: &SessionId,
+    workspace: String,
+    repository: Option<String>,
+) -> Result<Sent, WireError> {
+    let Some(git) = looking_at(agents, session, workspace, repository).await? else {
+        return Err(bad("the folder is not a git repository"));
+    };
+    let on = out(&git).await?.branch;
+    let on = on.filter(|b| revision(b).is_ok()).ok_or_else(|| bad("no branch is out"))?;
+    let (remote, url) =
+        remote_of(&git, Some(&on)).await?.ok_or_else(|| bad("the repository has no remote"))?;
+    let to = sent_to(&git, &on).await?;
+    let (_, ahead, _) = upstream(&git, Some(&on), Some(&remote)).await?;
+    Ok(Sent { on, to, remote, url: url.unwrap_or_default(), ahead })
 }
 
 /// Sends the branch that is out, as a fast-forward only.

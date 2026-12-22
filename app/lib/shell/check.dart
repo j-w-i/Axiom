@@ -165,6 +165,11 @@ class Work {
   }
 }
 
+/// What somebody else wrote, for the words of a person: each line indented, so that nothing in it ends
+/// the quotation, and what cannot be seen is shown.
+String quoted(String words) =>
+    [for (final l in visible(words).trim().split('\n')) '    $l'].join('\n');
+
 /// One thing that a check found. It is the reviewer's word, and goes nowhere by itself.
 class Finding {
   Finding(this.path, this.place, this.words, this.about);
@@ -254,7 +259,7 @@ class Finding {
   /// As it is put into the words of a person, who sends it if they mean to: whose it is, and quoted.
   String said(String reviewer) {
     final by = '$reviewer, another agent, checked this and says:';
-    final own = [for (final l in visible(words).split('\n')) '    $l'].join('\n');
+    final own = quoted(words);
     final a = about;
     if (a == null || a.lines.isEmpty) return 'On $path, $place:\n$by\n$own';
     a.words.text = by;

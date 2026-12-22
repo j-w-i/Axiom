@@ -13,6 +13,7 @@ pub mod git;
 mod import;
 pub mod limits;
 mod prompts;
+mod pulls;
 pub mod questions;
 mod quota;
 mod schedules;
@@ -24,6 +25,7 @@ pub use awake::{Awake, Held, StayAwake};
 pub use filled::{Filled, PROMPT};
 pub use import::*;
 pub use prompts::{Hears, Moment};
+pub use pulls::{CheckState, Pull, PullCheck, PullComment, PullLook, PullOpened, PullState};
 pub use quota::{AccountLimits, LimitStop, PlanWindow, WindowKind};
 pub use schedules::*;
 pub use told::{Continued, Why};
@@ -1452,6 +1454,28 @@ pub enum Call {
         session: SessionId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repository: Option<String>,
+    },
+    /// What GitHub has of the pull request of the branch that is out, by the person's own `gh`
+    /// (decision 0040). Asked when a person presses for it, never by itself. Answers with a
+    /// [`PullLook`].
+    #[serde(rename = "pull.look")]
+    PullLook {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<String>,
+    },
+    /// Opens one, of the branch that is out into `base`. Refused unless all of it is pushed.
+    /// Answers with a [`PullOpened`].
+    #[serde(rename = "pull.open")]
+    PullOpen {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<String>,
+        title: String,
+        body: String,
+        base: String,
+        #[serde(default, skip_serializing_if = "not")]
+        draft: bool,
     },
     /// What an agent has changed in its own copy.
     #[serde(rename = "copy.changes")]

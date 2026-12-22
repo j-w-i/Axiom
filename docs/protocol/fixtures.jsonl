@@ -48,3 +48,6 @@
 {"id":49,"result":[{"revision":2,"session":"s_4","was":{"aside":5,"aside_why":"after 14 days"}}]}
 {"id":51,"result":{"days":14}}
 {"id":50,"result":[{"agent":"a_1","at":4,"name":"Main","need":"asks","request":"q_1","session":"s_3","snoozed":true,"subject":"make","title":"Later","what":"Run"}]}
+{"id":90,"result":{"branch":"fix/cache","on":"acme/app","pull":{"base":"main","checks":[{"name":"CI / test","state":"failed","url":"https://github.com/acme/app/runs/1"},{"name":"lint","state":"skipped"}],"comments":[{"at":"2026-12-22T03:00:00Z","author":"bob","body":"Too late.","id":"5","line":3,"path":"a.txt"}],"conflicts":true,"cut":true,"draft":true,"head":"abc","number":12,"state":"open","title":"Forget what is old","url":"https://github.com/acme/app/pull/12"}}}
+{"id":91,"result":{"branch":"topic","on":"acme/app"}}
+{"id":92,"result":{"number":13,"url":"https://github.com/acme/app/pull/13"}}

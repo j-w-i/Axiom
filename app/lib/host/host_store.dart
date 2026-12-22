@@ -11,6 +11,7 @@ import 'filled.dart';
 import 'git.dart';
 import 'link.dart';
 import 'proto.dart';
+import 'pulls.dart';
 import 'schedule.dart';
 import 'session_model.dart';
 
@@ -767,6 +768,31 @@ class HostStore extends ChangeNotifier {
       ((await _live.call('git.pull', {'session': session, 'repository': ?repository}, _long))!
               as Json)['said']!
           as String;
+
+  /// What GitHub has of the pull request of the branch that is out. Asked for when a person presses.
+  Future<PullLook> lookAtPull(String session, {String? repository}) async => PullLook.decode(
+    (await _live.call('pull.look', {'session': session, 'repository': ?repository}, _long))!
+        as Json,
+  );
+
+  Future<PullOpened> openPull(
+    String session, {
+    required String title,
+    required String body,
+    required String base,
+    String? repository,
+    bool draft = false,
+  }) async => PullOpened.decode(
+    (await _live.call('pull.open', {
+          'session': session,
+          'repository': ?repository,
+          'title': title,
+          'body': body,
+          'base': base,
+          if (draft) 'draft': true,
+        }, _long))!
+        as Json,
+  );
 
   /// Much is read for it, and perhaps written.
   static const _long = Duration(minutes: 5);
