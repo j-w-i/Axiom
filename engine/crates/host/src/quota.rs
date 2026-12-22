@@ -394,6 +394,30 @@ mod tests {
         assert_eq!(Quota::open(&file).list(0), []);
     }
 
+    #[tokio::test]
+    async fn it_is_written_down_as_it_changes_and_not_with_every_word() {
+        let (d, q) = open();
+        let (file, q) = (d.path().join("quota.json"), Arc::new(q));
+        let task = tokio::spawn(Quota::keep(q.clone()));
+        tokio::task::yield_now().await;
+        q.put("codex", None, &limit("a", Some(0.2), None), NOW);
+        let used = || Quota::open(&file).list(NOW).first().map(|a| a.windows[0].used);
+        for _ in 0..500 {
+            if file.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(used(), Some(Some(0.2)));
+        q.put("codex", None, &limit("a", Some(0.3), None), NOW);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(used(), Some(Some(0.2)), "at most once a minute");
+        // Whoever ends the host writes the last of it.
+        task.abort();
+        q.write();
+        assert_eq!(used(), Some(Some(0.3)));
+    }
+
     #[test]
     fn what_a_run_ended_at() {
         let (_d, q) = open();

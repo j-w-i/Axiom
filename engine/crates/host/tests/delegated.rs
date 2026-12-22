@@ -1374,14 +1374,15 @@ async fn who_runs_accounts_models_is_chosen_kept_and_said() {
 async fn pi_runs_an_accounts_model_by_its_rpc_and_only_works() {
     let mut t = T::new(&[
         json!({"hear": {"type": "get_state"}, "as": "s"}),
-        json!({"say": {"type": "response", "id": "$s/id", "command": "get_state", "success": true, "data": {"sessionId": "p1"}}}),
+        json!({"say": {"type": "response", "id": "$s/id", "command": "get_state", "success": true, "data": {"sessionId": "p1", "model": {"id": "gpt-x", "contextWindow": 400_000}}}}),
         json!({"hear": {"type": "prompt", "message": "go"}, "as": "p"}),
         json!({"say": {"type": "response", "id": "$p/id", "command": "prompt", "success": true}}),
         json!({"say": {"type": "agent_start"}}),
         json!({"mcp": {"name": "agent", "arguments": {"do": "list"}}}),
         json!({"say": {"type": "message_start", "message": {"role": "assistant"}}}),
         json!({"say": {"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "Done."}}}),
-        json!({"say": {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop"}}}),
+        json!({"say": {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop",
+            "usage": {"input": 90, "output": 10, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 100, "cost": {"total": 0.5}}}}}),
         json!({"say": {"type": "agent_settled", "aborted": false}}),
     ])
     .await;
@@ -1400,6 +1401,19 @@ async fn pi_runs_an_accounts_model_by_its_rpc_and_only_works() {
     assert!(scope.contains("Outside Axiom's sandbox"), "{scope}");
     let (o, _, all) = t.ended().await;
     assert_eq!((o, texts(&all, ItemKind::Prose)), (Outcome::Completed, vec!["Done.".into()]));
+    // What it used, on which account, and how full its context is by then.
+    let used = all.iter().find_map(|b| match b {
+        Body::Usage { of, cost: Some(cost), on: Some(on), .. } => {
+            Some((*of, cost.amount, on.connection.clone()))
+        }
+        _ => None,
+    });
+    assert_eq!(used, Some((Covers::Answer, 0.5, Some(c.clone()))));
+    let full = all.iter().find_map(|b| match b {
+        Body::AgentContext { used, window, .. } => Some((*used, *window)),
+        _ => None,
+    });
+    assert_eq!(full, Some((Some(100), Some(400_000))));
     let seen = t.seen();
     let args: Vec<&str> =
         seen["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
