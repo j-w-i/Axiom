@@ -14,6 +14,7 @@ import '../ui/commands.dart';
 import '../ui/controls.dart';
 import '../ui/editable.dart';
 import '../ui/icons.dart';
+import '../ui/keymap.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
 import 'drafts.dart';
@@ -71,6 +72,15 @@ String? keyBytes(KeyEvent e, {bool appCursor = false}) {
   final ch = e.character;
   if (ch == null || ch.isEmpty || ch.codeUnitAt(0) < 0x20 && ch != '\t') return null;
   return k.isAltPressed && ch.length == 1 && ch.codeUnitAt(0) < 0x80 ? '\x1b$ch' : ch;
+}
+
+/// Whether a key is the terminal's while it has the keyboard. The window has those with Command, or
+/// elsewhere with Control and Shift; and Control+Tab, which no program tells from Tab.
+bool terminalKeeps(KeyEvent e) {
+  final k = HardwareKeyboard.instance;
+  final windows = Command.isMac ? k.isMetaPressed : k.isControlPressed && k.isShiftPressed;
+  if (windows || k.isControlPressed && e.logicalKey == LogicalKeyboardKey.tab) return false;
+  return keyBytes(e) != null;
 }
 
 /// What is pasted, as the terminal takes it: marked as pasted where the program asks for that, and
@@ -192,7 +202,7 @@ class _TerminalViewState extends State<TerminalView> {
       unawaited(_fromClipboard());
       return KeyEventResult.handled;
     }
-    final bytes = keyBytes(e, appCursor: _screen?.appCursor ?? false);
+    final bytes = terminalKeeps(e) ? keyBytes(e, appCursor: _screen?.appCursor ?? false) : null;
     if (bytes == null) return KeyEventResult.ignored;
     if ((_screen?.back ?? 0) > 0) unawaited(widget.store.scrollTerminal(widget.terminal, 0));
     _type(bytes);
@@ -379,7 +389,9 @@ class _TerminalViewState extends State<TerminalView> {
                 color: c.block.fill,
                 child: Padding(
                   padding: const EdgeInsets.all(8),
-                  child: LayoutBuilder(builder: (context, box) => _grid(t, box)),
+                  child: LayoutBuilder(
+                    builder: (context, box) => OwnKeys(terminalKeeps, child: _grid(t, box)),
+                  ),
                 ),
               ),
             ),

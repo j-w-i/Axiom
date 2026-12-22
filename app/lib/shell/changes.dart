@@ -14,6 +14,7 @@ import '../transcript/safe_text.dart';
 import '../ui/commands.dart';
 import '../ui/controls.dart';
 import '../ui/icons.dart';
+import '../ui/keymap.dart';
 import '../ui/overlay.dart';
 import '../ui/prefs.dart';
 import '../ui/surface.dart';
@@ -498,7 +499,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
                   child: AxButton.icon(
                     AxIcon.edit,
                     label: _asking ? 'Asking for a message' : 'Suggest a message',
-                    shortcut: Command.suggest.keys,
+                    shortcut: Keymap.of(context).labelOf(Command.suggest),
                     onPressed: _busy || _asking || chosen.isEmpty
                         ? null
                         : () => unawaited(_suggest(chosen)),

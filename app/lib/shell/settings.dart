@@ -13,6 +13,7 @@ import '../ui/overlay.dart';
 import '../ui/prefs.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
+import 'keys_page.dart';
 import 'start.dart';
 
 /// What a person chooses about the window.
@@ -85,7 +86,13 @@ class SettingsPage extends StatelessWidget {
         ),
         row(
           'Zoom',
-          'Everything in the window. ${Command.zoomIn.keys}, ${Command.zoomOut.keys}, ${Command.zoomReset.keys}',
+          [
+            'Everything in the window.',
+            [
+              for (final c in const [Command.zoomIn, Command.zoomOut, Command.zoomReset])
+                ?p.keys.labelOf(c),
+            ].join(', '),
+          ].join(' ').trimRight(),
           choose(
             'Zoom',
             [for (final x in Prefs.zooms) AxMenuItem(x, '${(x * 100).round()}%')],
@@ -186,6 +193,8 @@ class SettingsPage extends StatelessWidget {
         ),
       ]),
       if (limits case final f?) ...[const SizedBox(height: 18), _Limits(f)],
+      const SizedBox(height: 18),
+      const KeysPart(),
     ]);
   }
 }

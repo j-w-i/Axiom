@@ -6,11 +6,13 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod filled;
 mod import;
 pub mod limits;
 mod schedules;
 pub mod script;
 
+pub use filled::{Filled, PROMPT};
 pub use import::*;
 pub use schedules::*;
 
@@ -1393,9 +1395,14 @@ pub enum Call {
     #[serde(rename = "host.waiting")]
     Waiting {},
     /// Shows a folder in the windows that are open, as where a session could begin. Nothing begins,
-    /// and nothing is allowed. Answers with how many windows there are.
+    /// and nothing is allowed. Answers with how many windows there are; with a prompt, which is put
+    /// into the box there, also with how many characters of it were `hidden`.
     #[serde(rename = "window.open")]
-    Open { path: String },
+    Open {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+    },
     #[serde(rename = "connection.list")]
     Connections {},
     /// Adds an account, a key or a server. The secret goes to the system's store and nowhere else.
@@ -1783,6 +1790,8 @@ pub enum Message {
     /// A person asked in a terminal for this folder to be shown. Only to windows.
     Open {
         open: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filled: Option<Filled>,
     },
 }
 

@@ -119,13 +119,22 @@ class FolderLook extends ChangeNotifier {
   void search(bool on) {
     searching = on;
     finding = false;
-    if (on) close();
+    if (on) _aside();
     notifyListeners();
   }
 
   void find(bool on) {
     finding = on;
+    if (on) _aside();
     notifyListeners();
+  }
+
+  /// What stands in front of the list goes from the panel: what was asked for would be under it. A
+  /// terminal goes on, and is in the list.
+  void _aside() {
+    terminal = null;
+    browser = null;
+    close();
   }
 
   bool _gone = false;

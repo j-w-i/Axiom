@@ -16,6 +16,7 @@ import '../ui/overlay.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
 import 'drafts.dart';
+import 'handed.dart';
 import 'offers.dart';
 import 'models_part.dart';
 import 'programs.dart';
@@ -287,6 +288,9 @@ class StartDraft extends ChangeNotifier {
   Widget? over(BuildContext context) => null;
   final say = TextEditingController(), folder = TextEditingController();
   final model = TextEditingController(), name = TextEditingController();
+
+  /// What came for the box from outside.
+  late final handed = Handed(say, folder)..addListener(tell);
 
   /// What it runs with: unless its person chooses, an account's model in whichever runs them.
   String harness = chosenRunner;
@@ -594,6 +598,7 @@ class StartDraft extends ChangeNotifier {
   void dispose() {
     _gone = true;
     _named?.cancel();
+    handed.dispose();
     say.dispose();
     folder.dispose();
     model.dispose();

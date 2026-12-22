@@ -564,7 +564,11 @@ fn main() -> Result<(), serde_json::Error> {
                 state: OriginalState::Changed,
             })?,
         },
-        Message::Open { open: "/w".into() },
+        Message::Open { open: "/w".into(), filled: None },
+        Message::Open {
+            open: "/w".into(),
+            filled: Some(Filled { prompt: "Fix the cache.\nThen test it.".into(), hidden: 2 }),
+        },
         Message::Ok {
             id: 40,
             result: serde_json::to_value(vec![

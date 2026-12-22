@@ -17,6 +17,8 @@ mod editor;
 mod faults;
 mod files;
 mod folders;
+mod handed;
+pub mod hidden;
 mod import;
 mod limits;
 mod log;

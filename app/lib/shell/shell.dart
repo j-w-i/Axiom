@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../host/filled.dart';
 import '../host/host_store.dart';
 import '../host/proto.dart';
 import '../host/schedule.dart';
@@ -14,6 +15,7 @@ import '../patterns/context_gauge.dart';
 import '../patterns/model_name.dart';
 import '../patterns/models.dart';
 import '../patterns/session_panel.dart';
+import '../transcript/asked.dart';
 import '../transcript/find_here.dart';
 import '../transcript/safe_text.dart';
 import '../transcript/inline.dart';
@@ -21,6 +23,7 @@ import '../transcript/transcript_view.dart';
 import '../ui/commands.dart';
 import '../ui/controls.dart';
 import '../ui/icons.dart';
+import '../ui/keymap.dart';
 import '../ui/overlay.dart';
 import '../ui/prefs.dart';
 import '../ui/press.dart';
@@ -182,6 +185,29 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   bool _list = true;
   bool _finding = false;
 
+  /// What the search looks through in place of everything: what an agent was asked.
+  List<Found>? _prompts;
+
+  void _amongPrompts(AgentModel a) {
+    final all = promptsOf(a), n = all.length;
+    setState(() {
+      _finding = true;
+      _prompts = [
+        for (var k = n - 1; k >= 0 && k >= n - 500; k--)
+          Found(
+            promptLine(all[k]),
+            () {
+              _show(_View.work);
+              // From another page the conversation is there with the next frame.
+              WidgetsBinding.instance.addPostFrameCallback((_) => goToPrompt(a, all[k]));
+            },
+            detail: all[k].name.isEmpty ? null : literal(all[k].name),
+            keys: '${k + 1} of $n',
+          ),
+      ];
+    });
+  }
+
   /// What has changed in the open session's folder.
   FolderChanges? _changes;
   FolderChanges _changesOf(SessionModel m) {
@@ -246,6 +272,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   }
 
   final _commands = Commands();
+  Keymap get _keys => PrefsScope.maybeOf(context)?.value.keys ?? const Keymap();
 
   /// Another session: the one so far from the open one in the list, around its end.
   void _by(int d) {
@@ -275,7 +302,10 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       case Command.start:
         _startIn(null);
       case Command.find:
-        setState(() => _finding = !_finding);
+        setState(() {
+          _finding = !_finding;
+          _prompts = null;
+        });
       case Command.accounts:
         _show(_View.accounts);
       case Command.settings:
@@ -316,23 +346,36 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
           Command.access ||
           Command.allow ||
           Command.deny ||
-          Command.suggest:
+          Command.suggest ||
+          Command.askedBefore ||
+          Command.askedNext:
         // Of what is on the screen. Nothing there: it is nobody's.
         return _commands.run(c);
     }
     return true;
   }
 
-  /// The window's own keys, wherever the keyboard is.
+  /// The window's own keys, wherever the keyboard is. What it takes nobody else is given.
   bool _key(KeyEvent e) {
-    if (Command.place(e) case final n? when !_finding) {
+    if (!_pressed(e)) return false;
+    _took = e;
+    return true;
+  }
+
+  KeyEvent? _took;
+  KeyEventResult _after(KeyEvent e) =>
+      identical(e, _took) ? KeyEventResult.handled : KeyEventResult.ignored;
+
+  bool _pressed(KeyEvent e) {
+    if (e is! KeyDownEvent || OwnKeys.keep(e)) return false;
+    if (Keymap.place(e) case final n? when !_finding) {
       final all = sessionOrder(widget.store);
       if (n > all.length) return false;
       _open(all[n - 1]);
       return true;
     }
     if (commandKey(e) case final n? when !_finding) return _command(n);
-    final c = Command.of(e);
+    final c = _keys.pressed(e);
     if (c == null) return false;
     // Nothing is decided on from under the search.
     if (_finding && c != Command.find) return false;
@@ -345,7 +388,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       (Command.accounts, AxIcon.account),
       (Command.settings, AxIcon.list),
     ])
-      Found(c.label, () => _run(c), icon: icon, keys: c.keys),
+      Found(c.label, () => _run(c), icon: icon, keys: _keys.labelOf(c)),
     Found('Schedules', () => _show(_View.schedules), icon: AxIcon.clock),
     Found('New schedule', () => _setSchedule(null), icon: AxIcon.clock),
     Found(
@@ -355,6 +398,14 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       icon: AxIcon.chat,
     ),
     if (s.current case final m?) ...[
+      if (m.agents[_agent] ?? m.agents.values.firstOrNull case final a?
+          when a.items.any((i) => i.kind == ItemKind.prompt))
+        Found(
+          'Prompts in this conversation',
+          () => _amongPrompts(a),
+          detail: oneLine(literal(a.name), 40),
+          icon: AxIcon.chat,
+        ),
       if (m.workspace != null)
         Found(
           'Add an agent',
@@ -393,10 +444,15 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         Command.usual => true,
         Command.next || Command.previous => s.sessions.length > 1,
         Command.request => s.needs.any((w) => w.need == Need.asks),
-        Command.stop || Command.findHere || Command.model || Command.access => _commands.can(c),
+        Command.stop ||
+        Command.findHere ||
+        Command.model ||
+        Command.access ||
+        Command.askedBefore ||
+        Command.askedNext => _commands.can(c),
         _ => false,
       })
-        Found(c.label, () => _run(c), icon: AxIcon.more, keys: c.keys),
+        Found(c.label, () => _run(c), icon: AxIcon.more, keys: _keys.labelOf(c)),
   ];
 
   void _open(String id) {
@@ -428,6 +484,14 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     _startIn(path);
   }
 
+  /// The same with words for its box: they are shown there, and its person sends them or does not.
+  void _filled(String path, Filled words) {
+    if (!mounted) return;
+    setState(() => _finding = false);
+    _start.handed.take(path, words);
+    _show(_View.start);
+  }
+
   /// The folder that is held over the window.
   String? _over;
   void _held(String? folder) => mounted ? setState(() => _over = folder) : null;
@@ -448,7 +512,10 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_key);
-    widget.store.onFolder = _folder;
+    FocusManager.instance.addEarlyKeyEventHandler(_after);
+    widget.store
+      ..onFolder = _folder
+      ..onFilled = _filled;
     widget.drags?.listen(
       over: _held,
       out: () => _held(null),
@@ -466,7 +533,10 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     HardwareKeyboard.instance.removeHandler(_key);
-    widget.store.onFolder = null;
+    FocusManager.instance.removeEarlyKeyEventHandler(_after);
+    widget.store
+      ..onFolder = null
+      ..onFilled = null;
     widget.drags?.stop();
     _changes?.dispose();
     _look?.dispose();
@@ -521,7 +591,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                 final open = _panel(context);
                 return PanelKey(
                   open: open ?? false,
-                  shortcut: Command.panel.keys,
+                  shortcut: Keymap.of(context).labelOf(Command.panel),
                   onPressed: open == null ? null : () => _change(!open),
                 );
               },
@@ -741,8 +811,15 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                   Positioned.fill(
                     child: GivesFocusBack(
                       child: SearchBox(
-                        all: _everything(s),
-                        onClose: () => setState(() => _finding = false),
+                        key: ValueKey(_prompts == null),
+                        all: _prompts ?? _everything(s),
+                        among: _prompts == null
+                            ? 'Search sessions and actions'
+                            : 'Search the prompts of this conversation',
+                        onClose: () => setState(() {
+                          _finding = false;
+                          _prompts = null;
+                        }),
                       ),
                     ),
                   ),
@@ -1383,7 +1460,7 @@ class _Side extends StatelessWidget {
                   AxButton.icon(
                     AxIcon.sidebar,
                     label: 'Hide the sidebar',
-                    shortcut: Command.list.keys,
+                    shortcut: Keymap.of(context).labelOf(Command.list),
                     tone: AxTone.quiet,
                     iconFilled: true,
                     onPressed: onHide,
@@ -1401,13 +1478,18 @@ class _Side extends StatelessWidget {
               NavRow(
                 AxIcon.plus,
                 'New session',
-                keys: Command.start.keys,
+                keys: Keymap.of(context).labelOf(Command.start),
                 selected: view == _View.start,
                 act: true,
                 onPressed: () => onStart(null),
               ),
               const SizedBox(height: 3),
-              NavRow(AxIcon.search, 'Search', keys: Command.find.keys, onPressed: onFind),
+              NavRow(
+                AxIcon.search,
+                'Search',
+                keys: Keymap.of(context).labelOf(Command.find),
+                onPressed: onFind,
+              ),
             ],
           ),
         ),
@@ -1442,7 +1524,7 @@ class _Side extends StatelessWidget {
               NavRow(
                 AxIcon.list,
                 'Settings',
-                keys: Command.settings.keys,
+                keys: Keymap.of(context).labelOf(Command.settings),
                 selected: view == _View.settings,
                 onPressed: onSettings,
               ),
@@ -1450,7 +1532,7 @@ class _Side extends StatelessWidget {
               NavRow(
                 AxIcon.account,
                 'Accounts',
-                keys: Command.accounts.keys,
+                keys: Keymap.of(context).labelOf(Command.accounts),
                 selected: view == _View.accounts,
                 onPressed: onAccounts,
               ),

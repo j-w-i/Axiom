@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +10,7 @@ import '../host/session_model.dart';
 import '../patterns/highlight.dart';
 import '../patterns/languages.dart';
 import '../patterns/transcript_parts.dart';
+import '../ui/commands.dart';
 import '../ui/controls.dart';
 import '../ui/editable.dart';
 import '../ui/icons.dart';
@@ -15,6 +18,7 @@ import '../ui/press.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
 import 'afterwards.dart';
+import 'asked.dart';
 import 'inline.dart';
 import 'markdown.dart';
 import 'safe_text.dart';
@@ -233,6 +237,9 @@ class TranscriptViewState extends State<TranscriptView> {
   void _open() {
     _rest();
     _rows = TranscriptRows(widget.agent);
+    showsIn(widget.agent, this);
+    _asked = null;
+    _said = '';
     widget.agent.addListener(_changed);
     _listen();
     _atEnd = true;
@@ -246,6 +253,8 @@ class TranscriptViewState extends State<TranscriptView> {
   }
 
   void _close(AgentModel a) {
+    _unmark?.cancel();
+    showsIn(a, null, was: this);
     a.removeListener(_changed);
     for (final i in _listening) {
       i.removeListener(_changed);
@@ -298,13 +307,14 @@ class TranscriptViewState extends State<TranscriptView> {
   }
 
   /// The first row in view and where its top is, from the last layout.
-  (TranscriptRow, double)? _firstVisible() {
+  /// With [of], where that one is, if it is in view.
+  (TranscriptRow, double)? _firstVisible([TranscriptRow? of]) {
     final view = context.findRenderObject();
     if (view is! RenderBox || !view.hasSize) return null;
     (TranscriptRow, double)? best;
     void visit(RenderObject o) {
       if (o is RenderMetaData && o.metaData is TranscriptRow) {
-        if (!o.hasSize || !o.attached) return;
+        if (!o.hasSize || !o.attached || of != null && !identical(o.metaData, of)) return;
         final y = o.localToGlobal(Offset.zero, ancestor: view).dy;
         if (y + o.size.height > 0 && y < view.size.height && (best == null || y < best!.$2)) {
           best = (o.metaData as TranscriptRow, y);
@@ -378,8 +388,62 @@ class TranscriptViewState extends State<TranscriptView> {
   /// What was searched for and is gone to.
   TranscriptRow? _found;
 
+  /// The prompt that was gone to last, and how it is said to who does not see it.
+  ItemModel? _asked;
+  String _said = '';
+  Timer? _unmark;
+
+  /// Goes to what was asked before, or with 1 after, what is read now. After the newest is the end,
+  /// and it is followed again.
+  void prompt(int by) {
+    final all = promptsIn(_rows.rows);
+    if (all.isEmpty) return;
+    final (before, after) = _around(all);
+    final to = by < 0 ? before : after;
+    if (to >= all.length) {
+      if (_atEnd) return;
+      toEnd();
+      setState(() => _said = 'The end');
+      return;
+    }
+    _goTo(all, to < 0 ? 0 : to);
+  }
+
+  /// Goes to one that was chosen.
+  void goTo(ItemModel i) {
+    final all = promptsIn(_rows.rows), at = all.indexWhere((a) => identical(a.$1, i));
+    if (at >= 0) _goTo(all, at);
+  }
+
+  void _goTo(List<(ItemModel, TranscriptRow)> all, int at) {
+    final i = all[at].$1;
+    mark(i, 0);
+    setState(() {
+      _asked = i;
+      _said = 'Prompt ${at + 1} of ${all.length}';
+    });
+    _unmark = Timer(AxMotion.pointed, () => mark(null, 0));
+  }
+
+  /// The prompts before and after what is read: the one that was gone to, while it is in view, or
+  /// else what stands first in it.
+  (int, int) _around(List<(ItemModel, TranscriptRow)> all) {
+    final at = all.indexWhere((a) => identical(a.$1, _asked));
+    if (at >= 0 && (_firstVisible(all[at].$2)?.$2 ?? -1) >= 0) return (at - 1, at + 1);
+    final first = _atEnd ? null : _firstVisible();
+    if (first == null) return (all.length - 1, all.length);
+    final (row, y) = first;
+    final after = all.indexWhere((a) => a.$2.ordinal > row.ordinal);
+    return (
+      // One that is cut off above is gone back to.
+      all.lastIndexWhere((a) => a.$2.ordinal < row.ordinal || identical(a.$2, row) && y < 0),
+      after < 0 ? all.length : after,
+    );
+  }
+
   /// Goes to a part of an item and marks it; with null marks nothing.
   void mark(ItemModel? i, int part) {
+    _unmark?.cancel();
     if (i == null) {
       if (_found != null) setState(() => _found = null);
       return;
@@ -435,6 +499,7 @@ class TranscriptViewState extends State<TranscriptView> {
 
   void toEnd() => setState(() {
     _rest();
+    _asked = null;
     _epoch++;
     _pivot = _fromEnd();
     _atEnd = true;
@@ -448,7 +513,13 @@ class TranscriptViewState extends State<TranscriptView> {
   }
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
+  Widget build(BuildContext context) => OnCommand(
+    Command.askedBefore,
+    () => prompt(-1),
+    child: OnCommand(Command.askedNext, () => prompt(1), child: _sized(context)),
+  );
+
+  Widget _sized(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
       final ahead = box.maxHeight.isFinite ? (box.maxHeight / 18).ceil() + 24 : 80;
       if (ahead > _ahead) {
@@ -474,7 +545,10 @@ class TranscriptViewState extends State<TranscriptView> {
           // Clear of where what scrolls goes out of sight.
           padding: EdgeInsets.only(top: k == 0 ? 16 : 0),
           child: _Marked(
-            identical(rows[k], _found),
+            identical(rows[k], _found) ||
+                // Of a prompt that was gone to, the whole tile.
+                (_unmark?.isActive ?? false) && identical(rows[k].item, _asked),
+            tile: rows[k].item?.kind == ItemKind.prompt && !rows[k].isEnd,
             child: _RowView(
               rows,
               k,
@@ -517,6 +591,7 @@ class TranscriptViewState extends State<TranscriptView> {
         label: 'Transcript of ${a.name}',
         child: Stack(
           children: [
+            Semantics(liveRegion: true, label: _said, child: const SizedBox.square(dimension: 1)),
             Positioned.fill(
               child: Listener(
                 onPointerDown: (_) => _pressed++,
@@ -703,19 +778,25 @@ class _Ending extends StatelessWidget {
 /// Reading width, and the width of what was asked.
 const _measure = AxSpace.column, _asked = 600.0;
 
-/// Where a search has come to.
-class _Marked extends StatelessWidget {
-  const _Marked(this.on, {required this.child});
+/// Where a search has come to. What stands on a [tile] has that marked, and nothing beside it.
+class _Marked extends InheritedWidget {
+  _Marked(this.on, {required Widget child, bool tile = false})
+    : super(
+        child: Builder(
+          builder: (context) => DecoratedBox(
+            decoration: BoxDecoration(
+              color: on && !tile ? Ax.of(context).colors.selected : null,
+              borderRadius: BorderRadius.circular(AxRadius.key),
+            ),
+            child: child,
+          ),
+        ),
+      );
   final bool on;
-  final Widget child;
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_Marked>()?.on ?? false;
   @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(
-      color: on ? Ax.of(context).colors.selected : null,
-      borderRadius: BorderRadius.circular(AxRadius.key),
-    ),
-    child: child,
-  );
+  bool updateShouldNotify(_Marked old) => old.on != on;
 }
 
 final _views = Expando<BlockView>('block views');
@@ -1161,6 +1242,7 @@ class _Voice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = Ax.of(context).colors;
+    final tile = _Marked.of(context) ? c.slab : c.plate;
     final inner = SizedBox(
       width: fits ? null : double.infinity,
       child: Padding(
@@ -1168,12 +1250,12 @@ class _Voice extends StatelessWidget {
         child: child,
       ),
     );
-    if (opens && closes) return Surface(c.plate, radius: AxRadius.card, child: inner);
+    if (opens && closes) return Surface(tile, radius: AxRadius.card, child: inner);
     // Parts of one tile, each a row of its own: they make one shape, without its edges.
     const r = Radius.circular(AxRadius.card);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: c.plate.fill,
+        color: tile.fill,
         borderRadius: BorderRadius.vertical(
           top: opens ? r : Radius.zero,
           bottom: closes ? r : Radius.zero,

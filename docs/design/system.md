@@ -47,9 +47,11 @@ Source of truth: `app/lib/ui/tokens.dart`. Gallery: `app/lib/gallery/`. Images: 
 
 Radii: check 5, control 8, code 10, card 12, canvas 12, composer 16. Controls are 30 high, fields 32, icon keys square, the act of the composer round. A held key gives 3 %; a ground comes in 110 ms. Icons are Microsoft's Fluent (16, one pixel of line, round corners), as path data in `icon_data.dart`. Type 11–22, a little tight, with Inter's display cut as it grows. Density compact/regular/roomy changes control height (26/30/34), never type size.
 States for every control: rest, hover, held, engaged, focused (keyboard ring), disabled (a main act and a key keep a hairline outline with grey words; a quiet key is flat words), loading, error.
-Keys of the window: new session N, search K, accounts comma, sidebar B, panel D, zoom + − 0, with ⌘ on macOS and Ctrl elsewhere. Text size has no keys of its own; it is found by the search.
+Keys of the window, as they come: new session N, search K, accounts comma, sidebar B, panel D, zoom + − 0, prompt before and after ⇧↑ ⇧↓, with ⌘ on macOS and Ctrl elsewhere. Text size has no keys of its own; it is found by the search. A person changes them in Settings › Keys (`ui/keymap.dart`); beside a control stands what they are now (`Keymap.labelOf`), never the constant. A terminal keeps what is its own: the window has ⌘ there, elsewhere Ctrl+Shift.
 
-**A request** is shown whole, spelled out, and cannot be allowed before it has been seen to its end.
+**A request** is shown whole, spelled out, and cannot be allowed before it has been seen to its end. No key that is chosen for it goes round that, and it takes two held keys, or a function key with one.
+
+**Words from outside** (`axiom open --prompt`) stand in the box of a new session under a line that says so for as long as they are there. They replace nothing that was being written, and are sent by nobody but the person, not before they could be seen.
 
 ## History
 | Round | Concepts | Verdict |

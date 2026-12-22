@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
+import 'keymap.dart';
 import 'tokens.dart';
 
 enum Look { system, light, dark }
@@ -22,6 +23,7 @@ class Prefs {
     this.diffSide = false,
     this.diffSpace = true,
     this.diffWrap = false,
+    this.keys = const Keymap(),
   });
 
   /// Whatever is not known is as it comes: an older or a newer Axiom may have written it.
@@ -51,6 +53,7 @@ class Prefs {
       diffSide: j['diffSide'] is bool && j['diffSide'] as bool,
       diffSpace: j['diffSpace'] is! bool || j['diffSpace'] as bool,
       diffWrap: j['diffWrap'] is bool && j['diffWrap'] as bool,
+      keys: Keymap.decode(j['keys']),
     );
   }
 
@@ -90,6 +93,9 @@ class Prefs {
   /// that go on.
   final bool diffSide, diffSpace, diffWrap;
 
+  /// Which keys do what.
+  final Keymap keys;
+
   /// One has been chosen.
   Prefs using(String model) =>
       copyWith(used: [model, ...used.where((m) => m != model)].take(lately).toList());
@@ -115,6 +121,7 @@ class Prefs {
     bool? diffSide,
     bool? diffSpace,
     bool? diffWrap,
+    Keymap? keys,
   }) => Prefs(
     look: look ?? this.look,
     text: text ?? this.text,
@@ -129,6 +136,7 @@ class Prefs {
     diffSide: diffSide ?? this.diffSide,
     diffSpace: diffSpace ?? this.diffSpace,
     diffWrap: diffWrap ?? this.diffWrap,
+    keys: keys ?? this.keys,
   );
 
   /// The next one up or down, as far as there is one.
@@ -151,6 +159,7 @@ class Prefs {
     'diffSide': diffSide,
     'diffSpace': diffSpace,
     'diffWrap': diffWrap,
+    if (keys != const Keymap()) 'keys': keys.encode(),
   };
 
   @override
@@ -168,7 +177,8 @@ class Prefs {
       listEquals(other.used, used) &&
       other.diffSide == diffSide &&
       other.diffSpace == diffSpace &&
-      other.diffWrap == diffWrap;
+      other.diffWrap == diffWrap &&
+      other.keys == keys;
   @override
   int get hashCode => Object.hash(
     look,
@@ -184,6 +194,7 @@ class Prefs {
     diffSide,
     diffSpace,
     diffWrap,
+    keys,
   );
 }
 

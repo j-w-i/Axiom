@@ -14,6 +14,7 @@ import '../ui/commands.dart';
 import '../ui/controls.dart';
 import '../ui/editable.dart';
 import '../ui/icons.dart';
+import '../ui/keymap.dart';
 import '../ui/marks.dart';
 import '../ui/overlay.dart' show AxHint;
 import '../ui/prefs.dart';
@@ -197,8 +198,12 @@ class _ModelPickerState extends State<ModelPicker> {
     _words.clear();
   });
 
+  // A number is a model here, and no session.
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      OwnKeys((e) => Keymap.place(e) != null, child: _picker(context));
+
+  Widget _picker(BuildContext context) {
     final p = PrefsScope.of(context);
     return ListenableBuilder(listenable: of.store, builder: (context, _) => _build(context, p));
   }
