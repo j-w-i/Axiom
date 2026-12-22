@@ -709,12 +709,13 @@ fn the_last_events_with_some_words_are_found() {
         |seq, t: &str| Event { seq, at: seq, body: Body::SessionTitled { title: t.into() } };
     j.append(&s, &[title(2, "red 100%"), title(3, "blue"), title(4, "red_")]).unwrap();
     let r = Reader::open(&p).unwrap();
-    let found = |words: &str, among| r.last_with(&s, words, among).unwrap();
+    let found = |words: &str, among| r.last_with(&s, words, among, 1000).unwrap();
     let is = |t: &str| Body::SessionTitled { title: t.into() };
     assert_eq!(found("red", 10), [is("red_"), is("red 100%")], "the last first");
     assert_eq!(found("red", 2), [is("red_")], "of the last two");
     assert_eq!(found("100%", 10), [is("red 100%")], "as they are, not as a pattern");
-    assert!(r.last_with(&SessionId::new(), "red", 10).unwrap().is_empty());
+    assert!(r.last_with(&SessionId::new(), "red", 10, 1000).unwrap().is_empty());
+    assert!(r.last_with(&s, "red", 10, 20).unwrap().is_empty(), "too long");
 }
 
 #[test]

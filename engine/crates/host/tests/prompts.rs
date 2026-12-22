@@ -185,6 +185,34 @@ fn done(reply: &str) -> Vec<Value> {
     turn("", reply).split_off(2)
 }
 
+/// All that waited is told together once the turn is over, in the order in which it was said, however
+/// it was to be heard.
+#[tokio::test]
+async fn what_waited_is_told_in_the_order_in_which_it_was_said() {
+    let mut t = T::new(&acp(&[
+        hear("go"),
+        words("thinking"),
+        json!({"sleep": 1500}),
+        end(2, "end_turn"),
+        hear("one;\n\ntwo;\n\nthree;\n\nfour;"),
+        words("ok"),
+        end(3, "end_turn"),
+        json!({"hang": true}),
+    ]))
+    .await;
+    let a = t.agent("goose", Access::Ask).await;
+    t.prompt(&a, "go").await;
+    t.allow_start().await;
+    t.working().await;
+    for (text, after) in [("one;", false), ("two;", true), ("three;", false), ("four;", true)] {
+        t.says(&a, text, after).await;
+    }
+    t.ended_with(Outcome::Completed).await;
+    t.all().await;
+    assert_eq!(t.told(&["one;", "two;", "three;", "four;"]), [1; 4], "{}", t.heard());
+    assert_eq!(texts(&t.log, ItemKind::Prose), ["thinking", "ok"]);
+}
+
 /// After a stop nothing begins by itself. What waits is said at its person's word, or goes with what
 /// they say next; over a restart too.
 #[tokio::test]

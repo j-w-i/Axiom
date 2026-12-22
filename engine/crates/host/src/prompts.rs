@@ -11,6 +11,8 @@ use crate::{agents::Slot, said::FROM_AGENT, store::Store};
 
 /// Of a session's last events, those that are looked through.
 const AMONG: u32 = 20_000;
+/// Bytes of the longest event in which a prompt says its name.
+const BEGINS: u32 = 4096;
 
 /// What has become of something that was said.
 enum Fate {
@@ -50,7 +52,10 @@ async fn fate(
         }
         return Ok(Fate::Waits(text));
     }
-    let all = store.last_with(session.clone(), item.0.clone(), AMONG).await.map_err(internal)?;
+    let all = store
+        .last_with(session.clone(), item.0.clone(), AMONG, u32::MAX)
+        .await
+        .map_err(internal)?;
     let (mut own, mut waited, mut text) = (false, false, None);
     for b in all {
         match b {
@@ -136,7 +141,8 @@ pub async fn before(
     agent: &AgentId,
     key: &str,
 ) -> Result<Option<Before>, WireError> {
-    let all = store.last_with(session.clone(), key.to_owned(), AMONG).await.map_err(internal)?;
+    let all =
+        store.last_with(session.clone(), key.to_owned(), AMONG, BEGINS).await.map_err(internal)?;
     let said =
         all.into_iter().find_map(|b| match b {
             Body::ItemStarted {

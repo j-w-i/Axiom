@@ -701,13 +701,19 @@ impl Reader {
     }
 
     /// The last events of a session that hold `words`, the last first; looked for in the last
-    /// `among` of them.
-    pub fn last_with(&self, id: &SessionId, words: &str, among: u32) -> Result<Vec<Body>> {
+    /// `among` of them, in those of `most` bytes at most: longer ones are not even read.
+    pub fn last_with(
+        &self,
+        id: &SessionId,
+        words: &str,
+        among: u32,
+        most: u32,
+    ) -> Result<Vec<Body>> {
         let mut q = self.db.prepare_cached(
             "select body from (select body from event where session=? order by seq desc limit ?)
-             where instr(body, ?) > 0",
+             where octet_length(body) <= ? and instr(body, ?) > 0",
         )?;
-        let mut rows = q.query(params![id.0, among, words])?;
+        let mut rows = q.query(params![id.0, among, most, words])?;
         let mut all = Vec::new();
         while let Some(r) = rows.next()? {
             all.extend(decode(r.get_ref(0)?.as_str().unwrap_or_default()));

@@ -166,8 +166,14 @@ impl Store {
     ) -> Result<Option<String>> {
         self.write(move |j| j.take_back(&id, &agent, &item)).await
     }
-    pub async fn last_with(&self, id: SessionId, words: String, among: u32) -> Result<Vec<Body>> {
-        self.read_with(move |r| r.last_with(&id, &words, among)).await
+    pub async fn last_with(
+        &self,
+        id: SessionId,
+        words: String,
+        among: u32,
+        most: u32,
+    ) -> Result<Vec<Body>> {
+        self.read_with(move |r| r.last_with(&id, &words, among, most)).await
     }
     pub async fn put_frames(
         &self,

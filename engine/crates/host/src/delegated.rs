@@ -718,11 +718,13 @@ impl Attempt {
         cancel: &mut watch::Receiver<bool>,
     ) -> Result<Done, Stop> {
         let mut words = Words::new(words);
+        let mut turned = false;
         self.opened(cancel).await?;
         let mut done = Done { outcome: Outcome::Completed, stop: String::new(), error: None };
         while !words.now.is_empty() && done.outcome == Outcome::Completed && !*cancel.borrow() {
             while let Ok(w) = inbox.try_recv() {
-                let after = self.after(&w);
+                // What was to wait for the end of a turn has waited for it, once there was one.
+                let after = !turned && self.after(&w);
                 self.asked_by(words.put(w, after));
             }
             match self.give(&mut words.now).await? {
@@ -738,6 +740,7 @@ impl Attempt {
             }
             done = self.until_done(inbox, &mut words, cancel).await?;
             words.turned();
+            turned = true;
         }
         Ok(done)
     }
