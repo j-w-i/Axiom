@@ -187,8 +187,12 @@ async fn what_waits_names_its_files_still_after_the_host_was_gone() {
     t.prompt(&a, "go").await;
     t.allow_start().await;
     t.until(|b| matches!(b, Body::PromptHeard { .. }).then_some(())).await;
-    let f = up(&mut t.c, "log.txt", b"one").await;
-    t.c.call(say(&t, &a, "and", "k", vec![f.attachment.clone()])).await.unwrap();
+    // As many as may be, with names as long as they may be and that are longer in JSON.
+    let mut ids = Vec::new();
+    for _ in 0..MOST_ATTACHED {
+        ids.push(up(&mut t.c, &"\"".repeat(120), b"one").await.attachment);
+    }
+    t.c.call(say(&t, &a, "and", "k", ids.clone())).await.unwrap();
     // One that was not said, and one that was still coming.
     let unsaid = up(&mut t.c, "other.txt", b"two").await;
     t.c.call(Call::AttachBegin { name: "half".into(), bytes: 9 }).await.unwrap();
@@ -198,7 +202,7 @@ async fn what_waits_names_its_files_still_after_the_host_was_gone() {
     assert_eq!(kept, 2, "what came in part is gone, and nothing else");
     t.c.call(Call::AttachRead { attachment: unsaid.attachment, at: 0 }).await.unwrap();
     // The same words under the same name: they waited, and are told now, once.
-    t.c.call(say(&t, &a, "and", "k", vec![f.attachment])).await.unwrap();
+    t.c.call(say(&t, &a, "and", "k", ids)).await.unwrap();
     t.allow_start().await;
     t.ended_with(Outcome::Completed).await;
     let heard = t.heard();
@@ -207,5 +211,8 @@ async fn what_waits_names_its_files_still_after_the_host_was_gone() {
     let v: serde_json::Value = serde_json::from_str(told).unwrap();
     let text = v.pointer("/params/prompt/0/text").unwrap().as_str().unwrap();
     let files = paths(text);
+    assert_eq!(files.len(), MOST_ATTACHED);
+    let said = |b: &&Body| matches!(b, Body::ItemStarted { with, .. } if !with.is_empty());
+    assert_eq!(history(&t.f, &t.s).iter().filter(said).count(), 1);
     assert_eq!(std::fs::read(&files[0]).unwrap(), b"one", "{text}");
 }

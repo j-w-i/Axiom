@@ -4,7 +4,9 @@ import 'dart:ui' as ui;
 import 'package:axiom/host/proto.dart';
 import 'package:axiom/patterns/attached.dart';
 import 'package:axiom/shell/attach.dart';
+import 'package:axiom/shell/new_session.dart';
 import 'package:axiom/shell/outside.dart';
+import 'package:axiom/shell/schedules.dart';
 import 'package:axiom/shell/shell.dart';
 import 'package:axiom/ui/controls.dart';
 import 'package:axiom/ui/tokens.dart';
@@ -313,6 +315,21 @@ void main() {
     await snap(t, 'attach-start');
     // It is a page for a session, and what is dropped on it stays with it.
     expect(s.calls.where((c) => c.first == 'with'), isEmpty);
+    // Files are enough to begin with, and name it.
+    await press(t, 'Start session');
+    expect(s.calls.firstWhere((c) => c.first == 'create')[1], 'plan.txt');
+    final said = s.calls.singleWhere((c) => c.first == 'with');
+    expect([said[1], said[3], said[4]], ['s_new', '', ['at_0']]);
+  });
+
+  testWidgets('what a schedule will say takes no files', (t) async {
+    final (s, _) = await shell(t);
+    final d = ScheduleDraft(s);
+    addTearDown(d.dispose);
+    await t.pumpWidget(const SizedBox());
+    await mount(t, StartPage(d, onStarted: (_) {}, onAccounts: () {}));
+    expect(find.byType(EditableText), findsWidgets);
+    expect(find.keyOf('Attach'), findsNothing);
   });
 
   test('what is in a folder for keys is not read, and neither is a folder', () async {
