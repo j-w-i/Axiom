@@ -217,6 +217,51 @@ void main() {
     expect(find.byType(AllGoOn), findsNothing);
   });
 
+  for (final (name, theme) in [
+    ('light', const AxTheme(colors: AxColors.light)),
+    ('dark', const AxTheme()),
+  ]) {
+    testWidgets('it fits a small window and large text: $name', (t) async {
+      final s = Host()..current = cut();
+      addTearDown(s.dispose);
+      final prefs = ValueNotifier(const Prefs());
+      addTearDown(prefs.dispose);
+      await mount(
+        t,
+        PrefsScope(prefs, child: Shell(s)),
+        size: const Size(760, 700),
+        dpr: 1,
+        theme: theme,
+        textScale: 1.5,
+      );
+      s
+        ..forgets = true
+        ..says([
+          w('Ada', session: 's2', need: Need.cut, run: 'r5', title: 'Other work'),
+          w('Ben', session: 's3', need: Need.cut, run: 'r6', title: 'Third'),
+        ]);
+      await settled(t);
+      await t.tap(key('Continue'));
+      await settled(t);
+      expect(key('Begin again with your last message'), findsOneWidget);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await settled(t);
+      await t.enterText(find.byType(EditableText).last, 'continue all');
+      await settled(t);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await settled(t);
+      expect(find.byType(AllGoOn), findsOneWidget);
+      await snap(t, 'cut-small-$name');
+      // The Enter that chose it, held down or pressed twice, is no yes.
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await settled(t);
+      expect(s.calls.where((c) => c.first != 's'), isEmpty);
+      expect(find.byType(AllGoOn), findsNothing);
+    });
+  }
+
   testWidgets('a turn an agent began by itself says so', (t) async {
     final m = cut()
       ..apply(const [

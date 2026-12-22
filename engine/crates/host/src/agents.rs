@@ -376,11 +376,12 @@ impl Agents {
         f(all.entry(s.clone()).or_default())
     }
 
-    /// Somebody joined the session.
+    /// Whether the end of the host stops this run, and nobody asked for that.
     pub fn cut_short(&self, run: &RunId) -> bool {
         self.cut.get().is_some_and(|all| all.contains(run))
     }
 
+    /// Somebody joined the session.
     pub fn joined(&self, s: &SessionId) {
         self.party(s, |p| p.roster.send_modify(|n| *n += 1));
     }
