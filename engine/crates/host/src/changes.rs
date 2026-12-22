@@ -1601,19 +1601,18 @@ fn lost(err: &str) -> Option<String> {
     (!named.is_empty()).then(|| named.join(", ") + &more)
 }
 
-/// Takes what the remote has of the branch that is followed, as a fast-forward only. What would
-/// change a protected name is refused before anything changes.
-pub async fn pull(
+/// Asks the remote for the branch that is followed. Nothing of the folder changes yet.
+pub async fn ask_for(
     agents: &std::sync::Arc<Agents>,
     session: &SessionId,
     workspace: String,
     repository: Option<String>,
     out: Outside,
-) -> Result<String, WireError> {
+) -> Result<(), WireError> {
     let Some(git) = looking_at(agents, session, workspace, repository).await? else {
         return Err(bad("the folder is not a git repository"));
     };
-    let (remote, _, on, to) = talking(&git, out.file).await?;
+    let (remote, _, _, to) = talking(&git, out.file).await?;
     let spec = format!("refs/heads/{to}:refs/remotes/{remote}/{to}");
     let said = git
         .outside(&["fetch", "--no-recurse-submodules", "--no-tags", "--", &remote, &spec], out)
@@ -1621,6 +1620,24 @@ pub async fn pull(
     if !said.ok {
         return Err(bad(format!("nothing was fetched: {}", said.err)));
     }
+    Ok(())
+}
+
+/// Goes on to what [`ask_for`] brought, as a fast-forward only. What would change a protected name is
+/// refused before anything changes.
+pub async fn pull(
+    agents: &std::sync::Arc<Agents>,
+    session: &SessionId,
+    workspace: String,
+    repository: Option<String>,
+) -> Result<String, WireError> {
+    let Some(git) = looking_at(agents, session, workspace, repository).await? else {
+        return Err(bad("the folder is not a git repository"));
+    };
+    let on = out(&git).await?.branch.ok_or_else(|| bad("no branch is out"))?;
+    let (remote, _) =
+        remote_of(&git, Some(&on)).await?.ok_or_else(|| bad("the repository has no remote"))?;
+    let to = sent_to(&git, &on).await?;
     let theirs = format!("refs/remotes/{remote}/{to}");
     leaves_protected(&git, &theirs, "pull").await?;
     let merged =

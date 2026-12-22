@@ -1467,6 +1467,8 @@ async fn start(
     if setup.of_the_loop() {
         return Err(agents::bad(agents::NO_LOOP));
     }
+    // A person may be having another branch out there this moment.
+    st.agents.repositories.settled(std::path::Path::new(&setup.workspace)).await;
     let s = st.open(&session).await?;
     let run = RunId::new();
     let (live, cancel) = Live::new(st, &session, &run)?;

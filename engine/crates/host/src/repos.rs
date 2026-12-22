@@ -11,7 +11,7 @@ use std::{
 use axiom_policy::Place;
 use axiom_proto::{Author, CopySeen, ErrorCode, SessionId, WireError};
 use serde_json::{Value, json};
-use tokio::sync::OwnedMutexGuard;
+use tokio::sync::{OwnedMutexGuard, watch};
 
 use crate::{
     agents::{Setup, bad},
@@ -27,7 +27,16 @@ const NAMED: usize = 3;
 
 /// One lock for each repository something is done in.
 #[derive(Default)]
-pub struct Locks(Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>);
+pub struct Locks(Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>, watch::Sender<Vec<PathBuf>>);
+
+/// What is out in a repository changes, until this is dropped: no run begins in it meanwhile.
+struct Moving<'a>(&'a Locks, PathBuf);
+
+impl Drop for Moving<'_> {
+    fn drop(&mut self) {
+        self.0.1.send_modify(|all| all.retain(|p| *p != self.1));
+    }
+}
 
 impl Locks {
     async fn hold(&self, root: &Place, wait: Duration) -> Result<OwnedMutexGuard<()>, WireError> {
@@ -40,6 +49,21 @@ impl Locks {
         tokio::time::timeout(wait, one.lock_owned())
             .await
             .map_err(|_| WireError::new(ErrorCode::Busy, "git is still at work in this repository"))
+    }
+
+    fn moving(&self, root: &Place) -> Moving<'_> {
+        let root = root.as_path().to_path_buf();
+        self.1.send_modify(|all| all.push(root.clone()));
+        Moving(self, root)
+    }
+
+    /// Once nothing changes any more under who works in `folder`, or after a while all the same. Who
+    /// is about to begin a run counts as at work already: either this waits, or the change is
+    /// refused.
+    pub async fn settled(&self, folder: &Path) {
+        let mut all = self.1.subscribe();
+        let quiet = all.wait_for(|all| !all.iter().any(|p| meet(p, folder)));
+        let _ = tokio::time::timeout(WAITS, quiet).await;
     }
 }
 
@@ -69,6 +93,13 @@ impl Here {
             changes::place(&st.agents, &session, folder.clone(), repository).await?;
         let _held = st.agents.repositories.hold(&root, WAITS).await?;
         Ok(Self { session, folder, repository: Some(repository), root, _held })
+    }
+
+    /// From now on no run begins here, and none is on.
+    async fn moves<'a>(&self, st: &'a Arc<State>) -> Result<Moving<'a>, WireError> {
+        let moving = st.agents.repositories.moving(&self.root);
+        self.nobody_at_work(st).await?;
+        Ok(moving)
     }
 
     /// Refused while an agent of any session is at work in these files; one in a copy of its own is
@@ -162,13 +193,13 @@ pub async fn commit(
 ) -> Result<Value, WireError> {
     let here = Here::hold(st, session, repository).await?;
     // Nothing of the files changes; the branch under them does.
-    if c.branch.is_some() {
-        here.nobody_at_work(st).await?;
-    }
+    let moving = match c.branch {
+        Some(_) => Some(here.moves(st).await?),
+        None => None,
+    };
     let names: Vec<&str> = c.files.iter().map(|f| f.path.as_str()).collect();
     let on = c.branch.as_deref().map_or_else(String::new, |b| format!(" on a new branch {b}"));
     here.record(st, format!("commit{on}: {}", names.join(", "))).await?;
-    let moved = c.branch.is_some();
     let done = changes::commit(
         &st.agents,
         &here.session,
@@ -182,7 +213,7 @@ pub async fn commit(
         st.cfg.home.clone(),
     )
     .await?;
-    if moved {
+    if moving.is_some() {
         here.tell_agents(st).await?;
     }
     value(done)
@@ -213,7 +244,10 @@ pub async fn pull(
     let (f, r) = (here.folder.clone(), here.repository.clone());
     let what = changes::remote_words(&st.agents, &here.session, f.clone(), r.clone(), &out).await?;
     here.record(st, format!("pull {what}")).await?;
-    let said = changes::pull(&st.agents, &here.session, f, r, out).await?;
+    changes::ask_for(&st.agents, &here.session, f.clone(), r.clone(), out).await?;
+    // Asking may have taken minutes: only now does anything change, and who began meanwhile counts.
+    let _moving = here.moves(st).await?;
+    let said = changes::pull(&st.agents, &here.session, f, r).await?;
     here.tell_agents(st).await?;
     Ok(json!({ "said": said }))
 }
@@ -240,7 +274,7 @@ pub async fn switch(
 ) -> Result<Value, WireError> {
     let here = Here::hold(st, session, repository).await?;
     to.check()?;
-    here.nobody_at_work(st).await?;
+    let _moving = here.moves(st).await?;
     let made = if to.create { "a new branch " } else { "" };
     let from = to.from.as_deref().map_or_else(String::new, |f| format!(" from {f}"));
     here.record(st, format!("switch to {made}{}{from}", to.branch)).await?;
@@ -259,6 +293,19 @@ mod tests {
         let m = |a: &str, b: &str| meet(Path::new(a), Path::new(b));
         assert!(m("/w", "/w") && m("/w", "/w/api") && m("/w/api/src", "/w/api"));
         assert!(!m("/w", "/w2") && !m("/w/api", "/w/web"));
+    }
+
+    #[tokio::test]
+    async fn a_run_waits_for_what_moves_under_it() {
+        let locks = Locks::default();
+        let root = Place::new(if cfg!(windows) { "C:\\w" } else { "/w" }).expect("a place");
+        let moving = locks.moving(&root);
+        let (inside, other) = (root.as_path().join("sub"), root.as_path().with_file_name("x"));
+        let soon = Duration::from_millis(20);
+        assert!(tokio::time::timeout(soon, locks.settled(&other)).await.is_ok(), "elsewhere");
+        assert!(tokio::time::timeout(soon, locks.settled(&inside)).await.is_err(), "it moves");
+        drop(moving);
+        assert!(tokio::time::timeout(soon, locks.settled(&inside)).await.is_ok(), "it is done");
     }
 
     #[tokio::test]
