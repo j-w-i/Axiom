@@ -509,4 +509,135 @@ void main() {
     // The program writes with `/bin/sh`, and the host's own tests of programs are of macOS and
     // Linux only (`host/tests/delegated.rs`).
   }, skip: Platform.isWindows);
+
+  testWidgets('what waits is taken back or said now, and a name is heard once', (t) async {
+    await t.runAsync(() async {
+      final work = Directory('${dir.path}/w')..createSync();
+      var store = HostStore(paths: paths, binary: hostBinary, spawn: false);
+      await store.start();
+      final mine = Directory('${dir.path}/mine')..createSync();
+      final program = '${mine.path}/agent-y';
+      File(fakeAgent).copySync(program);
+      Map<String, Object?> say(int id, Map<String, Object?> result) => {
+        'say': {'jsonrpc': '2.0', 'id': id, 'result': result},
+      };
+      Map<String, Object?> hears(String text) => {
+        'hear': {
+          'method': 'session/prompt',
+          'params': {
+            'prompt': [
+              {'type': 'text', 'text': text},
+            ],
+          },
+        },
+      };
+      void plays(List<Map<String, Object?>> more) => File('${mine.path}/script.jsonl')
+          .writeAsStringSync(
+            [
+              {
+                'hear': {'method': 'initialize'},
+              },
+              say(0, {'protocolVersion': 1, 'agentCapabilities': <String, Object?>{}}),
+              {
+                'hear': {'method': 'session/new'},
+              },
+              say(1, {'sessionId': 's1'}),
+              ...more,
+            ].map(json.encode).join('\n'),
+          );
+      plays([
+        hears('One.'),
+        {
+          'until': {'method': 'session/cancel'},
+        },
+        say(2, {'stopReason': 'cancelled'}),
+      ]);
+      final harness = await store.setProgram(
+        name: 'Agent Y',
+        path: program,
+        args: const ['acp'],
+        vars: const [],
+      );
+      final id = await store.create('S', workspace: work.path);
+      await store.open(id);
+      final agent = await store.addAgent(
+        id,
+        'Lead',
+        Execution(harness: harness),
+        Access.ask,
+        trust: true,
+      );
+      Future<void> until(bool Function() f) async {
+        final end = DateTime.now().add(const Duration(seconds: 20));
+        while (!f()) {
+          expect(DateTime.now().isBefore(end), isTrue, reason: 'too long');
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          await t.pump();
+        }
+      }
+
+      AgentModel a() => store.current!.agents[agent]!;
+      List<String> waits() => [for (final w in a().waits) w.item.source];
+      Future<void> allow() async {
+        await until(() => store.current!.requests.isNotEmpty);
+        await store.answer(id, store.current!.requests.values.single.opened, Answer.once);
+      }
+
+      await store.prompt(id, agent, 'One.');
+      await allow();
+      await until(() => a().hears == Hears.after && a().waits.isEmpty && a().items.isNotEmpty);
+      await store.prompt(id, agent, 'Two.', key: 'k2');
+      await store.prompt(id, agent, 'Three.', after: true);
+      await until(() => waits().length == 2);
+      expect(
+        [waits(), a().waits.last.after],
+        [
+          ['Two.', 'Three.'],
+          true,
+        ],
+      );
+      await store.cancel(id, a().run!);
+      await until(() => a().ended == Outcome.cancelled);
+      expect(waits(), ['Two.', 'Three.'], reason: 'nothing begins by itself');
+      final three = a().waits.last.item.id;
+      expect(await store.takeBack(id, agent, three), 'Three.');
+      await until(() => waits().length == 1);
+      await expectLater(
+        store.takeBack(id, agent, three),
+        throwsA(isA<Failed>().having((e) => e.code, 'code', 'not_found')),
+      );
+      store.dispose();
+      // The host goes, and with it what it remembers.
+      host!.kill(ProcessSignal.sigkill);
+      await host!.exitCode;
+      await startHost();
+      plays([
+        hears('Two.'),
+        say(2, {'stopReason': 'end_turn'}),
+      ]);
+      store = HostStore(paths: paths, binary: hostBinary, spawn: false);
+      await store.start();
+      await store.open(id);
+      await until(() => store.current?.agents[agent]?.waits.length == 1);
+      expect(a().named, contains('k2'));
+      // Said again under its name it is not said again.
+      await store.prompt(id, agent, 'Two.', key: 'k2');
+      final two = a().waits.single.item.id;
+      await store.sayNow(id, agent, two);
+      await allow();
+      await until(() => a().ended == Outcome.completed && a().waits.isEmpty);
+      await expectLater(
+        store.takeBack(id, agent, two),
+        throwsA(isA<Failed>().having((e) => e.code, 'code', 'heard')),
+      );
+      expect(
+        [
+          for (final i in a().items)
+            if (i.kind == ItemKind.prompt) i.source,
+        ],
+        ['One.', 'Two.'],
+      );
+      store.dispose();
+    });
+  }, skip: Platform.isWindows);
 }
