@@ -1032,6 +1032,7 @@ fn a_servers_tool_that_needs_a_yes() {
     until_thread(&mut d);
     d.hear(reply(2, thread("workspaceWrite")));
     d.told();
+    assert_eq!(d.one()["method"], "account/rateLimits/read");
     d.hear(ask(m, json!(1), of("tracker")));
     let e = d.events();
     let [Event::Asked(q)] = e.as_slice() else { panic!("{e:?}") };

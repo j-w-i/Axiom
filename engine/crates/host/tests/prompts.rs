@@ -450,6 +450,7 @@ async fn what_a_program_did_not_take_waits_again() {
         json!({"hear": {"method": "thread/start"}}),
         json!({"say": {"id": 2, "result": {"thread": {"id": "th", "cliVersion": "1.2.3"}, "model": "m",
             "sandbox": {"type": "workspaceWrite"}, "approvalPolicy": "on-request", "approvalsReviewer": "user"}}}),
+        json!({"hear": {"id": "limits", "method": "account/rateLimits/read"}}),
     ];
     script.extend(begins(3, "first;", "t1"));
     script.extend(begins(4, "second;", "t2"));

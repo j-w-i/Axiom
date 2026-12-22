@@ -384,6 +384,7 @@ impl T {
             json!({"say": {"id": 1, "result": {"data": []}}}),
             json!({"hear": {"method": "thread/start"}}),
             json!({"say": {"id": 2, "result": thread}}),
+            json!({"hear": {"id": "limits", "method": "account/rateLimits/read"}}),
             json!({"hear": {"method": "turn/start"}, "as": "p"}),
             json!({"say": {"id": 3, "result": {"turn": {"id": "t1"}}}}),
         ];

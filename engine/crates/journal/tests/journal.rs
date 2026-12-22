@@ -929,13 +929,18 @@ fn a_session_comes_whole_or_not_at_all() {
     assert!(j.bring(&id, &[first(10), titled(3)], &a, "{}").is_err());
     assert_eq!(j.session(&id).unwrap(), None);
     assert!(j.bring(&id, &[titled(1)], &a, "{}").is_err());
-    assert!(j.bring(&id, &[first(10), titled(2)], &a, "{}").unwrap());
+    let done = Event {
+        seq: 3,
+        at: 25,
+        body: Body::AgentState { agent: a.clone(), state: AgentState::Done },
+    };
+    assert!(j.bring(&id, &[first(10), titled(2), done], &a, "{}").unwrap());
     let s = j.session(&id).unwrap().unwrap();
-    assert_eq!((s.title.as_str(), s.created, s.updated, s.last_seq), ("U", 10, 20, 2));
+    assert_eq!((s.title.as_str(), s.created, s.updated, s.last_seq), ("U", 10, 25, 3));
     // The second time changes nothing.
     assert!(!j.bring(&id, &[first(99)], &a, "other").unwrap());
     assert_eq!(j.session(&id).unwrap().unwrap(), s);
-    assert_eq!(j.read(&id, 0, usize::MAX).unwrap().len(), 2);
+    assert_eq!(j.read(&id, 0, usize::MAX).unwrap().len(), 3);
 }
 
 /// From 5, in which nothing was kept of how a person arranges their sessions.
