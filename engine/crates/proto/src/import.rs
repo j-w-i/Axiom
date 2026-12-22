@@ -64,7 +64,7 @@ pub struct Conversation {
     pub at: u64,
     /// The size of its file.
     pub bytes: u64,
-    /// It was brought in before, as this session.
+    /// It is here already, as this session: brought in before, or held here from the beginning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
 }

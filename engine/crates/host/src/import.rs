@@ -2,7 +2,7 @@
 //! 0026): never before, and nothing beside what they chose. What is read is on record before it is
 //! read (SI-23), and labelled as from elsewhere in the commit that brings it (SI-17).
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use axiom_harness::vars::Hide;
 use axiom_policy::{Decision, Place, audit::Containment};
@@ -43,6 +43,33 @@ async fn off<T: Send + 'static>(
 fn session_of(of: &Of, id: &str) -> SessionId {
     let of = format!("{}\0{}\0{id}", of.program, of.account.as_deref().unwrap_or_default());
     SessionId(format!("s_b{}", &axiom_tools::fs::digest(of.as_bytes())[..32]))
+}
+
+/// The conversations of this program that agents go on with here, whoever began them: Axiom's own
+/// agents of it write to the same files. Beside one of them another session would be a second that
+/// writes to it.
+async fn held(store: &Store, of: &Of) -> Result<HashMap<String, SessionId>, WireError> {
+    let of = of.clone();
+    let pick = move |text: &str| {
+        let s: Setup = serde_json::from_str(text).ok()?;
+        let e = &s.execution;
+        s.resume.filter(|_| e.harness == of.program && e.connection == of.account)
+    };
+    Ok(store.setups(pick).await.map_err(internal)?.into_iter().collect())
+}
+
+/// The session a conversation is here as.
+async fn here(
+    store: &Store,
+    held: &HashMap<String, SessionId>,
+    of: &Of,
+    id: &str,
+) -> Result<Option<SessionId>, WireError> {
+    if let Some(s) = held.get(id) {
+        return Ok(Some(s.clone()));
+    }
+    let s = session_of(of, id);
+    Ok(store.session(s.clone()).await.map_err(internal)?.map(|_| s))
 }
 
 async fn put_on_record(
@@ -97,16 +124,16 @@ pub async fn look(agents: &Arc<Agents>, store: &Store, of: Of) -> Result<Looked,
     let Some(root) = t.root else { return Ok(Looked { whole: true, ..Looked::default() }) };
     let found =
         off(move || transcripts::look(&root, t.form, &t.folder, &t.hide).map_err(bad)).await?;
+    let held = held(store, &of).await?;
     let mut conversations = Vec::with_capacity(found.all.len());
     for s in found.all {
-        let id = session_of(&of, &s.id);
-        let here = store.session(id.clone()).await.map_err(internal)?.is_some();
+        let session = here(store, &held, &of, &s.id).await?;
         conversations.push(Conversation {
             id: s.id,
             title: s.title,
             at: s.at,
             bytes: s.bytes,
-            session: here.then_some(id),
+            session,
         });
     }
     let mut looked = Looked { conversations, whole: found.whole, packed: found.packed };
@@ -164,14 +191,15 @@ pub async fn bring(
         Ok((Arc::new(t), setup))
     })
     .await?;
+    let held = held(store, &of).await?;
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
+        if let Some(session) = here(store, &held, &of, &id).await? {
+            out.push(Brought { id, session: Some(session), before: true, why: None });
+            continue;
+        }
         let session = session_of(&of, &id);
-        let one = if store.session(session.clone()).await.map_err(internal)?.is_some() {
-            Ok(false)
-        } else {
-            one(agents, store, &t, &of, &setup, &session, &id).await
-        };
+        let one = one(agents, store, &t, &of, &setup, &session, &id).await;
         out.push(match one {
             Ok(new) => Brought { id, session: Some(session), before: !new, why: None },
             Err(e) => Brought { id, session: None, before: false, why: Some(e.message) },

@@ -221,6 +221,11 @@ void main() {
     expect((s.calls.last[3]! as List<Object?>), ['c1', 'c2'], reason: 'c1 was still chosen');
     expect(find.text('Not brought in: it is not there any more'), findsOneWidget);
     expect(button('Open'), findsNWidgets(2));
+    // Also to who cannot see it: the row is one control, and this is what it is called.
+    expect(
+      find.bySemanticsLabel(RegExp('^Why is the cache.*Not brought in: it is not there')),
+      findsOneWidget,
+    );
     await snap(t, 'earlier-came');
     // Another folder is another list.
     await t.enterText(folder, '/w/other');
@@ -289,6 +294,38 @@ void main() {
     await press(t, check('Mend the parser'));
     expect(t.takeException(), isNull);
     await snap(t, 'earlier-narrow');
+  });
+
+  testWidgets('in the smallest window, with words twice as large, nothing is cut or hidden', (
+    t,
+  ) async {
+    const small = Size(760, 520);
+    final s = Kept()
+      ..comes = const [Brought('c1', why: 'it leads out of the program\'s own folder')];
+    addTearDown(s.dispose);
+    final prefs = ValueNotifier(const Prefs());
+    addTearDown(prefs.dispose);
+    s
+      ..stands = OriginalState.changed
+      ..current = broughtIn(left: const LeftOut(secrets: 2, lines: 2, beginning: true, end: true));
+    await mount(t, PrefsScope(prefs, child: Shell(s)), size: small, dpr: 1, textScale: 2);
+    await settled(t);
+    expect(t.takeException(), isNull);
+    await snap(t, 'earlier-session-small');
+    final field = t.getRect(find.byType(EditableText).last);
+    expect((Offset.zero & small).contains(field.center), isTrue, reason: 'it can be written to');
+  });
+
+  testWidgets('the page in little room with words twice as large', (t) async {
+    final s = Kept()
+      ..comes = const [Brought('c1', why: 'it leads out of the program\'s own folder')];
+    await page(t, s, size: const Size(500, 520), textScale: 2);
+    await press(t, button('Look'));
+    await press(t, check('Mend the parser'));
+    await press(t, button('Bring in'));
+    expect(t.takeException(), isNull);
+    expect(find.textContaining('Not brought in: it leads out'), findsOneWidget);
+    await snap(t, 'earlier-small');
   });
 
   testWidgets('it is reached from a folder, from a new session and from the search', (t) async {

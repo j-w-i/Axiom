@@ -819,6 +819,15 @@ impl Reader {
         let rows = q.query_map([&id.0], |r| Ok((AgentId(r.get(0)?), r.get(1)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
+    /// How every agent of every session is set up, one after the other.
+    pub fn setups(&self, mut each: impl FnMut(SessionId, &str)) -> Result<()> {
+        let mut q = self.db.prepare_cached("select session, setup from agent order by session")?;
+        let mut rows = q.query([])?;
+        while let Some(r) = rows.next()? {
+            each(SessionId(r.get(0)?), r.get_ref(1)?.as_str().unwrap_or_default());
+        }
+        Ok(())
+    }
     /// What was said on an agent's wire, as far as it is kept, in order.
     pub fn frames(&self, id: &SessionId, agent: &AgentId) -> Result<Vec<String>> {
         let mut q = self

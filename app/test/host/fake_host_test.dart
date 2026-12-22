@@ -28,6 +28,9 @@ class FakeHost {
   /// Answers nothing at all any more, and does not say so.
   bool dead = false;
   final listed = <Object?>[];
+
+  /// The answer to `import.bring`, for the ids that are asked for.
+  Json Function(List<Object?> ids) onBring = (_) => {'result': <Object?>[]};
   final asked = <String>[];
   Socket? last;
 
@@ -66,6 +69,8 @@ class FakeHost {
             say({'id': id, 'result': h.needs});
           case 'host.status':
             if (h.status case final s?) say({'id': id, ...s});
+          case 'import.bring':
+            say({'id': id, ...h.onBring((m['params']! as Json)['ids']! as List<Object?>)});
           case 'session.create':
             h.created++;
             say({
@@ -463,6 +468,39 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(h.asked.where((m) => m == 'agent.seen').length, 2);
     expect(st.phase, HostPhase.connected);
+  });
+
+  test('of many brought in, those that came are told of although the next could not', () async {
+    final s = store();
+    addTearDown(s.dispose);
+    await s.start();
+    final asked = <int>[];
+    h.onBring = (ids) {
+      asked.add(ids.length);
+      return asked.length == 2
+          ? {
+              'error': {'code': 'internal', 'message': 'the disk is full'},
+            }
+          : {
+              'result': [
+                for (final i in ids) {'id': i, 'session': 's_$i'},
+              ],
+            };
+    };
+    final ids = [for (var i = 0; i < 45; i++) 'c$i'];
+    h.listed.clear();
+    final got = await s.bring('/w', 'claude', ids, access: Access.work);
+    // Nothing more is asked for after that, and each has its answer.
+    expect(asked, [20, 20]);
+    expect(got.map((b) => b.id), ids);
+    expect(got.where((b) => b.session != null).length, 20);
+    expect(got.skip(20).map((b) => b.why).toSet(), {'the disk is full'});
+    expect(h.listed, isNotEmpty, reason: 'the list shows them');
+    // If none came, it is wrong as a whole.
+    asked
+      ..clear()
+      ..add(0);
+    await expectLater(s.bring('/w', 'claude', ['x'], access: Access.work), throwsA(anything));
   });
 
   test('closing with data in flight raises nothing', () async {

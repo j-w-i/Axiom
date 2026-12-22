@@ -533,15 +533,23 @@ class HostStore extends ChangeNotifier {
     final out = <Brought>[];
     // As many at a time as the host takes.
     for (var i = 0; i < ids.length; i += 20) {
-      final r = await _live.call('import.bring', {
-        'folder': folder,
-        'program': program,
-        'account': ?account,
-        'ids': ids.sublist(i, (i + 20).clamp(0, ids.length)),
-        'access': access.name,
-        'trust': trust,
-      }, _long);
-      out.addAll([for (final j in r! as List<Object?>) Brought.decode(j! as Json)]);
+      try {
+        final r = await _live.call('import.bring', {
+          'folder': folder,
+          'program': program,
+          'account': ?account,
+          'ids': ids.sublist(i, (i + 20).clamp(0, ids.length)),
+          'access': access.name,
+          'trust': trust,
+        }, _long);
+        out.addAll([for (final j in r! as List<Object?>) Brought.decode(j! as Json)]);
+      } on Object catch (e) {
+        if (out.isEmpty) rethrow;
+        // Those that came are here all the same, and it is said why the others are not.
+        final why = e is Failed || e is LinkClosed ? '$e' : 'the host did not answer';
+        out.addAll([for (final id in ids.skip(i)) Brought(id, why: why)]);
+        break;
+      }
     }
     // They are here: a list that fails to come does not change that.
     await refresh().catchError((Object _) {});

@@ -201,6 +201,8 @@ async fn one_is_found_chosen_and_becomes_a_session_that_is_labelled() {
     let said: Vec<_> = log.iter().map(|e| e.subject.clone()).collect();
     assert!(said[0].starts_with("look for Claude Code's") && said[1].ends_with(ONE), "{said:?}");
     assert_eq!(log[1].session, s);
+    // What could not be read was on record before it was tried.
+    assert!(said[2].ends_with(TWO), "{said:?}");
     assert_eq!(axiom_policy::audit::broken(&log), None);
 }
 
@@ -365,6 +367,166 @@ async fn it_goes_on_and_says_if_it_went_on_elsewhere() {
     assert_eq!(ended.0, Outcome::Completed, "{ended:?}");
     // It is written to from here now.
     assert_eq!(t.original(&s).await, None);
+}
+
+/// Two windows bring in the same at the same time: one session, and one of them made it.
+#[tokio::test]
+async fn two_that_bring_in_the_same_at_once_get_one() {
+    let t = T::new().await;
+    let w = t.folder();
+    let many: Vec<Value> = (0..300).map(|n| person(&w, n % 60, &"word ".repeat(400))).collect();
+    let ids = ["c1", "c2", "c3", "c4", "c5"];
+    for id in ids {
+        t.write(id, &many);
+    }
+    let one = async || {
+        let mut c = t.f.client().await;
+        let v = c.call(t.bringing("claude", &ids)).await.unwrap();
+        serde_json::from_value::<Vec<Brought>>(v).unwrap()
+    };
+    let (a, b, c) = tokio::join!(one(), one(), one());
+    for (n, x) in a.iter().enumerate() {
+        let of = [x, &b[n], &c[n]];
+        assert!(of.iter().all(|o| o.session.is_some() && o.session == x.session), "{of:?}");
+        assert_eq!(of.iter().filter(|o| !o.before).count(), 1, "{of:?}");
+    }
+    assert_eq!(journal(&t.f).sessions(100, 0).unwrap().len(), ids.len());
+}
+
+/// Another account of a program has its own folder: what it holds is another conversation, even under
+/// the same name. An agent that is given another account lets go of the file it was read from.
+#[tokio::test]
+async fn each_account_has_its_own() {
+    let mut t = T::new().await;
+    let w = t.folder();
+    t.write(ONE, &talk(&w));
+    let add = Call::ConnectionAdd {
+        name: "Work".into(),
+        provider: "claude-code".into(),
+        url: None,
+        secret: None,
+    };
+    let v = t.c.call(add).await.unwrap();
+    let work = v["connection"].as_str().unwrap().to_owned();
+    let kept = t.f.paths.data.join("accounts").join(&work).join("projects");
+    let look = Call::ImportLook {
+        folder: w.clone(),
+        program: "claude".into(),
+        account: Some(work.clone()),
+    };
+    let l: Looked = serde_json::from_value(t.c.call(look.clone()).await.unwrap()).unwrap();
+    assert!(l.conversations.is_empty(), "the first account's are not shown: {l:?}");
+    let first = t.bring("claude", &[ONE]).await[0].session.clone().unwrap();
+    let there = kept.join(t.kept().file_name().unwrap());
+    std::fs::create_dir_all(&there).unwrap();
+    std::fs::write(
+        there.join(format!("{ONE}.jsonl")),
+        format!("{}\n", person(&w, 5, "Of the other account")),
+    )
+    .unwrap();
+    let l: Looked = serde_json::from_value(t.c.call(look).await.unwrap()).unwrap();
+    assert_eq!(l.conversations.len(), 1);
+    assert_eq!(l.conversations[0].session, None, "that is not the first account's");
+    let Call::ImportBring { folder, program, ids, access, trust, .. } =
+        t.bringing("claude", &[ONE])
+    else {
+        panic!()
+    };
+    let call =
+        Call::ImportBring { folder, program, account: Some(work.clone()), ids, access, trust };
+    let got: Vec<Brought> = serde_json::from_value(t.c.call(call).await.unwrap()).unwrap();
+    let second = got[0].session.clone().unwrap();
+    assert!(second != first && !got[0].before);
+    assert_eq!(shape(&history(&t.f, &second)), ["run", "Prompt Of the other account"]);
+
+    let (agent, _) = journal(&t.f).agents(&second).unwrap().remove(0);
+    assert_eq!(t.original(&second).await, Some(OriginalState::Same));
+    let set = Call::AgentSet {
+        session: second.clone(),
+        agent,
+        execution: Some(Execution { harness: "claude".into(), ..Execution::default() }),
+        access: None,
+    };
+    t.c.call(set).await.unwrap();
+    assert_eq!(t.original(&second).await, None);
+}
+
+/// What a person gave the program as secret is in no list and in no journal, however it looks.
+#[tokio::test]
+async fn what_the_program_was_given_as_secret_is_taken_out() {
+    let mut t = T::new().await;
+    let w = t.folder();
+    let secret = "correct horse battery";
+    let set = Call::ProgramSet {
+        harness: Some("claude".into()),
+        account: None,
+        name: None,
+        path: Some(t.at("bin/claude").to_str().unwrap().into()),
+        args: vec![],
+        vars: vec![VarSet {
+            name: "WIKI_TOKEN".into(),
+            value: Some(SecretText(secret.into())),
+            secret: true,
+        }],
+    };
+    t.c.call(set).await.unwrap();
+    t.write(
+        ONE,
+        &[
+            person(&w, 1, &format!("Use {secret} for the wiki")),
+            agent(2, json!([{"type": "text", "text": format!("I use {secret}.")}])),
+        ],
+    );
+    let l = t.look("claude").await;
+    assert_eq!(l.conversations[0].title, "Use (secret) for the wiki");
+    let s = t.bring("claude", &[ONE]).await[0].session.clone().unwrap();
+    let all = history(&t.f, &s);
+    assert!(!serde_json::to_string(&all).unwrap().contains("horse"));
+    let from = all.iter().find_map(|b| match b {
+        Body::SessionBrought(from) => Some(from.left.secrets),
+        _ => None,
+    });
+    assert_eq!(from, Some(2));
+    assert_eq!(t.sessions().await[0].title, "Use (secret) for the wiki");
+}
+
+/// A program writes down what it was started for here as well: that is no earlier conversation, and a
+/// second session of it would be a second that writes to it.
+#[tokio::test]
+async fn one_that_goes_on_here_is_not_brought_in_beside_itself() {
+    let mut t = T::new().await;
+    let w = t.folder();
+    t.write(ONE, &talk(&w));
+    let s = t.bring("claude", &[ONE]).await[0].session.clone().unwrap();
+    // It goes on under another name, and that is what its agent holds from then on.
+    let script = [
+        json!({"hear": {"type": "control_request", "request": {"subtype": "initialize"}}}),
+        json!({"say": {"type": "control_response", "response": {"subtype": "success", "request_id": "axiom-1", "response": {}}}}),
+        json!({"hear": {"type": "user"}}),
+        json!({"say": {"type": "result", "subtype": "success", "is_error": false, "session_id": TWO}}),
+    ];
+    let text: String = script.iter().map(|v| format!("{v}\n")).collect();
+    std::fs::write(t.at("bin/script.jsonl"), text).unwrap();
+    let all = history(&t.f, &s);
+    let agent = all
+        .iter()
+        .find_map(|b| match b {
+            Body::AgentAdded { agent, .. } => Some(agent.clone()),
+            _ => None,
+        })
+        .unwrap();
+    t.c.call(Call::Follow { session: s.clone(), after: all.len() as u64 }).await.unwrap();
+    let say = Call::Prompt { session: s.clone(), agent, text: "Go on".into(), key: None };
+    t.c.call(say).await.unwrap();
+    assert_eq!(until_ended(&mut t, &s).await.2.0, Outcome::Completed);
+    quiet(&mut t.c).await;
+    t.write(TWO, &talk(&w));
+    let l = t.look("claude").await;
+    assert_eq!(l.conversations.len(), 2);
+    assert!(l.conversations.iter().all(|c| c.session.as_ref() == Some(&s)), "{l:?}");
+    let got = t.bring("claude", &[TWO]).await;
+    assert_eq!((got[0].session.as_ref(), got[0].before), (Some(&s), true), "{got:?}");
+    assert_eq!(t.sessions().await.len(), 1);
 }
 
 /// A program that does not have it any more: that is said, and the next begins anew.

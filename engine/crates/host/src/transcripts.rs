@@ -158,9 +158,9 @@ fn look_within(
                 continue;
             }
         };
+        end_of(&mut f, form, stand.size, &mut head);
         if form == Form::Claude {
-            head.id = stem(&file).to_owned();
-            end_of(&mut f, stand.size, &mut head);
+            stem(&file).clone_into(&mut head.id);
         } else if let Some(name) = names.get(&head.id) {
             head.called = Some(name.clone());
         }
@@ -169,7 +169,7 @@ fn look_within(
         out.all.push(Seen {
             id: head.id,
             title: line_of(&title),
-            at: head.last.unwrap_or(stand.changed),
+            at: head.last.unwrap_or(stand.changed).min(axiom_proto::now_ms()),
             bytes: stand.size,
         });
     }
@@ -312,7 +312,17 @@ enum Whose {
 }
 
 fn head(f: &mut std::fs::File, form: Form, folder: &Folder) -> Whose {
-    let mut lines = Lines::new(f, LOOK, LINE);
+    match head_of(f, form, folder, LOOK) {
+        // It begins with something long, as a picture is: that line is read to its end.
+        Whose::Unsaid if f.seek(SeekFrom::Start(0)).is_ok() => {
+            head_of(f, form, folder, LOOK + LINE as u64)
+        }
+        w => w,
+    }
+}
+
+fn head_of(f: &mut std::fs::File, form: Form, folder: &Folder, most: u64) -> Whose {
+    let mut lines = Lines::new(f, most, LINE);
     let (mut h, mut here) = (Head::default(), false);
     while let Some(v) = lines.next() {
         match form {
@@ -366,18 +376,23 @@ fn head(f: &mut std::fs::File, form: Form, folder: &Folder) -> Whose {
     }
 }
 
-/// What the end of one of Claude Code's says: what it is called, and when it was last written to.
-fn end_of(f: &mut std::fs::File, size: u64, h: &mut Head) {
+/// What the end of one says: when something was last said, and what Claude Code calls it.
+fn end_of(f: &mut std::fs::File, form: Form, size: u64, h: &mut Head) {
     let from = size.saturating_sub(TAIL);
     if f.seek(SeekFrom::Start(from)).is_err() {
         return;
     }
     let mut lines = Lines::new(f, TAIL, LINE);
+    let mut last = None;
     // The first is only the end of one, and no JSON.
     while let Some(v) = lines.next() {
-        claude_called(&v, &mut h.called);
-        h.last = when(&v).or(h.last);
+        if form == Form::Claude {
+            claude_called(&v, &mut h.called);
+        }
+        last = when(&v).or(last);
     }
+    // What the beginning says is not when it was last: rather when the file was written to.
+    h.last = last;
 }
 
 /// What its person called it counts before what Claude Code did, and the last of each.
@@ -464,14 +479,14 @@ fn whole(f: &mut std::fs::File, form: Form, hide: &Hide) -> Result<Told, Why> {
     let (mut title, mut last, mut beginning) = (None, 0, false);
     // Codex writes what was said in two forms, not always both.
     let mut events = false;
-    let mut answers: Vec<(bool, String)> = Vec::new();
-    let (mut failed, mut waiting) = (HashSet::new(), Vec::new());
+    let mut answers = Twins::default();
+    let mut waiting = Vec::new();
     while let Some(v) = lines.next() {
         last = when(&v).unwrap_or(last).max(last);
         match form {
             Form::Claude => {
                 claude_called(&v, &mut title);
-                failed.extend(claude_failed(&v));
+                claude_failed(&v).iter().for_each(|call| kept.failed(call));
                 claude(&v).into_iter().for_each(|w| kept.add(last, w));
             }
             Form::Codex => {
@@ -483,25 +498,28 @@ fn whole(f: &mut std::fs::File, form: Form, hide: &Hide) -> Result<Told, Why> {
                     Some((true, w @ Raw::Said(true, _))) => {
                         events = true;
                         waiting.clear();
-                        answers.clear();
+                        answers.0.clear();
                         kept.add(last, w);
                     }
-                    Some((false, w @ Raw::Said(true, _))) if !events => waiting.push((last, w)),
+                    Some((false, w @ Raw::Said(true, _))) if !events => {
+                        waiting.push((last, w));
+                        // Nobody says so much before an answer.
+                        if waiting.len() > TWINS {
+                            waiting.drain(..).for_each(|(at, w)| kept.add(at, w));
+                        }
+                    }
                     Some((false, Raw::Said(true, _))) | None => {}
                     Some((event, w)) => {
                         if !waiting.is_empty() {
-                            answers.clear();
+                            answers.0.clear();
                             waiting.drain(..).for_each(|(at, w)| kept.add(at, w));
                         }
                         // What comes next may be written in the other form.
                         events = false;
-                        if let Raw::Said(false, t) = &w {
-                            let twin = answers.iter().position(|(e, x)| *e != event && x == t);
-                            if let Some(i) = twin {
-                                answers.remove(i);
-                                continue;
-                            }
-                            answers.push((event, t.clone()));
+                        if let Raw::Said(false, t) = &w
+                            && answers.again(event, t)
+                        {
+                            continue;
                         }
                         kept.add(last, w);
                     }
@@ -515,7 +533,7 @@ fn whole(f: &mut std::fs::File, form: Form, hide: &Hide) -> Result<Told, Why> {
     }
     let (long, end, messages) = (lines.long, lines.short, kept.gone);
     let title = title.or(kept.title.take()).unwrap_or_default();
-    let (pieces, secrets) = kept.done(&failed, hide);
+    let (pieces, secrets) = kept.done(hide);
     let left = LeftOut { messages, lines: long, secrets, beginning, end };
     if !pieces.iter().any(|p| matches!(p.what, What::Person(_))) {
         return Err("nobody said anything in it".into());
@@ -531,6 +549,32 @@ enum Raw {
     /// The call's id, and the tool's name.
     Tool(String, String),
 }
+
+/// The last answers of a turn of Codex's, by their digest, with the form each was in: the same in
+/// the other form is the same answer.
+#[derive(Default)]
+struct Twins(VecDeque<(bool, String)>);
+
+/// Two that belong together stand close to each other.
+const TWINS: usize = 32;
+
+impl Twins {
+    fn again(&mut self, event: bool, t: &str) -> bool {
+        let t = axiom_tools::fs::digest(t.as_bytes());
+        if let Some(i) = self.0.iter().position(|(e, x)| *e != event && *x == t) {
+            self.0.remove(i);
+            return true;
+        }
+        self.0.push_back((event, t));
+        if self.0.len() > TWINS {
+            self.0.pop_front();
+        }
+        false
+    }
+}
+
+/// Longer than any program names a call.
+const CALL: usize = 200;
 
 /// The first that the person said, and the last of all.
 #[derive(Default)]
@@ -548,7 +592,10 @@ impl Kept {
         let (what, call) = match w {
             Raw::Said(true, t) => (What::Person(t), String::new()),
             Raw::Said(false, t) => (What::Agent(t), String::new()),
-            Raw::Tool(call, name) => (What::Tool(line_of(&name), false), call),
+            Raw::Tool(call, name) => {
+                let call = if call.len() > CALL { String::new() } else { call };
+                (What::Tool(line_of(&name), false), call)
+            }
         };
         let p = Piece { at, what };
         if let What::Person(t) = &p.what
@@ -570,16 +617,21 @@ impl Kept {
         }
     }
 
+    /// It is said of a call that it failed: soon after it.
+    fn failed(&mut self, call: &str) {
+        let same = |(_, c): &&mut (Piece, String)| !call.is_empty() && c == call;
+        if let Some((p, _)) = self.all.iter_mut().rev().find(same)
+            && let What::Tool(_, bad) = &mut p.what
+        {
+            *bad = true;
+        }
+    }
+
     /// All that is kept, and how many secrets were taken out of it.
-    fn done(self, failed: &HashSet<String>, hide: &Hide) -> (Vec<Piece>, u64) {
+    fn done(self, hide: &Hide) -> (Vec<Piece>, u64) {
         let mut secrets = 0;
         let first = self.first.filter(|f| !self.all.iter().any(|(p, _)| p == f));
-        let rest = self.all.into_iter().map(|(mut p, call)| {
-            if let What::Tool(_, bad) = &mut p.what {
-                *bad = failed.contains(&call);
-            }
-            p
-        });
+        let rest = self.all.into_iter().map(|(p, _)| p);
         let clean = |mut p: Piece| {
             if let What::Person(t) | What::Agent(t) = &mut p.what {
                 let n;
@@ -767,9 +819,10 @@ fn its_own_tag(t: &str) -> bool {
     .contains(&tag.as_str())
 }
 
-/// The time a line says, milliseconds since 1970.
+/// The time a line says, milliseconds since 1970. No later than now: a clock that was wrong would
+/// keep it above everything else for good.
 fn when(v: &Value) -> Option<u64> {
-    millis(v["timestamp"].as_str()?)
+    Some(millis(v["timestamp"].as_str()?)?.min(axiom_proto::now_ms()))
 }
 
 /// `2026-12-01T10:11:12.345Z`, or with a distance from UTC.
@@ -848,20 +901,31 @@ const KEYS: &[(&str, usize)] = &[
     ("eyJ", 60),
 ];
 
-/// Takes out what the program was given as secret, and what has the shape of a key: how many of
-/// those.
+/// Characters looked at to tell whether something is a key: a text of nothing but beginnings of keys
+/// is not to take longer than another.
+const SHAPE: usize = 200;
+
+/// Takes out what the program was given as secret, and what has the shape of a key, and says how
+/// many.
 fn without_secrets(t: &str, hide: &Hide) -> (String, u64) {
-    let t = match hide.out_of(t.as_bytes()) {
-        std::borrow::Cow::Borrowed(_) => t.to_owned(),
-        std::borrow::Cow::Owned(b) => String::from_utf8_lossy(&b).into_owned(),
+    let there = |t: &str| t.matches("(secret)").count() as u64;
+    let (t, given) = match hide.out_of(t.as_bytes()) {
+        std::borrow::Cow::Borrowed(_) => (t.to_owned(), 0),
+        std::borrow::Cow::Owned(b) => {
+            let out = String::from_utf8_lossy(&b).into_owned();
+            let n = there(&out).saturating_sub(there(t));
+            (out, n)
+        }
     };
     let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
-    let (mut out, mut n) = (String::with_capacity(t.len()), 0);
+    let (mut out, mut n) = (String::with_capacity(t.len()), given);
     let (mut rest, mut before) = (t.as_str(), None);
     while let Some(c) = rest.chars().next() {
         let mut gone = 0;
         if rest.starts_with("-----BEGIN ")
-            && rest.lines().next().is_some_and(|l| l.contains("PRIVATE KEY-----"))
+            && let line = rest.char_indices().nth(SHAPE).map_or(rest, |(i, _)| &rest[..i])
+            && let line = line.lines().next().unwrap_or_default()
+            && (line.contains("PRIVATE KEY-----") || line.contains("PRIVATE KEY BLOCK-----"))
         {
             let end = rest.find("-----END ").map(|e| e + 9);
             let end = end.and_then(|e| Some(e + rest[e..].find("-----")? + 5));
@@ -871,10 +935,10 @@ fn without_secrets(t: &str, hide: &Hide) -> (String, u64) {
         {
             // A token of three parts has dots.
             let in_it = |c: char| word(c) || (*k == "eyJ" && c == '.');
-            let len = rest.find(|c| !in_it(c)).unwrap_or(rest.len());
-            let digits = rest[..len].bytes().any(|b| b.is_ascii_digit());
-            if len >= k.len() + least && digits {
-                gone = len;
+            let shape = rest.bytes().take(SHAPE).take_while(|b| in_it(char::from(*b)));
+            let (len, digit) = shape.fold((0, false), |(n, d), b| (n + 1, d || b.is_ascii_digit()));
+            if len >= k.len() + least && digit {
+                gone = rest.find(|c| !in_it(c)).unwrap_or(rest.len());
             }
         }
         if gone > 0 {
@@ -1101,12 +1165,121 @@ mod tests {
         assert_eq!((got.len(), left.lines), (2, 1));
     }
 
+    /// What is found of `/w`, of files below a program's folder.
+    fn listed(form: Form, files: &[(&str, &[Value])]) -> Found {
+        let d = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        for (name, lines) in files {
+            let p = root.join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, lines.iter().map(|v| format!("{v}\n")).collect::<String>()).unwrap();
+        }
+        let f = Folder { real: "/w".into(), said: "/w".into() };
+        look(&Place::new(&root).unwrap(), form, &f, &Hide::default()).unwrap()
+    }
+    const DAY: u64 = 1_793_577_600_000;
+
+    #[test]
+    fn the_time_in_the_list_is_that_of_the_last_word() {
+        let said = |at: &str, m: &str| {
+            json!({"type": "event_msg", "timestamp": at,
+                "payload": {"type": "user_message", "message": m}})
+        };
+        let meta = |id: &str| {
+            json!({"type": "session_meta", "timestamp": "2026-11-02T00:00:00Z",
+                "payload": {"id": id, "cwd": "/w"}})
+        };
+        let l = listed(
+            Form::Codex,
+            &[
+                (
+                    "sessions/2026/11/02/rollout-a.jsonl",
+                    &[
+                        meta("a"),
+                        said("2026-11-02T00:00:01Z", "x"),
+                        said("2026-11-05T00:00:00Z", "y"),
+                    ],
+                ),
+                (
+                    "sessions/2026/11/03/rollout-b.jsonl",
+                    &[meta("b"), said("2026-11-03T00:00:00Z", "z")],
+                ),
+            ],
+        );
+        let got: Vec<_> =
+            l.all.iter().map(|s| (s.id.as_str(), (s.at - DAY) / 86_400_000)).collect();
+        assert_eq!(got, [("a", 3), ("b", 1)]);
+        // The last line is longer than what is read of the end: when the file was written to, then.
+        let line = |at: &str, m: &str| json!({"type": "user", "cwd": "/w", "timestamp": at, "message": {"content": m}});
+        let l = listed(
+            Form::Claude,
+            &[(
+                "projects/-w/a.jsonl",
+                &[
+                    line("2026-11-02T00:00:00Z", "x"),
+                    line("2026-11-05T00:00:00Z", &"y".repeat(100_000)),
+                ],
+            )],
+        );
+        assert!(l.all[0].at > DAY + 86_400_000 * 3, "{l:?}");
+    }
+
+    /// The first thing said is a picture: its line is longer than what is read of a file for a list.
+    #[test]
+    fn one_that_begins_with_a_picture_is_found() {
+        let l = listed(
+            Form::Claude,
+            &[(
+                "projects/-w/a.jsonl",
+                &[json!({"type": "user", "message": {"content": [
+                    {"type": "image", "source": {"data": "A".repeat(3 << 20)}},
+                    {"type": "text", "text": "what is this?"}]}, "zz": 1, "cwd": "/w"})],
+            )],
+        );
+        assert_eq!((l.all.len(), l.whole), (1, true));
+        assert_eq!(l.all[0].title, "what is this?");
+    }
+
+    /// A file that is made to hold up whoever reads it, or to fill the memory.
+    #[test]
+    fn a_hostile_file_takes_no_more_than_its_size() {
+        let hide = Hide::default();
+        let began = Instant::now();
+        for t in ["-----BEGIN ".repeat(1 << 16), "eyJ.".repeat(1 << 16)] {
+            assert_eq!(without_secrets(&t, &hide), (t.clone(), 0));
+        }
+        // By its square it is minutes; a computer that is busy with other things is no failure.
+        assert!(began.elapsed() < Duration::from_secs(60), "{:?}", began.elapsed());
+        let mut twins = Twins::default();
+        for n in 0..10_000 {
+            assert!(!twins.again(true, &format!("m{n}")));
+        }
+        assert!(twins.0.len() <= TWINS && twins.again(false, "m9999"));
+        let mut k = Kept::default();
+        k.add(0, Raw::Tool("i".repeat(1 << 20), "Bash".into()));
+        k.add(0, Raw::Tool("t2".into(), "Bash".into()));
+        assert!(k.all.iter().all(|(_, call)| call.len() < 1000));
+        k.failed("t2");
+        assert_eq!(k.all[1].0.what, What::Tool("Bash".into(), true));
+        assert_eq!(k.all[0].0.what, What::Tool("Bash".into(), false));
+    }
+
+    /// A clock that was wrong would keep it at the top of every list for good.
+    #[test]
+    fn nothing_was_said_in_the_future() {
+        let line = json!({"type": "user", "cwd": "/w", "timestamp": "9999-01-01T00:00:00Z",
+            "message": {"content": "x"}});
+        let l = listed(Form::Claude, &[("projects/-w/a.jsonl", &[line])]);
+        assert!(l.all[0].at <= axiom_proto::now_ms(), "{l:?}");
+    }
+
     #[test]
     fn keys_are_taken_out() {
         let hide =
             Hide::of(&[Var { name: "A_KEY".into(), value: "hunter2hunter2".into(), secret: true }]);
         for (t, want, n) in [
-            ("is hunter2hunter2 it", "is (secret) it", 0),
+            ("is hunter2hunter2 it", "is (secret) it", 1),
+            ("(secret), hunter2hunter2 and hunter2hunter2", "(secret), (secret) and (secret)", 2),
             (&format!("use sk-ant-{}, please", "a1-B_".repeat(6)), "use (secret), please", 1),
             ("KEY=ghp_0123456789abcdefABCDEF0123456789abcd", "KEY=(secret)", 1),
             ("AKIAIOSFODNN7EXAMPLE", "(secret)", 1),
@@ -1116,6 +1289,11 @@ mod tests {
                 1,
             ),
             ("-----BEGIN PRIVATE KEY-----\nMII", "(secret)", 1),
+            (
+                "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQ\n-----END PGP PRIVATE KEY BLOCK-----.",
+                "(secret).",
+                1,
+            ),
             // What only looks a little like one.
             ("task-123456789012345678901234", "task-123456789012345678901234", 0),
             ("sk-learn is a library", "sk-learn is a library", 0),
