@@ -3,7 +3,10 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::{collections::VecDeque, time::Duration};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
 use axiom_host::client::Client;
 use axiom_proto::*;
@@ -367,4 +370,127 @@ async fn one_that_forgets_begins_again() {
     assert_eq!(t.ended().await.1, Outcome::Completed);
     let heard = t.heard();
     assert!(heard.contains("This was asked of you before") && heard.contains("tidy up"), "{heard}");
+}
+
+/// What a program does by itself, once something it left in the background has ended, is a run: shown,
+/// and stopped as any (decision NNNN-told).
+#[tokio::test]
+async fn a_program_goes_on_by_itself() {
+    let mut t = T::new(
+        "claude",
+        &flat(&[
+            hears(),
+            vec![words("Left it running."), over(false), json!({"sleep": 200})],
+            vec![words("It has ended well."), over(true)],
+            hears(),
+            vec![words("Yes."), over(false)],
+        ]),
+    )
+    .await;
+    let first = t.prompt("go").await;
+    assert_eq!(t.began().await, (first, None));
+    t.allow().await;
+    t.ended().await;
+    let (own, why) = t.began().await;
+    assert_eq!(why, Some(Why::Itself));
+    t.says("It has ended well.").await;
+    let (run, o, _) = t.ended().await;
+    assert_eq!((run, o), (own, Outcome::Completed));
+    // It hears its person after that as ever.
+    t.prompt("well?").await;
+    t.says("Yes.").await;
+    assert_eq!(t.ended().await.1, Outcome::Completed);
+    assert_eq!(t.runs(), 3);
+}
+
+/// What is said while it does something by itself is heard, and answered in that run.
+#[tokio::test]
+async fn it_is_spoken_to_while_it_goes_on_by_itself() {
+    let mut t = T::new(
+        "claude",
+        &flat(&[
+            hears(),
+            vec![words("Left it running."), over(false), json!({"sleep": 50})],
+            vec![words("It has ended.")],
+            hears(),
+            vec![words("Both are done."), over(false)],
+        ]),
+    )
+    .await;
+    t.prompt("go").await;
+    t.allow().await;
+    t.ended().await;
+    // Before, while or after its run begins.
+    let said = t.prompt("and the other?").await;
+    let (run, _) = t.began().await;
+    assert_eq!(run, said);
+    t.says("Both are done.").await;
+    assert_eq!(t.ended().await.1, Outcome::Completed, "{}", t.heard());
+    quiet(&mut t.c).await;
+    assert_eq!(t.runs(), 2);
+}
+
+/// Stopped by a person, it stays stopped, and a word that comes just then is not stopped with it.
+#[tokio::test]
+async fn a_program_that_was_stopped_does_not_go_on() {
+    let mut t = T::new(
+        "claude",
+        &flat(&[
+            hears(),
+            vec![words("Working.")],
+            interrupted(),
+            // By itself, a moment after; it takes its time to stop.
+            vec![json!({"sleep": 100}), words("More of it.")],
+            vec![
+                json!({"until": {"type": "control_request", "request": {"subtype": "interrupt"}}, "as": "x"}),
+                json!({"touch": "told"}),
+                json!({"sleep": 700}),
+                json!({"say": {"type": "result", "subtype": "error_during_execution", "uuid": "r", "session_id": "$p/session_id", "is_error": true, "num_turns": 1, "stop_reason": null}}),
+            ],
+            hears(),
+            vec![words("Here."), over(false)],
+        ]),
+    )
+    .await;
+    let run = t.prompt("go").await;
+    t.allow().await;
+    t.says("Working.").await;
+    t.c.call(Call::Cancel { session: t.s.clone(), run }).await.unwrap();
+    assert_eq!(t.ended().await.1, Outcome::Cancelled);
+    let now = Instant::now();
+    while !t.f.dir.path().join("mine/told").exists() {
+        assert!(now.elapsed() < LONG, "{}", t.heard());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    t.prompt("still there?").await;
+    t.says("went on by itself and was stopped: it was stopped").await;
+    t.says("Here.").await;
+    assert_eq!(t.ended().await.1, Outcome::Completed, "{}", t.heard());
+    assert_eq!(t.runs(), 2);
+}
+
+/// It goes on by itself only so often with nobody saying anything.
+#[tokio::test]
+async fn it_does_not_go_on_by_itself_for_ever() {
+    let mut all = vec![hears(), vec![words("Begun."), over(false)]];
+    for n in 0..8 {
+        all.push(vec![words(&format!("Turn {n}.")), over(true)]);
+    }
+    all.push(vec![words("Turn 8.")]);
+    all.push(interrupted());
+    let mut t = T::new("claude", &flat(&all)).await;
+    t.prompt("go").await;
+    t.allow().await;
+    t.says("nobody has spoken to it for 8 runs").await;
+    let now = Instant::now();
+    while t.runs() < 9 {
+        assert!(now.elapsed() < LONG);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    quiet(&mut t.c).await;
+    let all = history(&t.f, &t.s);
+    let own = |b: &&Body| matches!(b, Body::RunStarted { why: Some(Why::Itself), .. });
+    assert_eq!(all.iter().filter(own).count(), 8);
+    let said = |w: &str| all.iter().any(|b| matches!(b, Body::ItemEnded { text, .. } if text == w));
+    assert!(said("Turn 7.") && !said("Turn 8."));
 }

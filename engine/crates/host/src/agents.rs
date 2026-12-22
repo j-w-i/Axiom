@@ -210,6 +210,12 @@ pub trait Switch: Send + Sync {
         told: Told,
     ) -> Pin<Box<dyn Future<Output = Result<RunId, WireError>> + Send>>;
     fn stop(&self, run: &RunId);
+    /// An agent's program works by itself: a run for it, that can be stopped as any, or why not.
+    fn goes_on(
+        self: Arc<Self>,
+        session: SessionId,
+        agent: AgentId,
+    ) -> Pin<Box<dyn Future<Output = Result<RunId, WireError>> + Send>>;
     /// Adds an agent to the session, as a person would.
     fn add(
         self: Arc<Self>,
@@ -1082,6 +1088,7 @@ impl Worker {
             bridge: agents.bridge.clone(),
             inbox,
             waits,
+            adopts: false,
         })))
     }
 

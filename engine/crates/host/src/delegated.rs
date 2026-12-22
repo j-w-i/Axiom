@@ -5,6 +5,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    pin::Pin,
     sync::{Arc, PoisonError},
     time::Duration,
 };
@@ -229,6 +230,8 @@ pub struct Worker {
     pub inbox: mpsc::Receiver<Word>,
     /// Said and not yet told it.
     pub waits: Vec<(ItemId, String)>,
+    /// Its program is at work already, by itself: the run is for that.
+    pub adopts: bool,
 }
 
 /// Why a run stops.
@@ -256,6 +259,7 @@ impl Worker {
         before: Vec<Say>,
         prompt: Option<Word>,
     ) -> Result<(), Refused> {
+        self.adopts = why == Some(Because::Itself);
         self.floor.say(begun(&self.floor, run, why)).await?;
         let Err(r) = self.opening(run, before, prompt).await else { return Ok(()) };
         let error = Some(r.to_string());
@@ -305,6 +309,10 @@ impl Worker {
             let there = self.slot.attempt.lock().await.clone().filter(|a| !a.is_closed());
             let tx = match there {
                 Some(tx) => tx,
+                // What it went on with has ended with it. It is not started for that.
+                None if self.adopts => {
+                    return Err(Halt::Failed(format!("{} ended meanwhile", self.known.name)));
+                }
                 None => self.start(run, cancel).await?,
             };
             let (done, ended) = oneshot::channel();
@@ -446,6 +454,10 @@ impl Worker {
             plan: None,
             limit: None,
             early: None,
+            own: false,
+            before: None,
+            stopped: false,
+            told_off: false,
         };
         if self.setup.began && self.setup.resume.is_none() {
             let words = format!(
@@ -564,6 +576,13 @@ struct Attempt {
     limit: Option<String>,
     /// A turn that ended before it was followed.
     early: Option<Done>,
+    /// It is in a turn that it began by itself, and that no run follows yet.
+    own: bool,
+    /// The run it was in last, and whether that was stopped.
+    before: Option<RunId>,
+    stopped: bool,
+    /// That it was not let go on has been said, since it was spoken to.
+    told_off: bool,
 }
 
 /// An item that is open on the transcript.
@@ -590,18 +609,43 @@ impl Attempt {
     /// Until nothing more is wanted of it.
     async fn stay(mut self, mut turns: mpsc::Receiver<Turn>) {
         let mut gone = false;
+        // A run that is asked for, for what it began by itself.
+        let mut place: Option<Asking> = None;
+        // It was told to stop that, and has not yet: whoever speaks to it now would be stopped with it.
+        let mut stopping = false;
         while !gone {
             tokio::select! {
-                t = turns.recv() => match t {
-                    Some(t) => gone = self.turn(t).await,
+                t = turns.recv(), if !stopping => match t {
+                    Some(t) => {
+                        place = None;
+                        gone = self.turn(t).await;
+                    }
                     None => break,
                 },
-                e = self.events.next() => match e {
-                    Some(Event::Closed(_)) | None => gone = true,
-                    // It works by itself, outside any run a person could stop: it does not.
-                    Some(Event::Began { by_agent: true }) => {
-                        let _ = self.handle.interrupt().await;
+                r = asked(&mut place) => {
+                    place = None;
+                    if let Err(e) = r {
+                        stopping = true;
+                        self.not_on(&e.message).await;
                     }
+                }
+                // What it says of its own turn waits until there is a run to say it in.
+                e = self.events.next(), if !self.own || stopping => match e {
+                    Some(Event::Closed(_)) | None => gone = true,
+                    Some(Event::Began { by_agent: true }) if !stopping => {
+                        self.own = true;
+                        if self.stopped {
+                            stopping = true;
+                            self.not_on("it was stopped").await;
+                        } else {
+                            place = self.goes_on();
+                            if place.is_none() {
+                                stopping = true;
+                                self.not_on("the host is ending").await;
+                            }
+                        }
+                    }
+                    Some(Event::Done(_)) => (self.own, stopping) = (false, false),
                     Some(e) => gone = self.tell(e).await.is_err(),
                 },
                 () = tokio::time::sleep(IDLE) => break,
@@ -622,10 +666,28 @@ impl Attempt {
         }
     }
 
+    /// Asks the host for a run for what it does by itself.
+    fn goes_on(&self) -> Option<Asking> {
+        let host = self.floor.agents.switch.get().and_then(std::sync::Weak::upgrade)?;
+        Some(host.goes_on(self.floor.session.id.clone(), self.floor.agent.clone()))
+    }
+
+    /// There is no run a person could stop it in: it does not go on. That is said once.
+    async fn not_on(&mut self, why: &str) {
+        let _ = self.handle.interrupt().await;
+        if let Some(run) = self.before.clone().filter(|_| !self.told_off) {
+            self.told_off = true;
+            let words = format!("{} went on by itself and was stopped: {why}.", self.name);
+            let _ = self.floor.notice(&run, &words).await;
+        }
+    }
+
     /// One run. Whether the program is gone after it.
     async fn turn(&mut self, t: Turn) -> bool {
         let Turn { run, mut inbox, words, mut cancel, done } = t;
         self.run = Some(run.clone());
+        self.before = Some(run.clone());
+        self.told_off &= words.is_empty();
         self.slot.said.lock().unwrap_or_else(PoisonError::into_inner).clear();
         let r = self.work(&mut inbox, words, &mut cancel).await;
         self.asked.abort_all();
@@ -666,6 +728,7 @@ impl Attempt {
             let _ = self.floor.sync().await;
         }
         self.run = None;
+        self.stopped = *cancel.borrow();
         let _ = done.send((Ended { outcome, error }, inbox));
         gone
     }
@@ -679,6 +742,19 @@ impl Attempt {
         let mut noted: HashSet<ItemId> = words.iter().map(|w| w.0.clone()).collect();
         self.opened(cancel).await?;
         let mut done = Done { outcome: Outcome::Completed, stop: String::new(), error: None };
+        if std::mem::take(&mut self.own) {
+            // It is at work already. What is said to it is told it now, if it can hear it, or else
+            // when it has come to the end of that.
+            let began = !words.is_empty()
+                && matches!(self.give(&mut words).await?, Given::Taken(true))
+                && self.early.take().is_none();
+            let behind = usize::from(began);
+            done = self.until_done(inbox, &mut words, &mut noted, cancel, behind).await?;
+            if !words.is_empty() {
+                // However that came out, what was said to it is another matter.
+                done.outcome = Outcome::Completed;
+            }
+        }
         while !words.is_empty() && done.outcome == Outcome::Completed && !*cancel.borrow() {
             while let Ok(w) = inbox.try_recv() {
                 if let Some(item) = w.item
@@ -696,7 +772,7 @@ impl Attempt {
                     return Err(Stop::Failed(format!("{} takes nothing now", self.name)));
                 }
             }
-            done = self.until_done(inbox, &mut words, &mut noted, cancel).await?;
+            done = self.until_done(inbox, &mut words, &mut noted, cancel, 0).await?;
         }
         Ok(done)
     }
@@ -821,10 +897,10 @@ impl Attempt {
         words: &mut Vec<(ItemId, String)>,
         noted: &mut HashSet<ItemId>,
         cancel: &mut watch::Receiver<bool>,
+        // Ends of turns before the one it is in now, still to come.
+        mut behind: usize,
     ) -> Result<Done, Stop> {
         let mut stopping = false;
-        // Ends of turns before the one it is in now, still to come.
-        let mut behind = 0usize;
         loop {
             if let Some(d) = self.early.take() {
                 return Ok(d);
@@ -1298,6 +1374,17 @@ impl Floor {
         let mut say = vec![Say::Event(body)];
         say.extend(noted(item, text));
         self.say(say).await
+    }
+}
+
+/// The host's answer to a program that goes on by itself.
+type Asking = Pin<Box<dyn Future<Output = Result<RunId, axiom_proto::WireError>> + Send>>;
+
+/// Resolves when it has come; never, where nothing was asked.
+async fn asked(place: &mut Option<Asking>) -> Result<RunId, axiom_proto::WireError> {
+    match place {
+        Some(p) => p.await,
+        None => std::future::pending().await,
     }
 }
 

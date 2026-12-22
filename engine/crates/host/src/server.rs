@@ -1338,6 +1338,8 @@ enum Opening {
     /// Its last was cut short, and its person has it go on: with a word of Axiom's, if what waits to
     /// be heard is not enough.
     Continued { word: Option<Word>, key: Option<String> },
+    /// Its program is at work by itself (decision NNNN-told).
+    Itself,
     /// Something is said to the agent: by a person, or by those in the chain.
     Said { word: Word, key: Option<String>, chain: Vec<AgentId> },
     /// What others have come to is told to it.
@@ -1467,6 +1469,7 @@ async fn start(
     let (live, cancel) = Live::new(st, &session, &run)?;
     let why = match opening {
         Opening::Continued { .. } => Some(Why::Continued),
+        Opening::Itself => Some(Why::Itself),
         Opening::Said { .. } | Opening::Told => None,
     };
     let (word, key) = match opening {
@@ -1481,8 +1484,8 @@ async fn start(
             now.push(agent.clone());
             (Some(word), key)
         }
-        // As deep as it was when it told them.
-        Opening::Told => {
+        // As deep as it was when it told them, or began what has ended now.
+        Opening::Told | Opening::Itself => {
             let mut now = slot.chain.lock().unwrap_or_else(PoisonError::into_inner);
             if now.is_empty() {
                 now.push(agent.clone());
@@ -1615,6 +1618,13 @@ impl Switch for State {
         if let Some((_, c)) = self.runs().live.get(run) {
             let _ = c.send(true);
         }
+    }
+    fn goes_on(
+        self: Arc<Self>,
+        session: SessionId,
+        agent: AgentId,
+    ) -> Pin<Box<dyn Future<Output = Result<RunId, WireError>> + Send>> {
+        Box::pin(async move { told::itself(&self, session, agent).await })
     }
     fn add(
         self: Arc<Self>,

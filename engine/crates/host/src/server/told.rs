@@ -1,5 +1,6 @@
-//! What the end of the host cut short, and how it goes on at the asking of its person. And the stop
-//! that is written down before it is told, so that what was stopped is never taken for cut short.
+//! Runs that nobody's word begins: one that goes on after the host was gone, at the asking of its
+//! person, and what a program does by itself (decision NNNN-told). And the stop that is written down before
+//! it is told, so that what was stopped is never taken for cut short.
 
 use super::*;
 use crate::agents::Slot as Place;
@@ -7,6 +8,8 @@ use axiom_journal::WORKED;
 
 /// How long a stop waits to be in the journal. It is told all the same.
 const WRITTEN: Duration = Duration::from_secs(1);
+/// How long a run may take to let go of its place for the next.
+const ROOM: Duration = Duration::from_secs(5);
 
 /// Axiom's own words, told as that, to one whose last turn was cut short.
 const CUT_SHORT: &str = "Your last turn was cut short when Axiom's host ended. What you had started \
@@ -133,4 +136,35 @@ pub(super) async fn go_on(
     let opening = Opening::Continued { word, key };
     let run = start(st, session, agent, turnstile, opening).await?;
     value(Continued { run: Some(run), anew: false })
+}
+
+/// The program of an agent works by itself: a run for that, or why there is none.
+pub(super) async fn itself(
+    st: &Arc<State>,
+    session: SessionId,
+    agent: AgentId,
+) -> Result<RunId, WireError> {
+    let slot = st.agents.slot(&session, &agent);
+    let turnstile = place(&slot).await?;
+    if slot.wakes.fetch_add(1, Relaxed) >= WAKES {
+        return Err(agents::bad(format!("nobody has spoken to it for {WAKES} runs")));
+    }
+    start(st, session, agent, turnstile, Opening::Itself).await
+}
+
+/// The run before lets go of its place a moment after its program's turn has ended. If somebody else
+/// has it first, their run is the one the program is followed in, and this is not waited for.
+async fn place(slot: &Place) -> Result<Box<agents::Turnstile>, WireError> {
+    let until = Instant::now() + ROOM;
+    loop {
+        match slot.speak().await {
+            Ok(Spoken::Start(t)) => return Ok(t),
+            Ok(Spoken::Heard(_)) | Err(_) if Instant::now() < until => {}
+            Ok(Spoken::Heard(_)) => {
+                return Err(WireError::new(ErrorCode::Busy, "the run before it has not ended"));
+            }
+            Err(e) => return Err(e),
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
