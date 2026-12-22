@@ -407,8 +407,12 @@ class _FileReaderState extends State<FileReader> {
               tone: AxTone.quiet,
               size: 26,
               onPressed: () {
-                d.add('@$path');
-                setState(() => _said = 'Mentioned in your message.');
+                final can = d.mention(path);
+                setState(
+                  () => _said = can
+                      ? 'Mentioned in your message.'
+                      : 'Its name has characters in it that cannot be written in a message.',
+                );
               },
             ),
           AxButton.icon(

@@ -1657,6 +1657,16 @@ class _Display extends StatelessWidget {
                             a,
                             draft: drafts.of(session.id, a.id),
                             drafts: drafts,
+                            changed: a.apart
+                                ? null
+                                : () => [
+                                    for (final f in changes.all?.files ?? const <Changed>[])
+                                      if (f.what != 'removed')
+                                        [
+                                          ?changes.repository,
+                                          f.path,
+                                        ].where((p) => p.isNotEmpty).join('/'),
+                                  ],
                             live: !stale,
                             onAgent: onAgent,
                             onStop: switch (a.run) {

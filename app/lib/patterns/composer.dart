@@ -11,6 +11,7 @@ import '../ui/prefs.dart';
 import '../ui/press.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
+import 'completion.dart';
 
 /// Where an agent is written to: one card, with how the agent runs under the words. Enter sends,
 /// Shift+Enter breaks the line.
@@ -34,7 +35,11 @@ class Composer extends StatefulWidget {
     this.focus,
     this.onOther,
     this.onLast,
+    this.completes,
   });
+
+  /// What an @ in the words is completed to.
+  final Completing? completes;
 
   /// Where the words are written, if that is kept elsewhere.
   final FocusNode? focus;
@@ -87,9 +92,11 @@ class Composer extends StatefulWidget {
 class _ComposerState extends State<Composer> {
   late final _text = widget.controller ?? TextEditingController();
   late final _focus = widget.focus ?? FocusNode();
+  late final _completion = Completion(_text, _focus);
   @override
   void initState() {
     super.initState();
+    _completion.from = widget.completes;
     _text.addListener(_changed);
     _focus.addListener(_changed);
     if (widget.autofocus) {
@@ -98,6 +105,12 @@ class _ComposerState extends State<Composer> {
   }
 
   void _changed() => setState(() {});
+
+  @override
+  void didUpdateWidget(Composer old) {
+    super.didUpdateWidget(old);
+    _completion.from = widget.completes;
+  }
 
   /// What ↑ has brought back, and how it stood then. Whoever has touched it since is writing.
   List<String> _before = const [];
@@ -129,6 +142,7 @@ class _ComposerState extends State<Composer> {
 
   @override
   void dispose() {
+    _completion.dispose();
     _text.removeListener(_changed);
     if (widget.controller == null) _text.dispose();
     _focus.removeListener(_changed);
@@ -139,6 +153,8 @@ class _ComposerState extends State<Composer> {
   /// Enter sends, ↑ and ↓ go through what was said before. While an input method is composing, they
   /// are its own and are left to it.
   KeyEventResult _key(FocusNode _, KeyEvent e) {
+    // What is offered is chosen from before anything is recalled or sent.
+    if (_completion.key(e) == KeyEventResult.handled) return KeyEventResult.handled;
     final enter =
         e.logicalKey == LogicalKeyboardKey.enter || e.logicalKey == LogicalKeyboardKey.numpadEnter;
     final k = HardwareKeyboard.instance;
@@ -194,95 +210,98 @@ class _ComposerState extends State<Composer> {
     return OnCommand(
       Command.stop,
       widget.onStop,
-      child: Surface(
-        c.written,
-        radius: AxRadius.written,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ?widget.header,
-            Padding(
-              padding: const EdgeInsets.fromLTRB(AxSpace.edge, 13, AxSpace.edge, 6),
-              child: Focus(
-                canRequestFocus: false,
-                skipTraversal: true,
-                onKeyEvent: _key,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _focus.requestFocus,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(minHeight: widget.high, maxHeight: 220),
-                    child: AxEditable(
-                      label: widget.label ?? widget.placeholder,
-                      placeholder: widget.placeholder,
-                      controller: _text,
-                      focusNode: _focus,
-                      style: t.type.prose,
+      child: Completes(
+        _completion,
+        child: Surface(
+          c.written,
+          radius: AxRadius.written,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ?widget.header,
+              Padding(
+                padding: const EdgeInsets.fromLTRB(AxSpace.edge, 13, AxSpace.edge, 6),
+                child: Focus(
+                  canRequestFocus: false,
+                  skipTraversal: true,
+                  onKeyEvent: _key,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _focus.requestFocus,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(minHeight: widget.high, maxHeight: 220),
+                      child: AxEditable(
+                        label: widget.label ?? widget.placeholder,
+                        placeholder: widget.placeholder,
+                        controller: _text,
+                        focusNode: _focus,
+                        style: t.type.prose,
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(AxSpace.chip, 2, 10, 10),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Wrap(
-                      spacing: 2,
-                      runSpacing: 2,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: widget.leading,
+              Padding(
+                padding: const EdgeInsets.fromLTRB(AxSpace.chip, 2, 10, 10),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Wrap(
+                        spacing: 2,
+                        runSpacing: 2,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: widget.leading,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  if (widget.onAttach != null)
-                    AxButton.icon(
-                      AxIcon.attach,
-                      label: 'Attach',
-                      tone: AxTone.quiet,
-                      onPressed: widget.onAttach,
-                    ),
-                  const SizedBox(width: 4),
-                  // A click meant to send does not stop, nor the other way round.
-                  Settle(
-                    stamp: (widget.onStop == null, empty),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (widget.onStop case final stop?) ...[
-                          AxButton.icon(
-                            AxIcon.stop,
-                            key: const ValueKey('stop'),
-                            label: 'Stop',
-                            iconFilled: true,
-                            tone: AxTone.key,
-                            round: true,
-                            size: 30,
-                            onPressed: stop,
-                          ),
-                          if (!empty) const SizedBox(width: 6),
+                    const SizedBox(width: 12),
+                    if (widget.onAttach != null)
+                      AxButton.icon(
+                        AxIcon.attach,
+                        label: 'Attach',
+                        tone: AxTone.quiet,
+                        onPressed: widget.onAttach,
+                      ),
+                    const SizedBox(width: 4),
+                    // A click meant to send does not stop, nor the other way round.
+                    Settle(
+                      stamp: (widget.onStop == null, empty),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (widget.onStop case final stop?) ...[
+                            AxButton.icon(
+                              AxIcon.stop,
+                              key: const ValueKey('stop'),
+                              label: 'Stop',
+                              iconFilled: true,
+                              tone: AxTone.key,
+                              round: true,
+                              size: 30,
+                              onPressed: stop,
+                            ),
+                            if (!empty) const SizedBox(width: 6),
+                          ],
+                          if (!empty || widget.onStop == null)
+                            AxButton.icon(
+                              AxIcon.up,
+                              key: const ValueKey('send'),
+                              label: widget.action,
+                              tone: AxTone.primary,
+                              round: true,
+                              size: 30,
+                              onPressed: (widget.ready ?? !empty) && widget.enabled
+                                  ? () => unawaited(_submit(widget.onSubmit))
+                                  : null,
+                            ),
                         ],
-                        if (!empty || widget.onStop == null)
-                          AxButton.icon(
-                            AxIcon.up,
-                            key: const ValueKey('send'),
-                            label: widget.action,
-                            tone: AxTone.primary,
-                            round: true,
-                            size: 30,
-                            onPressed: (widget.ready ?? !empty) && widget.enabled
-                                ? () => unawaited(_submit(widget.onSubmit))
-                                : null,
-                          ),
-                      ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

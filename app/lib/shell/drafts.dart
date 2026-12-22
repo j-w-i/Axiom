@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/widgets.dart';
 
+import '../patterns/completion.dart';
 import 'drafts_file.dart';
 
 /// What a person is writing to one agent, and what went wrong with it. It outlives the part of the
@@ -38,6 +39,17 @@ class Draft {
       text: all,
       selection: TextSelection.collapsed(offset: all.length),
     );
+  }
+
+  /// Names a file where one is writing; false if it cannot be named so that it is understood.
+  bool mention(String path) {
+    final words = mentionOf(path);
+    if (words == null) return false;
+    final v = text.value, sel = v.selection;
+    text.value = sel.isValid
+        ? putWord(v, words, sel.start, sel.end)
+        : putWord(v, words, v.text.length, v.text.length);
+    return true;
   }
 
   /// It was heard: the same words again are said again.

@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import '../host/host_store.dart';
 import '../host/proto.dart';
 import '../host/session_model.dart';
+import '../patterns/completion.dart';
 import '../patterns/composer.dart';
 import '../patterns/context_gauge.dart';
 import '../patterns/execution.dart';
@@ -12,6 +13,7 @@ import '../patterns/models.dart';
 import '../patterns/transcript_parts.dart';
 import '../transcript/safe_text.dart';
 import '../ui/controls.dart';
+import '../ui/icons.dart';
 import '../ui/overlay.dart';
 import '../ui/prefs.dart';
 import '../ui/status.dart';
@@ -21,6 +23,49 @@ import 'model_picker.dart';
 import 'offers.dart';
 import 'start.dart';
 import 'waiting.dart';
+
+/// What an @ is completed to: the other agents of the session, by name, and files of the folder it
+/// works in. A name says nothing to anybody by itself, and no file is read for it: both are words.
+class _Named extends Completing {
+  const _Named(this.store, this.session, this.agent, this.changed);
+  final HostStore store;
+  final SessionModel session;
+  final AgentModel agent;
+  final List<String> Function()? changed;
+
+  static const _agents = 5;
+
+  /// Those whose names begin so come first.
+  Iterable<AgentModel> _others(String words) {
+    final all = [
+      for (final a in session.agents.values)
+        if (a.id != agent.id && literal(a.name) == a.name && hitsIn(a.name, words) != null) a,
+    ];
+    bool begins(AgentModel a) => a.name.toLowerCase().startsWith(words.toLowerCase());
+    return [...all.where(begins), ...all.where((a) => !begins(a))].take(_agents);
+  }
+
+  @override
+  List<Choice> now(String words) => [
+    for (final a in _others(words))
+      Choice(a.name, a.name, icon: AxIcon.chat, detail: 'agent', words: words),
+    if (words.isEmpty)
+      for (final p in changed?.call().take(_agents) ?? const <String>[])
+        ?Choice.file(p, '', more: 'changed'),
+  ];
+
+  @override
+  Future<List<Choice>> later(String words) async => session.workspace == null
+      ? const []
+      : [
+          for (final p in await store.findFiles(
+            session.id,
+            words,
+            agent: agent.apart ? agent.id : null,
+          ))
+            ?Choice.file(p, words),
+        ];
+}
 
 /// What an agent asks, and where it is spoken to. Only for an agent that can act: a replayed one is
 /// only shown.
@@ -35,8 +80,12 @@ class Talk extends StatefulWidget {
     this.onAgent,
     this.onStop,
     this.drafts,
+    this.changed,
     super.key,
   });
+
+  /// Files of the folder this agent works in that have been changed: what an @ offers first.
+  final List<String> Function()? changed;
 
   /// Where what could not be said to a new agent is kept.
   final Drafts? drafts;
@@ -373,6 +422,7 @@ class _TalkState extends State<Talk> {
               focus: widget.draft.focus,
               onSubmit: (s) => _say(s, after: after),
               onOther: chooses ? (s) => _say(s, after: !after) : null,
+              completes: _Named(s, widget.session, a, widget.changed),
               onLast: last == null || !widget.live ? null : () => _last(last),
               earlier: () => widget.agent.said,
             ),
