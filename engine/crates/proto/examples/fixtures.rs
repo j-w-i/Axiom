@@ -69,6 +69,7 @@ fn main() -> Result<(), serde_json::Error> {
             args: Some(json!({"path": "x"})),
             args_cut: 0,
             key: None,
+            with: Vec::new(),
         },
         Body::ItemDelta { item: i.clone(), text: "tö\n\"k\"".into() },
         Body::ItemEnded {
@@ -210,6 +211,7 @@ fn main() -> Result<(), serde_json::Error> {
                 args: None,
                 args_cut: 300_000,
                 key: None,
+                with: Vec::new(),
             },
         },
         Event {
@@ -926,6 +928,57 @@ fn main() -> Result<(), serde_json::Error> {
                 at: 4,
                 snoozed: true,
             }])?,
+        },
+        // What a person gave with a message (decision 0038).
+        Message::Ok {
+            id: 80,
+            result: serde_json::to_value([
+                Attached {
+                    attachment: "at_1".into(),
+                    name: "a shot.png".into(),
+                    kind: AttachedKind::Image,
+                    bytes: 34_000,
+                    width: Some(1200),
+                    height: Some(800),
+                },
+                Attached {
+                    attachment: "at_2".into(),
+                    name: "log.txt".into(),
+                    kind: AttachedKind::Text,
+                    bytes: 8,
+                    width: None,
+                    height: None,
+                },
+            ])?,
+        },
+        Message::Ok {
+            id: 81,
+            result: serde_json::to_value(AttachedPart { data: "YWI=".into(), end: true })?,
+        },
+        Message::Events {
+            session: SessionId("s_80".into()),
+            events: vec![Event {
+                seq: 1,
+                at: 1001,
+                body: Body::ItemStarted {
+                    item: ItemId("i_80".into()),
+                    run: RunId("r_80".into()),
+                    agent: AgentId("a_80".into()),
+                    kind: ItemKind::Prompt,
+                    name: String::new(),
+                    args: None,
+                    args_cut: 0,
+                    key: None,
+                    with: vec![Attached {
+                        attachment: "at_3".into(),
+                        name: "x.bin".into(),
+                        kind: AttachedKind::File,
+                        bytes: 9,
+                        width: None,
+                        height: None,
+                    }],
+                },
+            }],
         },
     ] {
         println!("{}", serde_json::to_string(&m)?);

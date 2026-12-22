@@ -24,6 +24,7 @@ fn started(seq: u64, i: &str) -> Event {
             args: None,
             args_cut: 0,
             key: None,
+            with: Vec::new(),
         },
     )
 }
@@ -224,6 +225,7 @@ fn says(seq: u64, i: &str, r: &str, a: &str, by: &str) -> [Event; 2] {
         args: None,
         args_cut: 0,
         key: None,
+        with: Vec::new(),
     };
     let text = format!("said {i}");
     let outcome = Outcome::Completed;

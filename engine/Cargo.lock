@@ -86,6 +86,7 @@ dependencies = [
  "axiom-proto",
  "axiom-spawn",
  "axiom-tools",
+ "base64",
  "jiff",
  "keyring-core",
  "libc",

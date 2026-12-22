@@ -48,3 +48,6 @@
 {"id":49,"result":[{"revision":2,"session":"s_4","was":{"aside":5,"aside_why":"after 14 days"}}]}
 {"id":51,"result":{"days":14}}
 {"id":50,"result":[{"agent":"a_1","at":4,"name":"Main","need":"asks","request":"q_1","session":"s_3","snoozed":true,"subject":"make","title":"Later","what":"Run"}]}
+{"id":80,"result":[{"attachment":"at_1","bytes":34000,"height":800,"kind":"image","name":"a shot.png","width":1200},{"attachment":"at_2","bytes":8,"kind":"text","name":"log.txt"}]}
+{"id":81,"result":{"data":"YWI=","end":true}}
+{"session":"s_80","events":[{"seq":1,"at":1001,"body":{"type":"item.started","item":"i_80","run":"r_80","agent":"a_80","kind":"prompt","with":[{"attachment":"at_3","name":"x.bin","kind":"file","bytes":9}]}}]}

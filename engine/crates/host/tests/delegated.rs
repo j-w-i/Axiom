@@ -106,7 +106,14 @@ impl T {
     }
     pub async fn prompt(&mut self, a: &AgentId, text: &str) -> Value {
         let (session, agent) = (self.s.clone(), a.clone());
-        let call = Call::Prompt { session, agent, text: text.into(), key: None, when: None };
+        let call = Call::Prompt {
+            session,
+            agent,
+            text: text.into(),
+            key: None,
+            when: None,
+            with: Vec::new(),
+        };
         self.c.call(call).await.unwrap()
     }
     pub async fn until<R>(&mut self, mut f: impl FnMut(&Body) -> Option<R>) -> (R, Vec<Body>) {
@@ -403,7 +410,15 @@ async fn what_a_delegated_agent_may_not_be() {
     std::os::unix::fs::symlink(t.at("w/goose"), t.f.dir.path().join("bin/goose")).unwrap();
     let (session, agent) = (t.s.clone(), a.clone());
     let e =
-        t.c.call(Call::Prompt { session, agent, text: "x".into(), key: None, when: None }).await;
+        t.c.call(Call::Prompt {
+            session,
+            agent,
+            text: "x".into(),
+            key: None,
+            when: None,
+            with: Vec::new(),
+        })
+        .await;
     assert!(e.unwrap_err().to_string().contains("inside what an agent may write"));
     // Nor one that lies where agents have their copies.
     let copies = t.f.dir.path().join("home/.axiom-work/s");
@@ -414,7 +429,15 @@ async fn what_a_delegated_agent_may_not_be() {
         .unwrap();
     let (session, agent) = (t.s.clone(), a.clone());
     let e =
-        t.c.call(Call::Prompt { session, agent, text: "x".into(), key: None, when: None }).await;
+        t.c.call(Call::Prompt {
+            session,
+            agent,
+            text: "x".into(),
+            key: None,
+            when: None,
+            with: Vec::new(),
+        })
+        .await;
     assert!(e.unwrap_err().to_string().contains("inside what an agent may write"));
     // It keeps its harness.
     let execution = Execution { harness: "claude".into(), ..execution };
@@ -522,7 +545,14 @@ async fn a_session_of_the_loop_is_read_and_its_agents_are_not_spoken_to() {
     assert!(all.iter().any(|b| matches!(b, Body::AgentAdded { from: Some(_), plan: false, .. })));
     for a in ["a_loop", "a_branch"] {
         let (session, agent) = (t.s.clone(), AgentId(a.into()));
-        let said = Call::Prompt { session, agent, text: "go on".into(), key: None, when: None };
+        let said = Call::Prompt {
+            session,
+            agent,
+            text: "go on".into(),
+            key: None,
+            when: None,
+            with: Vec::new(),
+        };
         let e = t.c.call(said).await.unwrap_err().to_string();
         assert!(e.contains("Axiom's own loop") && e.contains("cannot be spoken to"), "{a}: {e}");
         let set = Call::AgentSet {
@@ -993,7 +1023,15 @@ async fn a_program_of_the_persons_own() {
     assert!(all.iter().all(|h| h.id != id));
     let (session, agent) = (t.s.clone(), a);
     let e =
-        t.c.call(Call::Prompt { session, agent, text: "x".into(), key: None, when: None }).await;
+        t.c.call(Call::Prompt {
+            session,
+            agent,
+            text: "x".into(),
+            key: None,
+            when: None,
+            with: Vec::new(),
+        })
+        .await;
     assert!(e.unwrap_err().to_string().contains("was removed"));
 }
 
@@ -1196,7 +1234,15 @@ async fn what_was_set_up_otherwise_is_not_started() {
     t.restart_after_stop().await;
     let (session, agent) = (t.s.clone(), a);
     let e =
-        t.c.call(Call::Prompt { session, agent, text: "go".into(), key: None, when: None }).await;
+        t.c.call(Call::Prompt {
+            session,
+            agent,
+            text: "go".into(),
+            key: None,
+            when: None,
+            with: Vec::new(),
+        })
+        .await;
     assert!(e.unwrap_err().to_string().contains("its own tools only"));
     assert!(!t.f.dir.path().join("bin/seen.json").exists());
 }
@@ -1494,7 +1540,16 @@ impl T {
         key: Option<&str>,
     ) -> Result<Value, axiom_host::client::ClientError> {
         let (session, agent, key) = (self.s.clone(), a.clone(), key.map(str::to_owned));
-        self.c.call(Call::Prompt { session, agent, text: text.into(), key, when: None }).await
+        self.c
+            .call(Call::Prompt {
+                session,
+                agent,
+                text: text.into(),
+                key,
+                when: None,
+                with: Vec::new(),
+            })
+            .await
     }
     pub async fn cancel(&mut self, v: &Value) {
         let run = RunId(v["run"].as_str().unwrap().into());
@@ -2112,6 +2167,7 @@ async fn killed_host_with(stays: bool) {
         text: "go".into(),
         key: None,
         when: None,
+        with: Vec::new(),
     })
     .await
     .unwrap();

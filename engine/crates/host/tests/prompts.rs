@@ -47,6 +47,7 @@ impl T {
             text: text.into(),
             key: None,
             when: after.then_some(Moment::After),
+            with: Vec::new(),
         };
         let v = self.c.call(call).await.unwrap();
         let mut said = None;
@@ -82,7 +83,7 @@ impl T {
         self.c.call(Call::PromptNow { session, agent, item }).await
     }
     /// All that is said until nothing runs any more.
-    async fn all(&mut self) -> &[Body] {
+    pub async fn all(&mut self) -> &[Body] {
         quiet(&mut self.c).await;
         while let Ok(Some(m)) = self.c.next_within(Duration::from_millis(100)).await {
             if let Message::Events { events, .. } = m {
@@ -390,7 +391,14 @@ async fn what_is_taken_back_the_moment_it_is_said_is_not_told() {
         for n in 0..400 {
             let (session, agent) = (session.clone(), agent.clone());
             let text = format!("w{n};");
-            let call = Call::Prompt { session, agent, text, key: None, when: Some(Moment::After) };
+            let call = Call::Prompt {
+                session,
+                agent,
+                text,
+                key: None,
+                when: Some(Moment::After),
+                with: Vec::new(),
+            };
             other.call(call).await.unwrap();
         }
     });

@@ -105,7 +105,14 @@ impl T {
         let _ = std::fs::remove_file(self.f.dir.path().join("go"));
         let before = self.heard().len();
         let (session, agent) = (s.clone(), a.clone());
-        let call = Call::Prompt { session, agent, text: text.into(), key: None, when: None };
+        let call = Call::Prompt {
+            session,
+            agent,
+            text: text.into(),
+            key: None,
+            when: None,
+            with: Vec::new(),
+        };
         self.c.call(call).await.unwrap();
         for _ in 0..500 {
             self.yes(s).await;

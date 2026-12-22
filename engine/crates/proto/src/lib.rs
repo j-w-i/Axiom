@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod arranged;
+mod attachments;
 mod awake;
 mod filled;
 pub mod git;
@@ -20,6 +21,9 @@ pub mod script;
 pub mod terminal;
 mod told;
 
+pub use attachments::{
+    ATTACH_PART, ATTACHED_NOTE, Attached, AttachedKind, AttachedPart, MOST_ATTACHED,
+};
 pub use awake::{Awake, Held, StayAwake};
 pub use filled::{Filled, PROMPT};
 pub use import::*;
@@ -404,6 +408,9 @@ pub enum Body {
         /// Of what a person said: the name their client gave it ([`Call::Prompt`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
+        /// Of what a person said: what they gave with it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        with: Vec<Attached>,
     },
     /// Text appended to an item. Coalesced: one per item per flush.
     #[serde(rename = "item.delta")]
@@ -1542,7 +1549,26 @@ pub enum Call {
         /// Absent: now.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         when: Option<Moment>,
+        /// What was sent up before ([`Call::AttachEnd`]), by name. With some, `text` may be empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        with: Vec<String>,
     },
+    /// Something of `bytes` bytes is to be sent up, to go with what is said. Answers with its name,
+    /// `attachment`.
+    #[serde(rename = "attach.begin")]
+    AttachBegin { name: String, bytes: u64 },
+    /// The next bytes of it, in base64: at most [`ATTACH_PART`]. `at`: how many came before.
+    #[serde(rename = "attach.part")]
+    AttachPart { attachment: String, at: u64, data: String },
+    /// All of it is there. Answers with [`Attached`].
+    #[serde(rename = "attach.end")]
+    AttachEnd { attachment: String },
+    /// It is not to be said after all. What was said stays.
+    #[serde(rename = "attach.drop")]
+    AttachDrop { attachment: String },
+    /// Its bytes from `at`, to be shown. Answers with [`AttachedPart`].
+    #[serde(rename = "attach.read")]
+    AttachRead { attachment: String, at: u64 },
     /// Takes back what a person said and the agent has not heard. Answers with its `text`, or with
     /// [`ErrorCode::Heard`].
     #[serde(rename = "prompt.take")]

@@ -260,6 +260,7 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
             text: text.into(),
             key: None,
             when: None,
+            with: Vec::new(),
         },
         ["say", "--after", s, agent, text] => Call::Prompt {
             session: SessionId(s.into()),
@@ -267,6 +268,7 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
             text: text.into(),
             key: None,
             when: Some(Moment::After),
+            with: Vec::new(),
         },
         ["take", s, agent, item] => Call::PromptTake {
             session: SessionId(s.into()),

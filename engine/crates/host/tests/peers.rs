@@ -109,7 +109,14 @@ impl T {
     }
     pub(crate) async fn prompt(&mut self, a: &A, text: &str) -> RunId {
         let (session, agent) = (self.s.clone(), a.id.clone());
-        let call = Call::Prompt { session, agent, text: text.into(), key: None, when: None };
+        let call = Call::Prompt {
+            session,
+            agent,
+            text: text.into(),
+            key: None,
+            when: None,
+            with: Vec::new(),
+        };
         RunId(self.c.call(call).await.unwrap()["run"].as_str().unwrap().into())
     }
     pub(crate) async fn take(&mut self, b: Body) {

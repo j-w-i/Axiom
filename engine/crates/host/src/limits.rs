@@ -7,7 +7,8 @@ use axiom_proto::{Limit, Unit, limits as wire};
 use axiom_tools::copy;
 
 use crate::{
-    agents, connections, delegated, import, peers, questions, quota, schedules, server, transcripts,
+    agents, attachments, connections, delegated, import, peers, questions, quota, schedules,
+    server, transcripts,
 };
 
 /// Of an installed program that is an agent.
@@ -82,6 +83,12 @@ pub fn kept() -> Vec<Limit> {
         bytes(s, "One part of an answer", wire::TEXT as u64),
         bytes(s, "What a tool is given, and what it gives", wire::VALUE as u64),
         bytes(s, "What a request is about", wire::LONG as u64),
+        n(s, "Files with one message", axiom_proto::MOST_ATTACHED),
+        bytes(s, "All files with one message", attachments::MESSAGE),
+        bytes(s, "A picture with a message", attachments::PICTURE),
+        one(s, "Pixels of a picture with a message", attachments::PIXELS, Unit::Count),
+        bytes(s, "Another file with a message", attachments::FILE),
+        bytes(s, "All files that were given with messages", attachments::ALL),
         n(f, "Files in an agent's copy of a folder", copied.files),
         bytes(f, "An agent's copy of a folder", copied.bytes),
         bytes(f, "A file that is applied from a copy", copy::LARGEST),

@@ -813,6 +813,23 @@ impl Agents {
         Ok(Keep::new(real(home)?, own))
     }
 
+    /// An agent's scratch folder. `make`: it is there.
+    pub fn scratch_of(&self, agent: &AgentId, make: bool) -> Result<Place, WireError> {
+        // By its long name, on a system where folders have two.
+        private_dir(&self.scratch).map_err(internal)?;
+        let scratch =
+            real(&self.scratch)?.join(&plain(&agent.0)).map_err(|e| bad(e.to_string()))?;
+        if make {
+            private_dir(scratch.as_path()).map_err(internal)?;
+            // The agent writes there, and could have put a link in its place: what it may write
+            // would be what that leads to.
+            if real(scratch.as_path())? != scratch {
+                return Err(bad("the agent's own folder leads elsewhere"));
+            }
+        }
+        Ok(scratch)
+    }
+
     /// Where an agent works and what it may. `make`: with its scratch folder.
     fn site(&self, s: &Setup, agent: &AgentId, make: bool) -> Result<Site, WireError> {
         let access = match s.access {
@@ -827,18 +844,7 @@ impl Agents {
         if workspace.as_str() != s.workspace {
             return Err(bad("the workspace leads elsewhere now"));
         }
-        // By its long name, on a system where folders have two.
-        private_dir(&self.scratch).map_err(internal)?;
-        let scratch =
-            real(&self.scratch)?.join(&plain(&agent.0)).map_err(|e| bad(e.to_string()))?;
-        if make {
-            private_dir(scratch.as_path()).map_err(internal)?;
-            // The agent writes there, and could have put a link in its place: what it may write
-            // would be what that leads to.
-            if real(scratch.as_path())? != scratch {
-                return Err(bad("the agent's own folder leads elsewhere"));
-            }
-        }
+        let scratch = self.scratch_of(agent, make)?;
         let (path, system) = axiom_tools::system(&home);
         let write =
             if access == Access::Read { Reach::none() } else { Reach::of([workspace.clone()]) };
@@ -1312,7 +1318,9 @@ impl Ear {
         if let Some(now) = self.slot.as_mut() {
             now.late |= *now.cancel.borrow();
         }
-        self.permit.send(Word { text, item: Some(item), shown: None, chain, key: None, after });
+        // It is in the journal, with what came with it.
+        let (item, with) = (Some(item), Vec::new());
+        self.permit.send(Word { text, item, shown: None, chain, key: None, after, with });
         self.run
     }
 }
@@ -1572,6 +1580,7 @@ mod tests {
                 chain: None,
                 key: None,
                 after: false,
+                with: Vec::new(),
             };
             tx.send(before).await.unwrap();
             *slot.live.lock().await = Some(Now { run: RunId::new(), tx, cancel, late: false });

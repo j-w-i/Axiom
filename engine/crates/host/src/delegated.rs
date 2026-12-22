@@ -39,7 +39,7 @@ use crate::{
     programs::How,
     questions::{self, Questions},
     quota::Told,
-    said::{Deed, Ended, FROM_AGENT, FROM_AXIOM, Refused, Say, Word, said},
+    said::{Deed, Ended, FROM_AGENT, FROM_AXIOM, Refused, Say, Word, carrying, said},
 };
 
 /// A program that has nothing to do for this long is ended; it goes on where it was when it is
@@ -290,7 +290,7 @@ impl Worker {
         if !before.is_empty() {
             self.floor.say(before).await?;
         }
-        if let Some(Word { text, shown, key, .. }) = prompt {
+        if let Some(Word { text, shown, key, with, .. }) = prompt {
             let item = ItemId::new();
             let (by, show) = match &shown {
                 Some((by, show)) => (by.as_str(), show),
@@ -298,7 +298,8 @@ impl Worker {
             };
             let agent = &self.floor.agent;
             let _saying = self.slot.saying.lock().await;
-            self.floor.say(said(&item, run, agent, show, by, key.as_deref(), false)).await?;
+            let say = said(&item, run, agent, show, by, key.as_deref(), false);
+            self.floor.say(carrying(say, with)).await?;
             self.floor.sync().await?;
             self.floor.wait(&item, &text).await?;
             self.waits.push((item, text));
@@ -1478,7 +1479,17 @@ impl Attempt {
         // Outside a run nothing is shown: there is nothing it would be part of.
         let Some(run) = self.run.clone() else { return Ok(()) };
         let (item, agent) = (item.clone(), self.floor.agent.clone());
-        let body = Body::ItemStarted { item, run, agent, kind, name, args, args_cut, key: None };
+        let body = Body::ItemStarted {
+            item,
+            run,
+            agent,
+            kind,
+            name,
+            args,
+            args_cut,
+            key: None,
+            with: Vec::new(),
+        };
         Ok(self.floor.say(vec![Say::Event(body)]).await?)
     }
 
@@ -1674,6 +1685,7 @@ impl Floor {
             args: None,
             args_cut: 0,
             key: None,
+            with: Vec::new(),
         };
         let mut say = vec![Say::Event(body)];
         say.extend(noted(item, text));
@@ -1862,7 +1874,7 @@ mod tests {
 
     fn word(n: usize, after: bool) -> Word {
         let (text, item) = (format!("w{n}"), Some(ItemId(n.to_string())));
-        Word { text, item, shown: None, chain: None, key: None, after }
+        Word { text, item, shown: None, chain: None, key: None, after, with: Vec::new() }
     }
     fn ids(all: &[usize]) -> HashSet<ItemId> {
         all.iter().map(|n| ItemId(n.to_string())).collect()

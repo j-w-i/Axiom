@@ -357,6 +357,7 @@ async fn it_goes_on_and_says_if_it_went_on_elsewhere() {
         text: text.into(),
         key: None,
         when: None,
+        with: Vec::new(),
     };
     t.c.call(say("Go on")).await.unwrap();
     let (subject, notices, ended) = until_ended(&mut t, &s).await;
@@ -516,8 +517,14 @@ async fn one_that_goes_on_here_is_not_brought_in_beside_itself() {
         })
         .unwrap();
     t.c.call(Call::Follow { session: s.clone(), after: all.len() as u64 }).await.unwrap();
-    let say =
-        Call::Prompt { session: s.clone(), agent, text: "Go on".into(), key: None, when: None };
+    let say = Call::Prompt {
+        session: s.clone(),
+        agent,
+        text: "Go on".into(),
+        key: None,
+        when: None,
+        with: Vec::new(),
+    };
     t.c.call(say).await.unwrap();
     assert_eq!(until_ended(&mut t, &s).await.2.0, Outcome::Completed);
     quiet(&mut t.c).await;
@@ -560,8 +567,14 @@ async fn one_the_program_has_lost_begins_anew() {
         })
         .unwrap();
     t.c.call(Call::Follow { session: s.clone(), after: all.len() as u64 }).await.unwrap();
-    let say =
-        Call::Prompt { session: s.clone(), agent, text: "Go on".into(), key: None, when: None };
+    let say = Call::Prompt {
+        session: s.clone(),
+        agent,
+        text: "Go on".into(),
+        key: None,
+        when: None,
+        with: Vec::new(),
+    };
     t.c.call(say.clone()).await.unwrap();
     let (_, _, (outcome, error)) = until_ended(&mut t, &s).await;
     assert_eq!(outcome, Outcome::Failed);

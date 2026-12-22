@@ -180,6 +180,7 @@ impl Player {
                         args,
                         args_cut: 0,
                         key: None,
+                        with: Vec::new(),
                     })
                 }
                 Act::Text { item, text } => match items.get(&item) {

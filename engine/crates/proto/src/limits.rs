@@ -351,6 +351,7 @@ mod tests {
                 args: wide(),
                 args_cut: 0,
                 key: None,
+                with: Vec::new(),
             },
             Body::ItemDelta { item: i.clone(), text: nul() },
             Body::ItemEnded {
@@ -455,6 +456,7 @@ mod tests {
                 args: Some(args),
                 args_cut: 0,
                 key: None,
+                with: Vec::new(),
             };
             b.fit();
             let Body::ItemStarted { args, args_cut, .. } = &b else { panic!() };
