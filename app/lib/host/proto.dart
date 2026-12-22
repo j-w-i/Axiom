@@ -13,6 +13,7 @@ export 'awake.dart';
 export 'limits.dart';
 export 'terminal_modes.dart';
 export 'told.dart';
+export 'report.dart';
 export 'usage.dart';
 
 part 'prompts.dart';

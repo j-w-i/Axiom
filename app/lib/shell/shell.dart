@@ -33,6 +33,7 @@ import '../ui/tokens.dart';
 import '../ui/zoom.dart';
 import 'allowed.dart';
 import 'awake.dart';
+import 'diagnostics.dart';
 import 'bring.dart';
 import 'browser.dart';
 import 'changes.dart';
@@ -875,6 +876,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                 sessions: AsideChoice(widget.store),
                 notices: widget.notices,
                 awake: AwakeChoice(widget.store),
+                diagnostics: DiagnosticsPart(widget.store),
                 plans: PlansPart(widget.store, known: true),
                 onSchedules: () => _show(_View.schedules),
                 onUsage: () => _show(_View.usage),

@@ -692,6 +692,12 @@ void main() {
     expect(UsedRow.decode(const {}).tokens, null);
   });
 
+  test('how the host is arrives', () {
+    final r = Report.decode(answer(71)! as Json);
+    expect(r.wrong, ['1 session cannot be read or written.']);
+    expect(r.text, 'Axiom 0.0.1 on linux x86_64, up 61 s\n');
+  });
+
   test('earlier conversations arrive', () {
     Object? result(int id) => messages.whereType<Answered>().firstWhere((m) => m.id == id).result;
     final l = Looked.decode(result(26)! as Json);

@@ -38,6 +38,7 @@ class SettingsPage extends StatelessWidget {
     this.plans,
     this.notices,
     this.awake,
+    this.diagnostics,
     this.sessions,
   });
 
@@ -52,6 +53,9 @@ class SettingsPage extends StatelessWidget {
 
   /// Whether the computer is kept awake; null without a host.
   final Widget? awake;
+
+  /// How the host is; null without one.
+  final Widget? diagnostics;
 
   /// When sessions are set aside by themselves; null without a host.
   final Widget? sessions;
@@ -261,6 +265,7 @@ class SettingsPage extends StatelessWidget {
         ),
         ?awake,
       ]),
+      if (diagnostics case final d?) ...[const SizedBox(height: 18), d],
       if (limits case final f?) ...[const SizedBox(height: 18), _Limits(f)],
       const SizedBox(height: 18),
       const KeysPart(),
