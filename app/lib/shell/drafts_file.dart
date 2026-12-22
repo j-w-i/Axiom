@@ -6,12 +6,14 @@ import 'dart:isolate';
 /// What was being written to one agent, as it is kept; or to nobody yet, in the page a new session
 /// begins on ([Kept.start]).
 class Kept {
-  const Kept(this.session, this.agent, this.text, this.at, {this.said, this.key}) : folder = '';
+  const Kept(this.session, this.agent, this.text, this.at, {this.said, this.key, this.away = false})
+    : folder = '';
   const Kept.start(this.text, this.folder, this.at)
     : session = '',
       agent = '',
       said = null,
-      key = null;
+      key = null,
+      away = false;
   final String session, agent, text;
 
   /// Where the new session is to work.
@@ -22,6 +24,9 @@ class Kept {
 
   /// What was sent and nobody has answered, and the name it has: sent again, it is heard once.
   final String? said, key;
+
+  /// It was on its way when this was written, and is not in [text].
+  final bool away;
 
   (String, String) get id => (session, agent);
   bool get isStart => session.isEmpty;
@@ -34,6 +39,7 @@ class Kept {
     if (folder.isNotEmpty) 'folder': folder,
     'said': ?said,
     'key': ?key,
+    if (away) 'away': true,
   };
 
   static Kept decode(Map<String, Object?> j, {bool start = false}) {
@@ -46,6 +52,7 @@ class Kept {
       at,
       said: j['said'] as String?,
       key: j['key'] as String?,
+      away: j['away'] as bool? ?? false,
     );
   }
 
@@ -150,7 +157,36 @@ class DraftsFile {
   /// Not on the isolate that draws.
   Future<void> putLater(List<Kept> changed) {
     final f = DraftsFile(path);
-    return Isolate.run(() => f.put(changed));
+    try {
+      _writing.createSync(recursive: true);
+    } on FileSystemException {
+      // Then it cannot be written either, and says so.
+    }
+    return Isolate.run(() {
+      try {
+        f.put(changed);
+      } finally {
+        try {
+          f._writing.deleteSync();
+        } on FileSystemException {
+          // It was not made.
+        }
+      }
+    });
+  }
+
+  /// There while [putLater] is at it: empty. The lock holds other processes back, and not the other
+  /// isolates of this one.
+  File get _writing => File('$path.$pid');
+
+  /// Waits without going on with anything until [putLater] is done; false if that is too long.
+  bool waitForLater() {
+    final since = Stopwatch()..start();
+    while (_writing.existsSync()) {
+      if (since.elapsed > const Duration(seconds: 2)) return false;
+      sleep(const Duration(milliseconds: 1));
+    }
+    return true;
   }
 
   /// The newest that fit.

@@ -118,7 +118,7 @@ pub(super) async fn go_on(
         let more = asked.map(|a| format!("\n\n{a}")).unwrap_or_default();
         let shown = Some((AXIOM.to_owned(), format!("{told}{more}")));
         let text = format!("{} {told}){more}", said::FROM_AXIOM);
-        Some(Word { text, item: None, shown, chain: None, key: None })
+        Some(Word { text, item: None, shown, chain: None, key: None, after: false })
     };
     let word = match (of.resume.is_some(), of.began) {
         // It has not heard yet what it was to do.

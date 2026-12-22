@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:axiom/host/proto.dart';
+import 'package:axiom/host/session_model.dart';
 import 'package:axiom/patterns/completion.dart';
 import 'package:axiom/patterns/composer.dart';
 import 'package:axiom/shell/drafts.dart';
@@ -44,7 +45,11 @@ void main() {
       'see @li|b/ca then': (4, 11, 'li'),
       'a\n@ca|': (2, 5, 'ca'),
       '(@ca|': (1, 4, 'ca'),
-      'see (@ca|)': (5, 9, 'ca'),
+      // What stands after it is not of it, unless the caret is behind that.
+      'see (@ca|)': (5, 8, 'ca'),
+      'see @ca|, and': (4, 7, 'ca'),
+      'see @ca|re.dart, and': (4, 14, 'ca'),
+      'see @ca.|': (4, 8, 'ca.'),
       '@"my no|': (0, 7, 'my no'),
       '@"my no|tes" and': (0, 11, 'my no'),
       'see @"|': (4, 6, ''),
@@ -215,6 +220,50 @@ void main() {
     }
   });
 
+  testWidgets('what stands after the word stays, and nothing is offered for what was taken', (
+    t,
+  ) async {
+    final s = Asked()..fits = const ['lib/cache.dart'];
+    await shell(t, s);
+    for (final (written, taken) in const [
+      ('(see @cac|)', '(see @lib/cache.dart|)'),
+      ('In @cac|, there', 'In @lib/cache.dart|, there'),
+    ]) {
+      await type(t, '');
+      final at = written.indexOf('|');
+      t.testTextInput.updateEditingValue(
+        TextEditingValue(
+          text: written.replaceFirst('|', ''),
+          selection: TextSelection.collapsed(offset: at),
+        ),
+      );
+      await t.pump();
+      await passes(t);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pump();
+      final v = text(t).value;
+      expect(v.text.replaceRange(v.selection.baseOffset, v.selection.baseOffset, '|'), taken);
+      await passes(t);
+      expect(find.bySemanticsLabel('Files and agents'), findsNothing);
+    }
+  });
+
+  testWidgets('of one that works in a copy, the files of its copy', (t) async {
+    final s = _Where()
+      ..current = (SessionModel('s')
+        ..apply(const [
+          Event(1, 1, SessionCreated('Fix the cache', '/w')),
+          Event(2, 2, AgentAdded('a', 'Lead', x, null, access: Access.ask, apart: true)),
+        ]))
+      ..connections = const [key];
+    addTearDown(s.dispose);
+    await mount(t, Shell(s), dpr: 1);
+    await settled(t);
+    await type(t, '@ca');
+    await passes(t);
+    expect(s.where, ['a']);
+  });
+
   testWidgets('an @ alone offers what has been changed', (t) async {
     final s = Asked()..fits = const ['.gitignore', 'lib/cache.dart'];
     // Wide enough for the panel, which has looked what has been changed.
@@ -325,4 +374,14 @@ void main() {
     await t.pump();
     expect(text(t).text, startsWith('@engine/crates/host'));
   });
+}
+
+/// Remembers in whose files was looked.
+class _Where extends Asked {
+  final where = <String?>[];
+  @override
+  Future<List<String>> findFiles(String session, String words, {String? agent}) {
+    where.add(agent);
+    return super.findFiles(session, words, agent: agent);
+  }
 }

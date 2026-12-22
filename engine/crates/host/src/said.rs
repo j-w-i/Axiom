@@ -52,6 +52,8 @@ pub struct Word {
     pub chain: Option<Vec<AgentId>>,
     /// The name its client gave it.
     pub key: Option<String>,
+    /// It was to wait for the end of the turn. Whether it still is, the slot knows.
+    pub after: bool,
 }
 
 /// How a run ended.

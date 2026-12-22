@@ -654,7 +654,24 @@ impl Words {
         Self { n: now.len(), now, later: Vec::new(), came }
     }
 
-    /// One has come, or is wanted now after all. The chain it brings, if it is to be told now.
+    /// One has come. `later`: those that wait for the end of the turn; what was to wait for it has,
+    /// once there was one (`turned`). The chain it brings, if it is to be told now.
+    fn come(
+        &mut self,
+        w: Word,
+        later: &HashSet<ItemId>,
+        turned: bool,
+    ) -> Option<Vec<axiom_proto::AgentId>> {
+        self.only(later);
+        let waits = w.item.as_ref().is_some_and(|i| later.contains(i));
+        // Taken back on its way here; or wanted now, and then it comes once more.
+        if w.after && !waits {
+            return None;
+        }
+        self.put(w, waits && !turned)
+    }
+
+    /// It is there, or is wanted now after all.
     fn put(&mut self, w: Word, after: bool) -> Option<Vec<axiom_proto::AgentId>> {
         let item = w.item?;
         if let Some(at) = self.later.iter().position(|l| l.0 == item) {
@@ -886,9 +903,7 @@ impl Attempt {
         }
         while !words.now.is_empty() && done.outcome == Outcome::Completed && !*cancel.borrow() {
             while let Ok(w) = inbox.try_recv() {
-                // What was to wait for the end of a turn has waited for it, once there was one.
-                let after = !turned && self.after(&w);
-                self.asked_by(words.put(w, after));
+                self.asked_by(words.come(w, &self.slot.later(), turned));
             }
             match self.give(&mut words.now).await? {
                 Given::Taken(_) => {}
@@ -906,11 +921,6 @@ impl Attempt {
             turned = true;
         }
         Ok(done)
-    }
-
-    /// Whether it is to wait until the turn is over.
-    fn after(&self, w: &Word) -> bool {
-        w.item.as_ref().is_some_and(|i| self.slot.later().contains(i))
     }
 
     /// Until its session is there.
@@ -1071,9 +1081,7 @@ impl Attempt {
                     Some(e) => self.tell(e).await?,
                 },
                 Some(w) = inbox.recv(), if !stopping && words.now.is_empty() => {
-                    let after = self.after(&w);
-                    words.only(&self.slot.later());
-                    self.asked_by(words.put(w, after));
+                    self.asked_by(words.come(w, &self.slot.later(), false));
                     // One that takes one thing at a time is not even asked: it is told what waits
                     // after this turn, and until then it can be taken back.
                     if words.now.is_empty() || self.steer == Steer::No {
@@ -1819,37 +1827,53 @@ fn result(diffs: &[Diff], error: Option<&str>) -> Option<Value> {
 mod tests {
     use super::*;
 
-    fn word(n: usize) -> Word {
-        let text = format!("w{n}");
-        Word { text, item: Some(ItemId(n.to_string())), shown: None, chain: None, key: None }
+    fn word(n: usize, after: bool) -> Word {
+        let (text, item) = (format!("w{n}"), Some(ItemId(n.to_string())));
+        Word { text, item, shown: None, chain: None, key: None, after }
+    }
+    fn ids(all: &[usize]) -> HashSet<ItemId> {
+        all.iter().map(|n| ItemId(n.to_string())).collect()
+    }
+    fn now(w: &Words) -> Vec<&str> {
+        w.now.iter().map(|w| w.1.as_str()).collect()
     }
 
     #[test]
     fn what_is_taken_back_in_a_turn_is_not_held_until_it_is_over() {
-        let mut w = Words::new(vec![(ItemId("first".into()), "first".into())]);
-        w.now.clear();
-        let mut waits = HashSet::new();
-        for n in 0..100 {
-            w.only(&waits);
-            // Every tenth stays.
-            waits.retain(|i: &ItemId| i.0.ends_with('0'));
-            waits.insert(ItemId(n.to_string()));
-            w.put(word(n), true);
+        let mut w = Words::new(Vec::new());
+        for n in 1..100 {
+            // The first stays, and each other is taken back before the next.
+            w.come(word(n, true), &ids(&[1, n]), false);
+            assert!(w.later.len() <= 2 && w.came.len() <= 2);
         }
-        assert!(w.later.len() <= 12 && w.came.len() <= 13, "{}", w.later.len());
-        // Wanted now after all: it comes again, whether it was let go meanwhile or not.
-        waits.remove(&ItemId("90".into()));
-        w.put(word(80), false);
-        w.only(&waits);
-        w.put(word(90), false);
-        let texts = |w: &Words| w.now.iter().map(|w| w.1.clone()).collect::<Vec<_>>();
-        assert_eq!(texts(&w), ["w80", "w90"]);
-        w.now.clear();
-        w.put(word(100), true);
+        // Before it has even come: it is not taken for one to be told now, which others wait behind.
+        w.come(word(100, true), &ids(&[1]), false);
+        assert!(w.now.is_empty());
         w.turned();
-        assert_eq!(
-            texts(&w),
-            ["w0", "w10", "w20", "w30", "w40", "w50", "w60", "w70", "w99", "w100"]
-        );
+        assert_eq!(now(&w), ["w1"]);
+    }
+
+    #[test]
+    fn what_is_wanted_now_after_all_is_told_now_and_the_rest_in_order() {
+        let mut w = Words::new(Vec::new());
+        w.come(word(1, true), &ids(&[1, 2]), false);
+        w.come(word(2, true), &ids(&[1, 2]), false);
+        // Let go because another came between, or not: it comes once more.
+        w.come(word(3, true), &ids(&[1, 3]), false);
+        w.come(word(2, false), &ids(&[1, 3]), false);
+        assert_eq!(now(&w), ["w2"]);
+        w.now.clear();
+        w.come(word(3, false), &ids(&[1]), false);
+        assert_eq!(now(&w), ["w3"]);
+        // It was not taken: with what was said before it, it is told when the turn is over.
+        w.come(word(4, true), &ids(&[1, 4]), false);
+        w.turned();
+        assert_eq!(now(&w), ["w1", "w3", "w4"]);
+        // Then nothing waits for the end of a turn.
+        w.come(word(5, true), &ids(&[5]), true);
+        assert_eq!(now(&w), ["w1", "w3", "w4", "w5"]);
+        // Nothing twice.
+        w.come(word(4, false), &ids(&[]), true);
+        assert_eq!(w.now.len(), 4);
     }
 }

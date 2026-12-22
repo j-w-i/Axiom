@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:axiom/host/proto.dart';
 import 'package:axiom/shell/drafts.dart';
@@ -23,8 +24,8 @@ void main() {
   });
   tearDown(() => dir.deleteSync(recursive: true));
   int now() => DateTime.now().millisecondsSinceEpoch;
-  Kept k(String agent, String text, {int? at, String? said, String? key}) =>
-      Kept('s', agent, text, at ?? now(), said: said, key: key);
+  Kept k(String agent, String text, {int? at, String? said, String? key, bool away = false}) =>
+      Kept('s', agent, text, at ?? now(), said: said, key: key, away: away);
   Map<String, String> words() => {for (final d in f.read().values) d.agent: d.text};
   List<String> beside() =>
       [for (final e in dir.listSync(recursive: true).whereType<File>()) e.path.split('/').last]
@@ -50,12 +51,13 @@ void main() {
     });
 
     test('of two windows the later counts, draft by draft', () {
-      f.put([k('a', 'old', at: now() - 50), k('b', 'other')]);
-      f.put([k('a', 'new', at: now() - 10)]);
+      final t = now();
+      f.put([k('a', 'old', at: t - 50), k('b', 'other')]);
+      f.put([k('a', 'new', at: t - 10)]);
       expect(words(), {'a': 'new', 'b': 'other'});
-      f.put([k('a', 'late', at: now() - 40)]);
+      f.put([k('a', 'late', at: t - 40)]);
       expect(words(), {'a': 'new', 'b': 'other'}, reason: 'written before what is there');
-      f.put([k('a', '', at: now() - 40)]);
+      f.put([k('a', '', at: t - 40)]);
       expect(words(), {'a': 'new', 'b': 'other'}, reason: 'emptied before that');
     });
 
@@ -176,6 +178,76 @@ void main() {
       expect(words(), isEmpty);
     });
 
+    test('what was written while it was on its way comes back with it', () {
+      var d = Drafts(f)..keep(true);
+      var a = d.of('s', 'a');
+      final name = a.keyFor('Do it.');
+      a.text.text = 'And test it.';
+      d.dispose();
+      d = Drafts(f)..keep(true);
+      a = d.of('s', 'a');
+      expect(a.text.text, 'Do it.\n\nAnd test it.');
+      a.told((k) => k == name);
+      expect(a.text.text, 'And test it.', reason: 'only that was heard');
+      // It came back, and was changed: what was taken out of it does not come again.
+      a.keyFor('One and two.');
+      a.back();
+      a.text.text = 'One.';
+      d.dispose();
+      d = Drafts(f)..keep(true);
+      expect(d.of('s', 'a').text.text, 'One.');
+      d.dispose();
+    });
+
+    test('what was sent with something said about lines comes back once', () {
+      final d = Drafts(f)..keep(true), a = d.of('s', 'a');
+      a.text.text = 'Fix it.';
+      a.keyFor('Fix it.\n\nOf a.rs:3: why?', box: 'Fix it.');
+      d.flushNow();
+      expect((Drafts(f)..keep(true)).of('s', 'a').text.text, 'Fix it.\n\nOf a.rs:3: why?');
+      // What was written there since comes after it.
+      a.text.text = 'And test it.';
+      d.flushNow();
+      expect(
+        (Drafts(f)..keep(true)).of('s', 'a').text.text,
+        'Fix it.\n\nOf a.rs:3: why?\n\nAnd test it.',
+      );
+    });
+
+    test('the window goes while what was written before is on its way to the file', () async {
+      final d = Drafts(f)..keep(true);
+      d.of('s', 'a').text.text = 'one';
+      final writing = d.flush();
+      d.flushNow();
+      expect(words(), {'a': 'one'}, reason: 'the process may end before the other isolate begins');
+      d.of('s', 'a').text.text = 'one two';
+      d.flushNow();
+      await writing;
+      expect(words(), {'a': 'one two'}, reason: 'what is older does not come back');
+      d.dispose();
+    });
+
+    test('two isolates of one window write one after another', () async {
+      final d = Drafts(f)..keep(true);
+      for (var i = 0; i < 60; i++) {
+        // Sent while it is written: it does not come back.
+        d.of('s', 'sent').text.text = '$i';
+        for (var n = 0; n < 20; n++) {
+          d.of('s', 'l$n').text.text = '$i '.padRight(2000, 'x');
+        }
+        final writing = d.flush();
+        await Future<void>.delayed(Duration(milliseconds: i % 6));
+        d.of('s', 'sent').text.clear();
+        d.of('s', 'now').text.text = '$i';
+        d.flushNow();
+        await writing;
+        final all = words();
+        expect([all.length, all['now'], all['l0']?.trimRight().split(' ').first], [21, '$i', '$i']);
+      }
+      d.dispose();
+      expect(beside(), ['drafts.json', 'drafts.json.lock']);
+    });
+
     test('of two windows', () {
       final one = Drafts(f)..keep(true), two = Drafts(f)..keep(true);
       one.of('s', 'a').text.text = 'of the one';
@@ -264,7 +336,7 @@ void main() {
   });
 
   testWidgets('sent before the window went, and heard: it does not stand there again', (t) async {
-    f.put([k('a', '', said: 'Make it.', key: 'k1')]);
+    f.put([k('a', '', said: 'Make it.', key: 'k1', away: true)]);
     final m = working();
     final s = Asked()
       ..current = m
@@ -280,6 +352,53 @@ void main() {
     ]);
     await settled(t);
     expect(t.widget<EditableText>(box.last).controller.text, '');
+  });
+
+  testWidgets('what could not be said and was changed comes back as it was changed', (t) async {
+    final s = Asked()
+      ..current = working()
+      ..connections = const [key]
+      ..failsAt = 'prompt'
+      ..failure = const Failed(1, 'internal', 'no');
+    addTearDown(s.dispose);
+    await mount(t, Shell(s, kept: f), dpr: 1);
+    await settled(t);
+    final box = find.byType(EditableText);
+    await t.enterText(box.last, 'One and two.');
+    await settled(t);
+    await t.tap(find.byKey(const ValueKey('send')));
+    await settled(t);
+    expect(s.calls.last.first, 'prompt');
+    expect(t.widget<EditableText>(box.last).controller.text, 'One and two.');
+    await t.enterText(box.last, 'One.');
+    await t.pumpWidget(const SizedBox());
+    final d = Drafts(f)..keep(true);
+    expect(d.of('s', 'a').text.text, 'One.');
+    d.dispose();
+  });
+
+  testWidgets('when the window is left, hidden or closed, it is written then', (t) async {
+    final s = Asked()
+      ..current = working()
+      ..connections = const [key];
+    addTearDown(s.dispose);
+    addTearDown(() => t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+    await mount(t, Shell(s, kept: f), dpr: 1);
+    await settled(t);
+    Future<void> write(String s) => t.enterText(find.byType(EditableText).last, s);
+    await write('one');
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
+    expect(words(), {'a': 'one'});
+    await write('two');
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    expect(words(), {'a': 'two'});
+    t.binding
+      ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+      ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await write('three');
+    expect(await t.binding.handleRequestAppExit(), AppExitResponse.exit);
+    expect(words(), {'a': 'three'});
   });
 
   testWidgets('what is too long to be kept is said', (t) async {

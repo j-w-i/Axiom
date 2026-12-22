@@ -1450,7 +1450,7 @@ async fn prompt(
                 // For who told it: it may be taken back.
                 answer["item"] = json!(item);
             }
-            ear.tell(text, item, chain);
+            ear.tell(text, item, chain, after);
             if by_person {
                 st.arranging.spoken(&id).await;
             }
@@ -1465,7 +1465,7 @@ async fn prompt(
         slot.wakes.store(0, Relaxed);
     }
     let chain = told.map(|t| t.chain).unwrap_or_default();
-    let word = Word { text, item: None, shown, chain: None, key: key.clone() };
+    let word = Word { text, item: None, shown, chain: None, key: key.clone(), after: false };
     let run = start(st, session, agent, turnstile, Opening::Said { word, key, chain }).await?;
     if by_person {
         // It runs by now, so that nobody sets it aside after this.
@@ -1509,7 +1509,7 @@ async fn now(
             if was {
                 said(st, &session, vec![agents::waiting(&agent, &item, false)]).await?;
             }
-            ear.tell(text, item, None)
+            ear.tell(text, item, None, false)
         }
         Spoken::Start(turnstile) => {
             slot.wakes.store(0, Relaxed);

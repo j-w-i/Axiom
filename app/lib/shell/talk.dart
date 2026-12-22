@@ -144,17 +144,23 @@ class _TalkState extends State<Talk> {
       return _do(() async {
         await s.prompt(session, agent, text, key: d.keyFor(text), after: after);
         d.heard();
-      });
+      }, failed: d.back);
     }
     final words = {for (final r in with_) r: r.words.text};
     final all = [if (text.isNotEmpty) text, for (final r in with_) r.text].join('\n\n');
     return _do(() async {
-      await s.prompt(session, agent, all, key: d.keyFor(all), after: after);
+      await s.prompt(
+        session,
+        agent,
+        all,
+        key: d.keyFor(all, box: text),
+        after: after,
+      );
       d.heard();
       // Only what was said goes: more may have been written since.
       if (d.text.text.trim() == text) d.text.clear();
       d.remarks.removeAll(with_.where((r) => r.words.text == words[r]));
-    });
+    }, failed: d.back);
   }
 
   /// Brings back what was said last and not heard, to be changed.

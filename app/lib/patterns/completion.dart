@@ -55,6 +55,10 @@ Trigger? triggerAt(TextEditingValue v) {
     while (!white(end)) {
       end++;
     }
+    // What ends a sentence or a bracket behind the caret was not written as a part of it.
+    while (end > caret && '.,;:!?)]}'.contains(s[end - 1])) {
+      end--;
+    }
     found = (start: at, end: end, words: words);
   }
   if (found.words.length > _longest || _inCode(s, line, found.start)) return null;
@@ -246,9 +250,10 @@ class Completion extends ChangeNotifier {
     _asked++;
     _soon?.cancel();
     _now = _later = const [];
-    text.value = putWord(text.value, c.insert, at.start, at.end);
+    final put = putWord(text.value, c.insert, at.start, at.end);
     // If it still looks like one, it is done with.
-    _closed = triggerAt(text.value)?.start;
+    _closed = triggerAt(put)?.start;
+    text.value = put;
     notifyListeners();
   }
 

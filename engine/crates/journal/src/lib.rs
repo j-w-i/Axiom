@@ -183,7 +183,9 @@ pub fn durability(b: &Body) -> Durability {
         | Body::RequestOpened { .. }
         | Body::RequestClosed { .. }
         | Body::QuestionOpened { .. }
-        | Body::QuestionClosed { .. } => Durability::Intent,
+        | Body::QuestionClosed { .. }
+        | Body::PromptHeard { .. }
+        | Body::PromptTaken { .. } => Durability::Intent,
         _ => Durability::Stream,
     }
 }
@@ -1302,6 +1304,9 @@ mod tests {
             (Body::RunStarted { run: r.clone(), agent: a.clone(), why: None }, Intent),
             (Body::RunStopping { run: r.clone() }, Intent),
             (item(ItemKind::Prompt), Intent),
+            // Its program acts on what it is told: without this it would be said again.
+            (Body::PromptHeard { agent: a.clone(), items: vec![i.clone()] }, Intent),
+            (Body::PromptTaken { agent: a.clone(), item: i.clone() }, Intent),
             (item(ItemKind::Tool), Intent),
             (item(ItemKind::Prose), Stream),
             (item(ItemKind::Reasoning), Stream),
