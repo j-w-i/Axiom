@@ -6,7 +6,7 @@
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use axiom_host::{Config, client::Client, connections::MemoryVault};
+use axiom_host::{Config, Host, HostError, client::Client, connections::MemoryVault};
 use axiom_proto::*;
 use serde_json::{Value, json};
 
@@ -24,6 +24,8 @@ pub(crate) struct T {
     pub(crate) yes: bool,
     pub(crate) no: Option<&'static str>,
     pub(crate) programs: usize,
+    /// Ends the host as the system does.
+    pub(crate) stop: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 /// An agent, and the folder of its program: what it plays, what it heard, what it used.
@@ -61,7 +63,7 @@ impl T {
         let v = c.call(call).await.unwrap();
         let s = SessionId(v["session"].as_str().unwrap().into());
         c.call(Call::Follow { session: s.clone(), after: 0 }).await.unwrap();
-        Self { f, c, s, log: vec![], yes: true, no: None, programs: 0 }
+        Self { f, c, s, log: vec![], yes: true, no: None, programs: 0, stop: None }
     }
     /// An agent whose program, one of the person's own (0016), plays `script` the first time it is
     /// started. It asks before each change: that is all such a program may.
@@ -205,6 +207,29 @@ impl T {
     pub(crate) async fn restart(&mut self) {
         self.c.call(Call::Shutdown { force: true }).await.unwrap();
         self.again().await;
+    }
+    /// A host that the system can end.
+    async fn restart_until(&mut self) {
+        self.c.call(Call::Shutdown { force: true }).await.unwrap();
+        while self.f.paths.token().exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let until = std::time::Instant::now() + LONG;
+        let host = loop {
+            match Host::start(Self::config(&self.f)) {
+                Err(HostError::AlreadyRunning) if std::time::Instant::now() < until => {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                h => break h.unwrap(),
+            }
+        };
+        tokio::spawn(host.serve_until(async {
+            let _ = stopped.await;
+        }));
+        self.stop = Some(stop);
+        self.c = self.f.client().await;
+        self.c.call(Call::Follow { session: self.s.clone(), after: 0 }).await.unwrap();
     }
     /// After the host has gone.
     pub(crate) async fn again(&mut self) {
@@ -1128,6 +1153,46 @@ async fn it_does_not_go_on_for_ever() {
     let run = t.prompt(&lead, "go on").await;
     t.end_of(&run).await;
     assert_eq!(t.next_end(&lead).await, Outcome::Completed);
+}
+
+/// The system ends the host while one works whose teller has finished: nobody else will hear of it, so
+/// its person does. While the teller works too, it is the teller's to hear of.
+#[tokio::test]
+async fn what_the_end_of_the_host_cut_short_is_said_once() {
+    for teller_works in [false, true] {
+        let mut t = T::new().await;
+        t.restart_until().await;
+        let [working, cancelled] = stopped();
+        let mut script = vec![prompted(), tell("Slow", "x")];
+        script.extend(match teller_works {
+            true => vec![words("so am I"), working.clone(), cancelled.clone()],
+            false => vec![words("told"), done()],
+        });
+        let lead = t.agent("Lead", &acp(&script)).await;
+        let slow = t.agent("Slow", &acp(&[prompted(), words("at work"), working, cancelled])).await;
+        let run = t.prompt(&lead, "go").await;
+        let (mut at_work, mut lead_there) = (false, false);
+        t.until(|b| {
+            match b {
+                Body::ItemDelta { text, .. } | Body::ItemEnded { text, .. } => {
+                    at_work |= text == "at work";
+                    lead_there |= teller_works && text == "so am I";
+                }
+                Body::RunEnded { run: r, .. } => lead_there |= *r == run,
+                _ => {}
+            }
+            (at_work && lead_there).then_some(())
+        })
+        .await;
+        t.stop.take().unwrap().send(()).unwrap();
+        t.again().await;
+        let needs: Vec<Waits> =
+            serde_json::from_value(t.c.call(Call::Waiting {}).await.unwrap()).unwrap();
+        let cut: Vec<_> =
+            needs.iter().filter(|w| w.need == Need::Cut).map(|w| w.agent.clone()).collect();
+        let who = if teller_works { lead.id } else { slow.id };
+        assert_eq!(cut, [who], "{needs:?}");
+    }
 }
 
 /// SI-24.

@@ -51,22 +51,28 @@ pub(super) fn cut(st: &State) {
     let _ = st.agents.cut.set(on.map(|(r, _)| r.clone()).collect());
 }
 
-/// What the end of this host cut short waits for its person at the next. One another agent told is
-/// that one's to hear of.
+/// What the end of this host cut short waits for its person at the next. One whose teller was at work
+/// too is that one's to hear of, as after a crash; a teller that had finished hears nothing by itself.
 pub(super) async fn kept(
     st: &Arc<State>,
     session: &SessionId,
     agent: &AgentId,
-    slot: &Place,
+    tellers: &[AgentId],
     end: &Finished,
 ) {
     let Some(run) = end.runs.last().filter(|r| st.agents.cut_short(r)) else { return };
-    let own = slot.chain.lock().unwrap_or_else(PoisonError::into_inner).len() <= 1;
-    if own && end.outcome == Outcome::Interrupted {
-        let words = format!("{run}\n{WORKED}");
-        let (s, a) = (session.clone(), agent.clone());
-        let _ = st.store.put_unseen(s, a, axiom_journal::CUT.into(), words, now_ms()).await;
+    if end.outcome != Outcome::Interrupted {
+        return;
     }
+    for t in tellers {
+        let last = st.store.last_run(session.clone(), t.clone()).await;
+        if last.is_ok_and(|l| l.is_some_and(|l| st.agents.cut_short(&l.run))) {
+            return;
+        }
+    }
+    let words = format!("{run}\n{WORKED}");
+    let (s, a) = (session.clone(), agent.clone());
+    let _ = st.store.put_unseen(s, a, axiom_journal::CUT.into(), words, now_ms()).await;
 }
 
 pub(super) async fn cancel(

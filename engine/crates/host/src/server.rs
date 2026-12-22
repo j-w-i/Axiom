@@ -1900,10 +1900,11 @@ async fn start(
         let body = serde_json::to_string(&end).unwrap_or_default();
         let parents =
             st.store.end_owed(session.clone(), agent.clone(), end.runs.clone(), body).await;
-        told::kept(&st, &session, &agent, &slot, &end).await;
+        let parents = parents.unwrap_or_default();
+        told::kept(&st, &session, &agent, &parents, &end).await;
         slot.finish(end);
         tokio::spawn(unseen(st.clone(), session.clone(), agent.clone()));
-        for p in parents.unwrap_or_default().into_iter().chain([agent]) {
+        for p in parents.into_iter().chain([agent]) {
             tokio::spawn(deliver(st.clone(), session.clone(), p));
         }
         // Its session before its place among what runs: what it said last is in the journal.
