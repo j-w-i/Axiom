@@ -246,6 +246,28 @@ async fn many_changes_are_few_words() {
     assert_eq!(last, 41, "the last word is of the last change");
 }
 
+/// Whoever only looks at the list has a word for the beginning of a run and for its end, and by each
+/// the list is what it says.
+#[tokio::test]
+async fn a_run_is_told_when_it_begins_and_when_it_has_ended() {
+    let mut t = T::new().await;
+    let s = t.session("a").await;
+    let a = t.agent(&s, &acp(&[hear("go"), json!({"sleep": 700}), end(2)])).await;
+    let mut other = t.f.client().await;
+    t.prompt(&s, &a, "go").await;
+    for running in [true, false] {
+        loop {
+            told(&mut other).await;
+            if t.info(&s).await.running == running {
+                break;
+            }
+        }
+        if running {
+            t.answer(Answer::Once).await;
+        }
+    }
+}
+
 #[tokio::test]
 async fn what_somebody_else_changed_since_is_not_put_back() {
     let mut t = T::new().await;
