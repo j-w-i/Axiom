@@ -79,7 +79,7 @@ async fn what_was_said_before_is_found_too() {
     rusqlite::Connection::open(t.f.paths.journal())
         .unwrap()
         .execute_batch(
-            "drop table said; drop table said_fts; drop table said_left; drop table gone; pragma user_version=6;",
+            "drop table said; drop table said_fts; drop table said_left; drop table gone; drop table usage; drop table usage_run; drop table usage_total; drop table usage_brought; pragma user_version=6;",
         )
         .unwrap();
     t.serve().await;
