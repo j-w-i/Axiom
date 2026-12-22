@@ -981,7 +981,7 @@ mixin _Finds<W extends StatefulWidget> on State<W> {
   Widget get findKey => AxButton.icon(
     AxIcon.search,
     label: 'Find in the changes',
-    shortcut: Command.findHere.keys,
+    shortcut: Keymap.of(context).labelOf(Command.findHere),
     tone: AxTone.quiet,
     size: 26,
     onPressed: find.open ? find.close : find.begin,
