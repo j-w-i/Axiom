@@ -157,7 +157,11 @@ class _TalkState extends State<Talk> {
       try {
         widget.draft.problem.value = null;
         await widget.store.reply(widget.session.id, q, said);
-        _drafts.done(q.question);
+        // Until the host says that its agent has it, what was chosen is kept: that one may have
+        // stopped waiting this moment.
+        final m = widget.session;
+        final open = m.questions.containsKey(q.question) || m.lapsed.contains(q);
+        if (!open) _drafts.done(q.question);
       } on Failed catch (e) {
         if (!mounted) return;
         if (e.code == 'not_found') return _keep(q);

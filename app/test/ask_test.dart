@@ -330,6 +330,39 @@ void main() {
     expect(s.calls.length, 2);
   });
 
+  testWidgets('taken by the host, and not heard after all: it can be said in words', (t) async {
+    const one = QuestionOpened('w', 'a', [store], digest: 'd');
+    const said = [
+      Pick('1', options: ['3']),
+    ];
+    const words = 'Where should refresh tokens be kept?\nIn memory only';
+    bool written(Widget w) => w is EditableText && w.controller.text == words;
+    final s = await shell(t, const [asking, one]);
+    await press(t, 'In memory only');
+    await press(t, 'Answer');
+    expect(s.calls, hasLength(1));
+    expect(find.byType(AskCard), findsNothing);
+    expect(find.byWidgetPredicate(written), findsNothing);
+    // Its program stopped waiting this moment.
+    s.current!.apply(const [Event(90, 90, QuestionClosed('w', Put.expired, said))]);
+    await t.pump();
+    await t.pump();
+    expect(find.byWidgetPredicate(written), findsOneWidget);
+    expect(find.textContaining('It no longer waits for this answer.'), findsOneWidget);
+    expect(find.textContaining('your answer came too late.\n$words'), findsOneWidget);
+    // Said by one window, it is no concern of another that had begun to answer.
+    s.current!.apply(const [
+      Event(91, 91, QuestionOpened('v', 'a', [store], digest: 'd')),
+    ]);
+    await t.pump();
+    await t.pump(AxMotion.settle);
+    await press(t, 'In memory only');
+    s.current!.apply(const [Event(92, 92, QuestionClosed('v', Put.answered, said))]);
+    await t.pump();
+    await t.pump();
+    expect(find.byWidgetPredicate(written), findsOneWidget);
+  });
+
   testWidgets('what the host refuses is said, and it can be answered again', (t) async {
     final s = await shell(t, const [
       asking,
