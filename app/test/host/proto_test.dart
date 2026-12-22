@@ -433,7 +433,10 @@ void main() {
       // What was used in a turn, or beside the conversation, says nothing of it.
       m.apply([
         e(6, UsageReported('a', Usage.decode({'output': 9}), Known.reported)),
-        e(7, UsageReported('a', Usage.decode({'context': .9}), Known.reported, aside: true)),
+        e(
+          7,
+          UsageReported('a', Usage.decode({'context': .9}), Known.reported, cut: true, aside: true),
+        ),
         e(8, UsageReported('a', Usage.decode({'context': .9}), Known.reported, cut: true)),
       ]);
       expect(now(), [.25, 50, 200, Known.reported]);

@@ -19,6 +19,7 @@ import '../ui/tokens.dart';
 import 'drafts.dart';
 import 'model_picker.dart';
 import 'offers.dart';
+import 'plans.dart';
 import 'start.dart';
 
 /// What an agent asks, and where it is spoken to. Only for an agent that can act: a replayed one is
@@ -270,6 +271,8 @@ class _TalkState extends State<Talk> {
                     ],
                   ),
                 ),
+            if (a.limit case final l? when !works)
+              Padding(padding: const EdgeInsets.only(bottom: 10), child: LimitLine(l)),
             // How a run failed is said once, by the conversation.
             if (problem case final p?)
               Semantics(
@@ -310,10 +313,12 @@ class _TalkState extends State<Talk> {
               leading: [
                 // What it runs on, and what it may do, cannot be changed either.
                 if (!a.loop) ...[_model(context, s, a), _access(s, a)],
-                if (a.context != null)
+                if ((a.context ?? a.contextUsed) != null)
                   ContextGauge(
                     ContextView(
                       share: a.context,
+                      used: a.contextUsed,
+                      window: a.contextWindow,
                       provenance: switch (a.contextKnown) {
                         Known.reported => Provenance.reported,
                         Known.measured => Provenance.measured,

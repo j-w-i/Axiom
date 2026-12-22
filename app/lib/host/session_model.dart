@@ -320,10 +320,10 @@ class SessionModel extends ChangeNotifier {
         requests.remove(request);
         return true;
       case UsageReported(:final agent, :final usage, :final provenance, :final cut, :final aside):
-        // One that says nothing of how full the context is leaves what is known; an answer that broke
-        // off, or was given to something else than the conversation, says nothing of it.
-        if (agents[agent] case final a? when !cut && !aside && usage.context != null) {
-          a._full(usage.context, provenance);
+        // One that says nothing of how full the context is leaves what is known, and so does an answer
+        // that broke off. What was summarised is as full as nobody has said yet.
+        if (agents[agent] case final a? when !cut && (aside || usage.context != null)) {
+          a._full(aside ? null : usage.context, provenance);
           touched.add(a);
         }
       case AgentContext(:final agent, :final used, :final window, :final provenance):

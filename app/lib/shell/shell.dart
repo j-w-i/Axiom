@@ -36,6 +36,7 @@ import 'folder.dart';
 import 'terminal.dart';
 import 'texts.dart';
 import 'new_session.dart';
+import 'plans.dart';
 import 'settings.dart';
 import 'start.dart';
 import 'talk.dart';
@@ -555,6 +556,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                     unawaited(widget.store.chooseHarness(id).catchError((Object _) {})),
                 onLook: () => unawaited(widget.store.loadHarnesses().catchError((Object _) {})),
                 texts: TextsChoice(widget.store),
+                plans: PlansPart(widget.store, known: true),
               ),
               _ when _view == _View.accounts => AccountsPage(
                 s,
@@ -790,7 +792,12 @@ ActivityView? _activity(AgentModel a, HostStore s) {
     return ActivityView(AxIcon.shield, _upper(oneLine(literal(asks.opened.what), 60)));
   }
   if (a.ended == Outcome.failed) {
-    return const ActivityView(AxIcon.warn, 'Stopped with an error', failed: true);
+    final words = switch (a.limit) {
+      null => 'Stopped with an error',
+      LimitStop(billing: true) => 'Its account cannot be billed',
+      _ => 'Plan limit reached',
+    };
+    return ActivityView(AxIcon.warn, words, failed: true);
   }
   final last = a.last;
   if (last == null) return null;
@@ -1205,7 +1212,7 @@ class _Side extends StatelessWidget {
               agent: w.name.isEmpty ? 'An agent' : oneLine(literal(w.name), 40),
               what: switch (w.need) {
                 Need.failed => 'failed',
-                Need.limit => 'has reached a limit',
+                Need.limit => limitWords(w.resetsAt),
                 Need.finished => 'has finished',
                 _ => oneLine(literal(w.what), 60),
               },
@@ -1341,6 +1348,18 @@ class _Side extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // Built with the store; its session's agents say for themselves when they change.
+              if (m == null)
+                PlanKeys(store, onAccounts: onAccounts)
+              else
+                ListenableBuilder(
+                  listenable: m,
+                  builder: (_, _) => PlanKeys(
+                    store,
+                    onAccounts: onAccounts,
+                    on: (m.agents[agent] ?? m.agents.values.firstOrNull)?.execution,
+                  ),
+                ),
               NavRow(
                 AxIcon.list,
                 'Settings',
@@ -1799,11 +1818,16 @@ class _Display extends StatelessWidget {
                 style: t.type.label.ink(c.ink3),
               ),
             ),
-          if (!acts && a.context != null) ...[
+          if (!acts && (a.context ?? a.contextUsed) != null) ...[
             const SizedBox(width: 10),
             Flexible(
               child: ContextGauge(
-                ContextView(share: a.context, provenance: provenanceOf(a.contextKnown)),
+                ContextView(
+                  share: a.context,
+                  used: a.contextUsed,
+                  window: a.contextWindow,
+                  provenance: provenanceOf(a.contextKnown),
+                ),
               ),
             ),
           ],
