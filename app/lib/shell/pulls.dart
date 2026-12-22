@@ -355,12 +355,7 @@ class _PullPartState extends State<PullPart> with AutomaticKeepAliveClientMixin 
         _in(
           Align(
             alignment: Alignment.centerLeft,
-            child: AxButton(
-              label: failed == 1
-                  ? 'Add the failed check to message'
-                  : 'Add $failed failed checks to message',
-              onPressed: () => _addChecks(p),
-            ),
+            child: AxButton(label: 'Add what failed', onPressed: () => _addChecks(p)),
           ),
         ),
       for (final m in p.comments) ...[

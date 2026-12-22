@@ -1,4 +1,5 @@
 import 'package:axiom/host/proto.dart';
+import 'package:axiom/host/pulls.dart';
 import 'package:axiom/host/session_model.dart';
 import 'package:axiom/patterns/transcript_parts.dart';
 import 'package:axiom/shell/changes.dart';
@@ -9,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'agents_test.dart' hide main;
 import 'git_test.dart' hide main;
+import 'pulls_test.dart' show pull;
 import 'shot.dart';
 
 const diff =
@@ -372,6 +374,7 @@ void main() {
     );
     await settled(t);
     expect(find.text('4 remarks by Reviewer'), findsOneWidget);
+    expect(find.bySemanticsLabel('Show Reviewer'), findsOneWidget);
     expect(find.text('Not a file of this change.'), findsOneWidget);
     expect(find.text('Not a line of this change.'), findsOneWidget);
     await snap(t, 'check-found');
@@ -424,6 +427,17 @@ void main() {
     expect(find.byType(CheckPart), findsNothing);
   });
 
+  testWidgets('one that failed, or never began, can be put away', (t) async {
+    final m = working();
+    checks(m, workOf().text(''));
+    var n = m.seq;
+    m.apply([Event(++n, n, const RunEnded('rb', Outcome.failed, 'it was not allowed'))]);
+    await changed(t, changes, session: m);
+    expect(find.text('Reviewer did not come to an end.'), findsOneWidget);
+    await press(t, find.text('Dismiss'));
+    expect(find.byType(CheckPart), findsNothing);
+  });
+
   testWidgets('lines that have changed since carry nothing', (t) async {
     final m = working();
     checks(m, workOf().text(''), answer: 'lib/cache.dart:11: x');
@@ -445,4 +459,49 @@ void main() {
     expect(find.text('These lines have changed since.'), findsOneWidget);
     expect(find.text('Show'), findsNothing);
   });
+
+  for (final (size, scale) in const [
+    (Size(760, 700), 1.0),
+    (Size(760, 700), 2.0),
+    (Size(1440, 900), 2.0),
+  ]) {
+    testWidgets('what was found and a pull request fit ${size.width} wide at $scale', (t) async {
+      final m = working();
+      checks(m, workOf().text(''), answer: 'lib/cache.dart:11: wrong\nlib/gone.dart:3: far');
+      final s = Asked()
+        ..current = m
+        ..connections = const [key]
+        ..onGitHub = const PullLook('acme/app', 'main', pull)
+        ..now = Changes(
+          repository: true,
+          branch: 'main',
+          files: changes.files,
+          diff: diff,
+          repositories: const [''],
+          shown: '',
+          remote: 'origin',
+          remoteUrl: 'git@github.com:acme/app.git',
+          ahead: 0,
+        );
+      addTearDown(s.dispose);
+      await mount(t, Shell(s), size: size, dpr: 1, textScale: scale);
+      if (find.byType(ChangesView).evaluate().isEmpty) {
+        await press(t, find.bySemanticsLabel(RegExp('^(Show|Hide) the panel')));
+      }
+      await settled(t);
+      expect(find.text('2 remarks by Reviewer'), findsOneWidget);
+      await snap(t, 'check-${size.width.round()}-${scale.round()}');
+      final list = find
+          .descendant(of: find.byType(ChangesView), matching: find.byType(Scrollable))
+          .first;
+      await t.scrollUntilVisible(find.text('Look on GitHub'), 200, scrollable: list);
+      await t.ensureVisible(find.text('Look on GitHub'));
+      await settled(t);
+      await press(t, find.text('Look on GitHub'));
+      await t.scrollUntilVisible(find.text('Nice.'), 200, scrollable: list);
+      await settled(t);
+      await snap(t, 'pull-${size.width.round()}-${scale.round()}');
+      expect(t.takeException(), isNull);
+    });
+  }
 }

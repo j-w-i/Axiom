@@ -128,7 +128,7 @@ void main() {
     await snap(t, 'pull-shown');
     final draft = t.widget<ChangesView>(find.byType(ChangesView)).draft;
     expect(draft.text.text, isEmpty);
-    await press(t, find.text('Add 2 failed checks to message'));
+    await press(t, find.text('Add what failed'));
     expect(
       draft.text.text,
       'These checks failed in pull request #12 on GitHub, of commit abcdef123456:\n'

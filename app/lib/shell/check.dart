@@ -8,6 +8,7 @@ import '../patterns/session_panel.dart';
 import '../patterns/transcript_parts.dart';
 import '../transcript/safe_text.dart';
 import '../ui/controls.dart';
+import '../ui/icons.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
 import 'drafts.dart';
@@ -624,7 +625,8 @@ class _CheckPartState extends State<CheckPart> {
                 : '${open.length == 1 ? '1 remark' : '${open.length} remarks'} by $by',
             widget.onAgent == null
                 ? null
-                : AxButton(
+                : AxButton.icon(
+                    AxIcon.chat,
                     label: 'Show $by',
                     tone: AxTone.quiet,
                     size: 26,
@@ -660,7 +662,7 @@ class _CheckPartState extends State<CheckPart> {
                         : 'Add ${chosen.length} to message',
                     onPressed: chosen.isEmpty ? null : () => _add(chosen),
                   ),
-                if (check.answered)
+                if (!check.on)
                   AxButton(
                     label: open.isEmpty ? 'Dismiss' : 'Dismiss all',
                     tone: AxTone.quiet,
