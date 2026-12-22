@@ -28,7 +28,13 @@ List<TextSpan> spans(WidgetTester t, {bool heard = false}) {
   return out;
 }
 
-Future<Asked> said(WidgetTester t, String words, {void Function(Asked)? set}) async {
+Future<Asked> said(
+  WidgetTester t,
+  String words, {
+  void Function(Asked)? set,
+  Size size = const Size(1000, 760),
+  double scale = 1,
+}) async {
   addTearDown(LinkArea.trusted.clear);
   final m = working();
   m.apply([
@@ -42,7 +48,13 @@ Future<Asked> said(WidgetTester t, String words, {void Function(Asked)? set}) as
   addTearDown(s.dispose);
   final p = ValueNotifier(const Prefs());
   addTearDown(p.dispose);
-  await mount(t, PrefsScope(p, child: Shell(s)), size: const Size(1000, 760), dpr: 1);
+  await mount(
+    t,
+    PrefsScope(p, child: Shell(s)),
+    size: size,
+    dpr: 1,
+    textScale: scale,
+  );
   await settled(t);
   return s;
 }
@@ -188,6 +200,24 @@ void main() {
     await press(t, find.bySemanticsLabel('Copy address'));
     expect(copied, ['https://example.com/x']);
   });
+
+  for (final (size, scale) in [(const Size(760, 520), 2.0), (const Size(440, 520), 1.0)]) {
+    testWidgets('a long one fits ${size.width.round()} wide at $scale', (t) async {
+      await said(
+        t,
+        'See [https://bank.example/](http://203.0.113.7/${'a-long-way/' * 60}).',
+        size: size,
+        scale: scale,
+      );
+      await on(t, 'https://bank.example/');
+      expect(t.takeException(), isNull);
+      expect(find.textContaining('a-long-way/' * 60, findRichText: true), findsOneWidget);
+      await t.ensureVisible(find.text('Open in browser'));
+      await settled(t);
+      expect(find.text('Open in browser').hitTestable(), findsOneWidget);
+      await snap(t, 'link-${size.width.round()}');
+    });
+  }
 
   test('where a link leads', () {
     String? to(String url, {String words = 'x'}) => switch (linkOf(url, words, root: '/w')) {

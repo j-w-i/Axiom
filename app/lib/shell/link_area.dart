@@ -231,20 +231,28 @@ class _AskState extends State<_Ask> {
         children: [
           Text('This link leads to', style: t.type.small.ink(c.ink3)),
           const SizedBox(height: 4),
-          Text.rich(
-            TextSpan(
-              style: code.ink(c.ink3),
-              children: [
-                TextSpan(text: before),
+          // All of it is there, and its host in sight however long the rest is.
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.textScalerOf(context).scale(code.fontSize! * 1.5) * 6,
+            ),
+            child: SingleChildScrollView(
+              child: Text.rich(
                 TextSpan(
-                  text: host,
-                  style: TextStyle(
-                    color: c.ink1,
-                    fontVariations: const [FontVariation('wght', 640)],
-                  ),
+                  style: code.ink(c.ink3),
+                  children: [
+                    TextSpan(text: before),
+                    TextSpan(
+                      text: host,
+                      style: TextStyle(
+                        color: c.ink1,
+                        fontVariations: const [FontVariation('wght', 640)],
+                      ),
+                    ),
+                    TextSpan(text: after),
+                  ],
                 ),
-                TextSpan(text: after),
-              ],
+              ),
             ),
           ),
           for (final w in l.warnings)

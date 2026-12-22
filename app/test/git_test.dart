@@ -549,6 +549,53 @@ void main() {
     });
   });
 
+  for (final (size, scale) in [(const Size(760, 520), 2.0), (const Size(440, 520), 1.0)]) {
+    testWidgets('all of it fits ${size.width.round()} wide at $scale', (t) async {
+      final s = Asked()
+        ..current = working()
+        ..connections = const [key]
+        ..branches = const [
+          Branch('main', current: true),
+          Branch('a/branch/with/a/name/that/goes/on/and/on/for/longer/than/anybody/likes'),
+          Branch('origin/other', remote: true),
+        ]
+        ..now = cache;
+      addTearDown(s.dispose);
+      final p = ValueNotifier(const Prefs());
+      addTearDown(p.dispose);
+      await mount(
+        t,
+        PrefsScope(p, child: Shell(s)),
+        size: size,
+        dpr: 1,
+        textScale: scale,
+      );
+      final toggle = find.bySemanticsLabel(RegExp('^(Show|Hide) the panel'));
+      await press(t, toggle.first);
+      await press(t, find.bySemanticsLabel('Branch: main'));
+      expect(t.takeException(), isNull);
+      await snap(t, 'branches-${size.width.round()}');
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settled(t);
+      await t.drag(find.byType(ChangesView), const Offset(0, 900));
+      await settled(t);
+      await press(t, find.bySemanticsLabel('Find in the changes'));
+      await t.enterText(field('Find in the changes'), 'fresh');
+      await settled(t);
+      await settled(t);
+      await press(t, find.textContaining('fresh', findRichText: true).last);
+      await t.enterText(field('About line 5'), 'why not const?');
+      await settled(t);
+      expect(t.takeException(), isNull);
+      await snap(t, 'remark-${size.width.round()}');
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await press(t, toggle.first);
+      await press(t, find.text('1 comment with this message'));
+      expect(t.takeException(), isNull);
+      await snap(t, 'remarks-listed-${size.width.round()}');
+    });
+  }
+
   testWidgets('a folder that only holds a repository: all is done in the one shown', (t) async {
     final s = await changed(
       t,
