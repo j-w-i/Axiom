@@ -324,3 +324,45 @@ async fn a_remotes_branch_is_fetched_and_taken_and_an_agent_at_work_keeps_its_ow
     assert!(t.heard().contains("the branch team/theirs is out now"));
     t.ends().await;
 }
+
+/// Who is spoken to while git changes the files begins after it, and knows of it.
+#[tokio::test]
+async fn a_run_begins_only_when_git_is_done() {
+    let mut t = T::new().await;
+    let s = t.s.clone();
+    let a = t.agent(&s).await;
+    t.begins(&s, &a, "first words").await;
+    t.ends().await;
+    git(&t.w, &["switch", "-q", "-c", "slow"]);
+    std::fs::write(t.w.join("b.slow"), "b\n").unwrap();
+    git(&t.w, &["add", "-A"]);
+    git(&t.w, &["commit", "-q", "-m", "slow"]);
+    git(&t.w, &["switch", "-q", "main"]);
+    // What writes this file takes its time.
+    std::fs::create_dir_all(t.w.join(".git/info")).unwrap();
+    std::fs::write(t.w.join(".git/info/attributes"), "*.slow filter=slow\n").unwrap();
+    git(&t.w, &["config", "filter.slow.smudge", "sleep 2; cat"]);
+    let mut other = t.f.client().await;
+    let call = Call::GitSwitch {
+        session: s.clone(),
+        repository: None,
+        branch: "slow".into(),
+        create: false,
+        from: None,
+    };
+    let switch = tokio::spawn(async move { other.call(call).await });
+    let lock = t.w.join(".git/index.lock");
+    for _ in 0..500 {
+        if lock.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(lock.exists(), "git is at it");
+    t.begins(&s, &a, "second words").await;
+    assert_eq!(std::fs::read_to_string(t.w.join("b.slow")).unwrap(), "b\n");
+    let last = t.heard().lines().last().unwrap().to_owned();
+    assert!(last.contains("the branch slow is out now"), "{last}");
+    switch.await.unwrap().unwrap();
+    t.ends().await;
+}
