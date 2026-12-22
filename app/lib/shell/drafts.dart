@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 
 import '../patterns/ask_card.dart';
 import '../patterns/completion.dart';
+import 'check.dart' show Decided;
 import 'drafts_file.dart';
 import 'remarks.dart';
 
@@ -19,6 +20,9 @@ class Draft {
 
   /// What is said about files and lines, and goes with it.
   final remarks = Remarks();
+
+  /// What became of what others found in the agent's work.
+  final decided = Decided();
   String? _said, _key;
 
   /// It was sent, and the window went before it was answered: whether it was heard is not known here.
@@ -123,6 +127,7 @@ class Draft {
     problem.dispose();
     focus.dispose();
     remarks.dispose();
+    decided.dispose();
   }
 }
 
