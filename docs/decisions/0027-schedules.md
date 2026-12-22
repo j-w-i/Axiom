@@ -9,7 +9,7 @@
 
 **What was missed.** The host starts nothing while the computer sleeps or it does not run itself. When it is back, the last slot is started if it is less than six hours past, and is otherwise said to be missed; those before it are counted and not made up for. So at most one start comes of any time away. While what a slot began is still at work, or waits, the next one is skipped, and that is said too.
 
-**When it stops by itself.** After three starts in a row that failed, or when another folder is at its path (T2): it is off, with why, until its person turns it on. One for a single time is off once that has come.
+**When it stops by itself.** After three starts in a row that failed, a person's no among them, or when another folder is at its path (T2): it is off, with why, until its person turns it on. One for a single time is off once that has come.
 
 **The host stays.** While one is on, the host does not end for want of a window: it would miss it. After the computer starts, nothing runs until Axiom has been opened (W-59 would change that). The page says both.
 
@@ -19,4 +19,4 @@
 
 **Alternatives.** A yes when the schedule is saved that covers its program's start later, bound to the exact command: work would begin with nobody there, which is what most people want of a schedule. It is not here because it is the first permission that outlives a session, and so a change of what a yes means (0008); it can be added without changing anything above. T3 Code's runs go on in one thread, start without a person, and may be made by agents. cron, launchd or the Task Scheduler: a second owner of what runs, outside the audit and the one spawn path (SI-7).
 
-**Risk.** A person who is away finds a question and not an answer. Many who never look leave sessions that wait; one for each schedule at most. **Look again** when starting at login comes, and when it is known how often a start waited for nothing but its yes.
+**Risk.** A person who is away finds a question and not an answer. Many who never look leave sessions that wait; one for each schedule at most. A host that stays for a schedule also outlives an update of the application, which nothing tells it of yet: until it is stopped, it is the old one that starts what comes. **Look again** when starting at login comes, and when it is known how often a start waited for nothing but its yes.

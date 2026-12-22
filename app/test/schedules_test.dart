@@ -435,6 +435,9 @@ void main() {
     // From Settings before that.
     await press(t, find.text('Settings'));
     expect(find.byType(SettingsPage), findsOneWidget);
+    await t.ensureVisible(labelled('Open'));
+    await settled(t);
+    await snap(t, 'schedules-settings');
     await press(t, labelled('Open'));
     expect(find.text('Nothing is scheduled'), findsOneWidget);
     await press(t, find.text('New schedule'));
