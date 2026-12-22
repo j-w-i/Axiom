@@ -2,11 +2,16 @@ import 'dart:math';
 
 import 'package:flutter/widgets.dart';
 
+import 'remarks.dart';
+
 /// What a person is writing to one agent, and what went wrong with it. It outlives the part of the
 /// window it is written in.
 class Draft {
   final text = TextEditingController();
   final problem = ValueNotifier<String?>(null);
+
+  /// What is said about files and lines, and goes with it.
+  final remarks = Remarks();
   String? _said, _key;
 
   /// The name that saying [s] has: the same one if it is said again because nobody answered, so that
@@ -33,6 +38,7 @@ class Draft {
   void dispose() {
     text.dispose();
     problem.dispose();
+    remarks.dispose();
   }
 }
 
@@ -55,7 +61,7 @@ class Drafts {
     if (_all.length > most) {
       final old = _all.entries.take(_all.length - 1);
       final drop =
-          old.where((e) => e.value.text.text.isEmpty).firstOrNull ??
+          old.where((e) => e.value.text.text.isEmpty && e.value.remarks.said.isEmpty).firstOrNull ??
           (_all.length > atAll ? old.first : null);
       if (drop != null) {
         _all.remove(drop.key);

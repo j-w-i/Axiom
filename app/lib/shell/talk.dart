@@ -17,6 +17,7 @@ import '../ui/prefs.dart';
 import '../ui/status.dart';
 import '../ui/tokens.dart';
 import 'drafts.dart';
+import 'remarks.dart';
 import 'model_picker.dart';
 import 'offers.dart';
 import 'start.dart';
@@ -34,8 +35,12 @@ class Talk extends StatefulWidget {
     this.onAgent,
     this.onStop,
     this.drafts,
+    this.onReview,
     super.key,
   });
+
+  /// Shows the lines something was said about.
+  final ValueChanged<Remark>? onReview;
 
   /// Where what could not be said to a new agent is kept.
   final Drafts? drafts;
@@ -77,12 +82,25 @@ class _TalkState extends State<Talk> {
     }
   }
 
+  /// Says [text] and what was said about files with it.
   Future<bool> _say(String text) {
     final d = widget.draft, s = widget.store;
     final session = widget.session.id, agent = widget.agent.id;
+    final with_ = d.remarks.said;
+    if (with_.isEmpty) {
+      return _do(() async {
+        await s.prompt(session, agent, text, key: d.keyFor(text));
+        d.heard();
+      });
+    }
+    final words = {for (final r in with_) r: r.words.text};
+    final all = [if (text.isNotEmpty) text, for (final r in with_) r.text].join('\n\n');
     return _do(() async {
-      await s.prompt(session, agent, text, key: d.keyFor(text));
+      await s.prompt(session, agent, all, key: d.keyFor(all));
       d.heard();
+      // Only what was said goes: more may have been written since.
+      if (d.text.text.trim() == text) d.text.clear();
+      d.remarks.removeAll(with_.where((r) => r.words.text == words[r]));
     });
   }
 
@@ -193,7 +211,7 @@ class _TalkState extends State<Talk> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: widget.draft.problem,
+    listenable: Listenable.merge([widget.draft.problem, widget.draft.remarks]),
     builder: (context, _) => _build(context, widget.draft.problem.value),
   );
 
@@ -307,6 +325,10 @@ class _TalkState extends State<Talk> {
               action: works ? 'Queue' : 'Send',
               enabled: widget.live && !a.loop,
               onStop: widget.onStop,
+              header: widget.draft.remarks.said.isEmpty
+                  ? null
+                  : RemarksKey(widget.draft.remarks, onReview: widget.onReview),
+              ready: widget.draft.remarks.said.isEmpty ? null : true,
               leading: [
                 // What it runs on, and what it may do, cannot be changed either.
                 if (!a.loop) ...[_model(context, s, a), _access(s, a)],

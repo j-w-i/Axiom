@@ -1,7 +1,15 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:axiom/host/git.dart';
 import 'package:axiom/host/proto.dart';
 import 'package:axiom/host/session_model.dart';
+import 'package:axiom/patterns/models.dart';
+import 'package:axiom/patterns/transcript_parts.dart';
 import 'package:axiom/shell/branches.dart';
+import 'package:axiom/shell/changes.dart';
+import 'package:axiom/shell/drafts.dart';
+import 'package:axiom/shell/folder.dart';
+import 'package:axiom/shell/remarks.dart';
 import 'package:axiom/shell/shell.dart';
 import 'package:axiom/ui/controls.dart';
 import 'package:axiom/ui/editable.dart';
@@ -168,6 +176,275 @@ void main() {
         ],
         ['', 'now', '1 min', '2 h', '2 d', '3 mo', '2 y'],
       );
+    });
+  });
+
+  group('comments on lines', () {
+    const files = [
+      Changed('lib/cache.dart', 'changed', digest: 'd1'),
+      Changed('lib/other.dart', 'changed', digest: 'd2'),
+    ];
+    Changes now(String part, {String digest = 'd1', int from = 10}) => Changes(
+      repository: true,
+      branch: 'main',
+      files: [
+        Changed('lib/cache.dart', 'changed', digest: digest),
+        files[1],
+      ],
+      diff:
+          '--- lib/cache.dart\n+++ lib/cache.dart\n@@ -$from,3 +$from,4 @@ class Cache {\n   final a;\n'
+          '$part   final c;\n@@ -40,1 +41,2 @@\n   far();\n+  away();\n'
+          '--- lib/other.dart\n+++ lib/other.dart\n@@ -1 +1 @@\n-x\n+y\n',
+    );
+    const part = '-  final b;\n+  late final b;\n+  int n = 0;\n';
+    Finder number(String n) =>
+        find.descendant(of: find.byType(DiffLines).first, matching: find.text(n));
+    Future<Asked> opened(WidgetTester t, {Prefs prefs = const Prefs(), Size? size}) async {
+      final s = await changed(t, now(part), prefs: prefs, size: size ?? const Size(1179, 900));
+      await press(t, find.bySemanticsLabel(RegExp('^lib/cache.dart, changed')));
+      return s;
+    }
+
+    Draft draftOf(WidgetTester t) => t.widget<ChangesView>(find.byType(ChangesView)).draft;
+
+    testWidgets('are begun along the numbers, with Shift, and go with the message', (t) async {
+      final s = await opened(t);
+      // Down the numbers with the button held, and over the end of this part of the diff.
+      final g = await t.startGesture(
+        t.getCenter(number('11').first),
+        kind: PointerDeviceKind.mouse,
+      );
+      await t.pump();
+      await g.moveTo(t.getCenter(number('12')));
+      await t.pump();
+      await g.moveTo(t.getCenter(number('42')));
+      await t.pump();
+      await g.up();
+      await settled(t);
+      expect(find.byType(RemarkEditor), findsOneWidget);
+      await t.enterText(field('About lines 11 to 13'), 'why late?');
+      await settled(t);
+      expect(find.text('Goes with your next message.'), findsOneWidget);
+      await snap(t, 'remark-range');
+      // One line, and with Shift from there on.
+      await press(t, number('41'));
+      expect(field('About line 41'), findsOneWidget);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await press(t, number('42'));
+      await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      expect(field('About line 41'), findsNothing, reason: 'it had no words');
+      await t.enterText(field('About lines 41 to 42'), 'too far');
+      await settled(t);
+      // What is shown over the message, and that it goes with it.
+      expect(find.text('2 comments with this message'), findsOneWidget);
+      await press(t, find.text('2 comments with this message'));
+      await settled(t);
+      await snap(t, 'remarks-listed');
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settled(t);
+      s.calls.clear();
+      await press(t, find.bySemanticsLabel('Queue'));
+      expect(
+        s.calls.single.last,
+        [
+          'On lib/cache.dart, lines 11 to 13 (as of d1):',
+          '    -   final b;',
+          '    +   late final b;',
+          '    +   int n = 0;',
+          '        final c;',
+          'why late?',
+          '',
+          'On lib/cache.dart, lines 41 to 42 (as of d1):',
+          '        far();',
+          '    +   away();',
+          'too far',
+        ].join('\n'),
+      );
+      await settled(t);
+      expect(find.textContaining('with this message'), findsNothing);
+      expect(find.byType(RemarkEditor), findsNothing);
+    });
+
+    testWidgets('are begun by the keyboard, in one stop for each file', (t) async {
+      await opened(t);
+      final lines = find.byType(DiffLines).first;
+      final node = t
+          .widgetList<Focus>(find.descendant(of: lines, matching: find.byType(Focus)))
+          .first
+          .focusNode!;
+      await t.sendKeyEvent(LogicalKeyboardKey.tab);
+      node.requestFocus();
+      await settled(t);
+      Future<void> key(LogicalKeyboardKey k, {bool shift = false}) async {
+        if (shift) await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await t.sendKeyEvent(k);
+        if (shift) await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await settled(t);
+      }
+
+      String heard() => t.getSemantics(find.bySemanticsLabel('Lines of lib/cache.dart')).value;
+      // At the first that has changed.
+      await key(LogicalKeyboardKey.arrowDown);
+      expect(heard(), 'Line 11, removed,   final b;');
+      await key(LogicalKeyboardKey.arrowDown);
+      await key(LogicalKeyboardKey.arrowDown, shift: true);
+      expect(heard(), 'Lines 11 to 12, added');
+      await snap(t, 'remark-keyboard');
+      await key(LogicalKeyboardKey.enter);
+      expect(t.widget<EditableText>(field('About lines 11 to 12')).focusNode.hasFocus, isTrue);
+      // Nothing written: Escape takes it away. With words it is kept.
+      await key(LogicalKeyboardKey.escape);
+      expect(find.byType(RemarkEditor), findsNothing);
+      node.requestFocus();
+      await settled(t);
+      await key(LogicalKeyboardKey.arrowDown);
+      await key(LogicalKeyboardKey.enter);
+      await t.enterText(field('About line 11'), 'keep');
+      await key(LogicalKeyboardKey.escape);
+      expect(find.byType(RemarkEditor), findsOneWidget);
+      expect(draftOf(t).remarks.said.single.words.text, 'keep');
+    });
+
+    testWidgets('are there again after the panel has shown something else', (t) async {
+      final s = await opened(t);
+      await press(t, number('12'));
+      await t.enterText(field('About line 12'), 'half a thou');
+      await settled(t);
+      s.contents = const {'lib/other.dart': FileText('lib/other.dart', digest: 'd2', text: 'x\n')};
+      await press(t, find.bySemanticsLabel('Read lib/other.dart'));
+      expect(find.byType(ChangesView), findsNothing);
+      // Reviewed from over the message: the panel goes there.
+      await press(t, find.text('1 comment with this message'));
+      await press(t, find.text('Review'));
+      await settled(t);
+      expect(t.widget<EditableText>(field('About line 12')).controller.text, 'half a thou');
+      expect(t.widget<EditableText>(field('About line 12')).focusNode.hasFocus, isTrue);
+      // So also when the panel is put away.
+      final toggle = find.bySemanticsLabel(RegExp('^(Show|Hide) the panel'));
+      await press(t, toggle);
+      expect(find.byType(RemarkEditor), findsNothing);
+      await press(t, toggle);
+      expect(t.widget<EditableText>(field('About line 12')).controller.text, 'half a thou');
+    });
+
+    testWidgets('follow their lines, or say that they have changed', (t) async {
+      final s = await opened(t);
+      await press(t, number('12'));
+      await t.enterText(field('About line 12'), 'why?');
+      // The same lines, somewhere else by now.
+      s.now = now(part, digest: 'd3', from: 20);
+      await press(t, find.bySemanticsLabel('Refresh'));
+      expect(field('About line 22'), findsOneWidget);
+      expect(draftOf(t).remarks.all.single.digest, 'd3');
+      // They are gone: what was said is not.
+      s.now = now('+  other;\n', digest: 'd4');
+      await press(t, find.bySemanticsLabel('Refresh'));
+      expect(find.textContaining('These lines have changed since'), findsOneWidget);
+      await snap(t, 'remark-changed');
+      expect(
+        draftOf(t).remarks.all.single.text,
+        'On lib/cache.dart, line 22 (as of d3; these lines have changed since):\n'
+        '    +   int n = 0;\nwhy?',
+      );
+      // And if they come back, so does it.
+      s.now = now(part, digest: 'd1');
+      await press(t, find.bySemanticsLabel('Refresh'));
+      expect(field('About line 12'), findsOneWidget);
+    });
+
+    testWidgets('stay on the side they began on', (t) async {
+      await opened(t, prefs: const Prefs(diffSide: true), size: const Size(1500, 900));
+      final was = number('11').first, now = number('11').last;
+      final g = await t.startGesture(t.getCenter(now), kind: PointerDeviceKind.mouse);
+      await t.pump();
+      await g.moveTo(t.getCenter(number('10').first));
+      await t.pump();
+      await g.moveTo(t.getCenter(number('12').first));
+      await t.pump();
+      await g.up();
+      await settled(t);
+      expect(field('About lines 11 to 12'), findsOneWidget);
+      await t.enterText(field('About lines 11 to 12'), 'both');
+      await snap(t, 'remark-sides');
+      await press(t, was);
+      await t.enterText(field('About line 11'), 'was');
+      await settled(t);
+      final all = draftOf(t).remarks.said;
+      expect(
+        [for (final r in all) (r.side, r.place)],
+        [(DiffSide.now, 'lines 11 to 12'), (DiffSide.was, 'line 11')],
+      );
+    });
+
+    testWidgets('are also on a file that is read', (t) async {
+      final s = await opened(t);
+      s.contents = {
+        'lib/cache.dart': FileText(
+          'lib/cache.dart',
+          digest: 'f1',
+          text: [for (var i = 1; i <= 40; i++) 'line $i'].join('\n'),
+        ),
+      };
+      await press(t, find.bySemanticsLabel('Read lib/cache.dart'));
+      Finder line(String n) => find.descendant(of: find.byType(FileReader), matching: find.text(n));
+      final g = await t.startGesture(t.getCenter(line('3')), kind: PointerDeviceKind.mouse);
+      await t.pump();
+      await g.moveTo(t.getCenter(line('5')));
+      await t.pump();
+      await g.up();
+      await settled(t);
+      await t.enterText(field('About lines 3 to 5'), 'join these');
+      await settled(t);
+      await snap(t, 'remark-reader');
+      // By the keyboard: its key, the arrows, Enter.
+      await press(t, find.bySemanticsLabel('Comment on lines of lib/cache.dart'));
+      for (final k in [LogicalKeyboardKey.arrowDown, LogicalKeyboardKey.enter]) {
+        await t.sendKeyEvent(k);
+        await settled(t);
+      }
+      expect(field('About line 2'), findsOneWidget);
+      final say = find.text('1 comment with this message');
+      await press(t, find.bySemanticsLabel('Close lib/cache.dart'));
+      expect(say, findsOneWidget);
+      await press(t, say);
+      await press(t, find.text('Review'));
+      await settled(t);
+      expect(find.byType(FileReader), findsOneWidget);
+      expect(t.widget<EditableText>(field('About lines 3 to 5')).controller.text, 'join these');
+    });
+
+    test('are found again by what is in them', () {
+      const a = DiffLine(DiffKind.add, 5, 'x'), b = DiffLine(DiffKind.same, 6, '}');
+      Remark one(List<DiffLine> l, [DiffSide side = DiffSide.both]) => Remark('p', l, side: side);
+      DiffLine at(DiffLine l, int n) => DiffLine(l.kind, n, l.text);
+      List<int>? found(Remark r, List<DiffLine> all) => r.among(all)?.map((l) => l.number).toList();
+      expect(found(one([a, b]), [at(a, 1), at(b, 2), a, b]), [5, 6], reason: 'where it was');
+      expect(found(one([a, b]), [at(b, 1), at(a, 8), at(b, 9)]), [8, 9], reason: 'the only one');
+      expect(found(one([a]), [at(a, 1), at(a, 2)]), null, reason: 'which of them?');
+      expect(found(one([a, b]), [at(a, 8), at(a, 9)]), null);
+      expect(found(one([]), const []), <int>[], reason: 'about the file');
+      const gone = DiffLine(DiffKind.remove, 5, 'w');
+      expect(found(one([a, b], DiffSide.now), [a, gone, b]), [5, 6], reason: 'of its side');
+      expect(found(one([a, b]), [a, gone, b]), null);
+      final long = Remark('p', [for (var i = 0; i < 500; i++) DiffLine(DiffKind.same, i + 1, 'y')]);
+      expect([long.lines.length, long.more, long.place], [200, 300, 'lines 1 to 500']);
+      expect(long.text, contains('(300 more lines)'));
+    });
+
+    test('are fifty at most, and those begun without a word go', () {
+      final r = Remarks();
+      addTearDown(r.dispose);
+      TestWidgetsFlutterBinding.ensureInitialized();
+      for (var i = 0; i < 60; i++) {
+        r.begin('p', [DiffLine(DiffKind.same, 60 - i, '$i')])?.words.text = 'w';
+      }
+      expect(r.all.length, Remarks.most);
+      expect(r.begin('q', const []), isNull);
+      r.remove(r.all.first);
+      r.begin('q', const []);
+      r.begin('a', const []);
+      expect([r.all.length, r.all.first.path], [50, 'a']);
+      expect(r.all[1].lines.first.number, lessThan(r.all[2].lines.first.number));
     });
   });
 

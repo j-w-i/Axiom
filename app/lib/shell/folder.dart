@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -9,6 +10,7 @@ import '../host/host_store.dart';
 import '../host/proto.dart';
 import '../patterns/highlight.dart';
 import '../patterns/session_panel.dart';
+import '../patterns/transcript_parts.dart';
 import '../transcript/markdown.dart';
 import '../transcript/safe_text.dart';
 import '../transcript/transcript_view.dart';
@@ -21,6 +23,7 @@ import '../ui/press.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
 import 'drafts.dart';
+import 'remarks.dart';
 import 'terminal.dart' show commandKeys;
 import 'start.dart';
 
@@ -112,6 +115,13 @@ class FolderLook extends ChangeNotifier {
     file = null;
     problem = null;
     notifyListeners();
+  }
+
+  /// Nothing of it is shown: the panel has its lists.
+  void clear() {
+    searching = finding = false;
+    terminal = browser = null;
+    close();
   }
 
   void search(bool on) {
@@ -259,7 +269,14 @@ class _FileReaderState extends State<FileReader> {
   (Uint8List?, String?)? _picture;
   String? _said;
 
+  /// The lines that are being chosen to say something about, from 0, and by what.
+  int _from = -1, _to = -1;
+  bool _dragging = false, _ring = false;
+  int? _last;
+  final _lineFocus = FocusNode(debugLabel: 'lines of the file');
+
   FolderLook get look => widget.look;
+  Remarks? get _remarks => widget.draft?.remarks;
 
   @override
   void initState() {
@@ -276,6 +293,7 @@ class _FileReaderState extends State<FileReader> {
     _line.dispose();
     _findFocus.dispose();
     _selectFocus.dispose();
+    _lineFocus.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -291,6 +309,9 @@ class _FileReaderState extends State<FileReader> {
     _page = null;
     _picture = null;
     _hits = const [];
+    _from = _to = -1;
+    _last = null;
+    _dragging = false;
     _as = _As.page;
     if (f == null) {
       if (mounted) setState(() {});
@@ -301,6 +322,7 @@ class _FileReaderState extends State<FileReader> {
         _lines(text).then((l) {
           if (!mounted || !identical(_of, f)) return;
           setState(() => _all = l);
+          _remarks?.settleRead(f.path, l, f.digest);
           _found();
           if (look.line case final n?) _go(n);
         }),
@@ -363,6 +385,122 @@ class _FileReaderState extends State<FileReader> {
     _go(_hits[_hit].$1 + 1, quiet: true);
   }
 
+  /// Something is to be said about lines [a] to [b], from 0.
+  void _remark(int a, int b) {
+    final all = _all, f = _of;
+    if (all == null || f == null || a < 0) return;
+    final (from, to) = a < b ? (a, b) : (b, a);
+    _last = a;
+    final r = _remarks?.begin(
+      f.path,
+      Remarks.asLines(all, from, to + 1),
+      side: DiffSide.now,
+      digest: f.digest,
+      reads: true,
+    );
+    setState(() {
+      _from = _to = -1;
+      _said = r == null ? '${Remarks.most} comments wait to be sent already.' : null;
+    });
+  }
+
+  void _down(int i) {
+    final last = _last;
+    if (HardwareKeyboard.instance.isShiftPressed && last != null) return _remark(last, i);
+    setState(() {
+      _from = _to = i;
+      _dragging = true;
+    });
+  }
+
+  /// The keyboard chooses lines, beginning at the one that is shown.
+  void _choose() {
+    final all = _all;
+    if (all == null) return;
+    setState(() {
+      _as = _As.lines;
+      final top = _scroll.hasClients && !_wrap
+          ? (_scroll.offset / _extent(Ax.of(context))).ceil()
+          : 0;
+      _from = _to = ((look.line ?? top + 1) - 1).clamp(0, all.length - 1);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _lineFocus.requestFocus();
+    });
+  }
+
+  KeyEventResult _lineKey(FocusNode n, KeyEvent e) {
+    final all = _all, k = HardwareKeyboard.instance;
+    if (!n.hasPrimaryFocus || all == null || e is KeyUpEvent) return KeyEventResult.ignored;
+    if (k.isControlPressed || k.isMetaPressed || k.isAltPressed) return KeyEventResult.ignored;
+    void to(int i) {
+      setState(() {
+        _to = i.clamp(0, all.length - 1);
+        if (!k.isShiftPressed || _from < 0) _from = _to;
+      });
+      if (_wrap || !_scroll.hasClients) return;
+      final x = _extent(Ax.of(context)), p = _scroll.position, y = _to * x;
+      if (y < p.pixels) _scroll.jumpTo(y);
+      if (y + 2 * x > p.pixels + p.viewportDimension) {
+        _scroll.jumpTo((y + 2 * x - p.viewportDimension).clamp(0, p.maxScrollExtent));
+      }
+    }
+
+    switch (e.logicalKey) {
+      case LogicalKeyboardKey.arrowDown || LogicalKeyboardKey.arrowUp when _from < 0:
+        _choose();
+      case LogicalKeyboardKey.arrowDown:
+        to(_to + 1);
+      case LogicalKeyboardKey.arrowUp:
+        to(_to - 1);
+      case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter when _from >= 0:
+        if (e is KeyDownEvent) _remark(_from, _to);
+      case LogicalKeyboardKey.escape when _from >= 0:
+        setState(() => _from = _to = -1);
+      default:
+        return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  /// What is said about this file, under it.
+  Widget _saying(BuildContext context) {
+    final d = widget.draft, all = d?.remarks.all ?? const <Remark>[];
+    final here = [
+      for (final r in all)
+        if (r.reads && r.path == _of?.path) r,
+    ];
+    if (d == null || here.isEmpty) return const SizedBox.shrink();
+    if (d.remarks.wanted case final r? when here.contains(r)) {
+      d.remarks.wanted = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        if (r.lines.isNotEmpty) _go(r.lines.first.number);
+        r.focus.requestFocus();
+        if (r.focus.context case final x?) await Scrollable.ensureVisible(x);
+      });
+    }
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 220),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.only(top: 4, bottom: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final r in here)
+              RemarkEditor(
+                r,
+                d,
+                agent: 'the agent',
+                key: ValueKey(r),
+                onAdded: () => setState(() => _said = 'In your message.'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _do(String what, Future<void> Function() f) async {
     setState(() => _said = null);
     try {
@@ -400,6 +538,14 @@ class _FileReaderState extends State<FileReader> {
               ),
             ),
           ),
+          if (widget.draft != null && f?.text != null)
+            AxButton.icon(
+              AxIcon.comment,
+              label: 'Comment on lines of $name',
+              tone: AxTone.quiet,
+              size: 26,
+              onPressed: _all == null ? null : _choose,
+            ),
           if (widget.draft case final d?)
             AxButton.icon(
               AxIcon.attach,
@@ -472,7 +618,18 @@ class _FileReaderState extends State<FileReader> {
           Expanded(child: _pictureOf(t))
         else if (f != null) ...[
           _tools(t, f),
-          Expanded(child: _body(t, f)),
+          Expanded(
+            child: ListenableBuilder(
+              listenable: Listenable.merge([_remarks]),
+              builder: (context, _) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: _body(t, f)),
+                  _saying(context),
+                ],
+              ),
+            ),
+          ),
         ],
       ],
     );
@@ -596,7 +753,54 @@ class _FileReaderState extends State<FileReader> {
     final digits = '${all.length}'.length;
     final on = _hits.isEmpty ? -1 : _hits[_hit].$1;
     final style = t.type.codeSmall;
-    return ClipPath(
+    final can = widget.draft != null;
+    final (first, last) = _from < _to ? (_from, _to) : (_to, _from);
+    final marked = [
+      if (first >= 0) (first, last),
+      for (final r in _remarks?.all ?? const <Remark>[])
+        if (r.reads && r.path == f.path && !r.changed && r.lines.isNotEmpty)
+          (r.lines.first.number - 1, r.lines.first.number + r.lines.length + r.more - 2),
+    ];
+    Widget number(int i) {
+      final n = SizedBox(
+        width: 14 + digits * 8 + 12,
+        child: Padding(
+          padding: const EdgeInsets.only(right: 12),
+          child: SelectionContainer.disabled(
+            child: Text('${i + 1}', textAlign: TextAlign.right, style: style.ink(c.ink3)),
+          ),
+        ),
+      );
+      if (!can) return n;
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (e) => e.buttons == kPrimaryButton ? _down(i) : null,
+          onPointerUp: (_) {
+            if (!_dragging) return;
+            _dragging = false;
+            _remark(_from, _to);
+          },
+          onPointerCancel: (_) => setState(() {
+            _dragging = false;
+            _from = _to = -1;
+          }),
+          // Along the numbers no text is chosen meanwhile.
+          child: RawGestureDetector(
+            gestures: {
+              EagerGestureRecognizer: GestureRecognizerFactoryWithHandlers<EagerGestureRecognizer>(
+                EagerGestureRecognizer.new,
+                (_) {},
+              ),
+            },
+            child: n,
+          ),
+        ),
+      );
+    }
+
+    final lines = ClipPath(
       clipper: const ContinuousClip(AxRadius.block),
       child: ColoredBox(
         color: c.block.fill,
@@ -610,30 +814,61 @@ class _FileReaderState extends State<FileReader> {
             padding: const EdgeInsets.symmetric(vertical: 6),
             itemExtent: _wrap ? null : extent,
             itemCount: all.length,
-            itemBuilder: (context, i) => ColoredBox(
-              color: i == on ? c.tinted(c.attention) : const Color(0x00000000),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(
-                    width: 14 + digits * 8,
-                    child: SelectionContainer.disabled(
-                      child: Text('${i + 1}', textAlign: TextAlign.right, style: style.ink(c.ink3)),
+            itemBuilder: (context, i) => MouseRegion(
+              onEnter: (_) => _dragging ? setState(() => _to = i) : null,
+              opaque: false,
+              child: ColoredBox(
+                color: i == on
+                    ? c.tinted(c.attention)
+                    : marked.any((m) => i >= m.$1 && i <= m.$2)
+                    ? c.selected
+                    : const Color(0x00000000),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    number(i),
+                    Expanded(
+                      child: Text.rich(
+                        highlight(literal(cutTo(all[i], 4000)), style, c),
+                        maxLines: _wrap ? null : 1,
+                        softWrap: _wrap,
+                        overflow: _wrap ? TextOverflow.clip : TextOverflow.fade,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text.rich(
-                      highlight(literal(cutTo(all[i], 4000)), style, c),
-                      maxLines: _wrap ? null : 1,
-                      softWrap: _wrap,
-                      overflow: _wrap ? TextOverflow.clip : TextOverflow.fade,
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
+        ),
+      ),
+    );
+    if (!can) return lines;
+    return Semantics(
+      container: true,
+      explicitChildNodes: true,
+      focusable: true,
+      focused: _lineFocus.hasPrimaryFocus,
+      liveRegion: _lineFocus.hasPrimaryFocus,
+      label: 'Lines of ${oneLine(literal(f.path), 300)}',
+      value: first < 0
+          ? ''
+          : first == last
+          ? 'Line ${first + 1}, ${literal(cutTo(all[first], 200))}'
+          : 'Lines ${first + 1} to ${last + 1}',
+      hint: 'Up and Down choose a line, Shift more of them, Enter comments',
+      child: Focus(
+        focusNode: _lineFocus,
+        onKeyEvent: _lineKey,
+        onFocusChange: (_) => setState(() {
+          _ring =
+              _lineFocus.hasPrimaryFocus &&
+              FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+          if (!_lineFocus.hasFocus && !_dragging) _from = _to = -1;
+        }),
+        child: CustomPaint(
+          foregroundPainter: _ring ? FocusRing(c.focus, AxRadius.block) : null,
+          child: lines,
         ),
       ),
     );

@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../host/git.dart';
@@ -21,6 +20,7 @@ import '../ui/surface.dart';
 import '../ui/tokens.dart';
 import 'branches.dart';
 import 'drafts.dart';
+import 'remarks.dart';
 import 'start.dart';
 import 'texts.dart';
 
@@ -167,7 +167,21 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
   @override
   void initState() {
     super.initState();
+    widget.changes.addListener(_settle);
+    scheduleMicrotask(_settle);
     unawaited(widget.changes.lookOnce());
+  }
+
+  List<(Changed, FileDiff)>? _settled;
+
+  /// The folder was looked at again: what is said about lines is where they are now.
+  void _settle() {
+    if (!mounted) return;
+    final files = _now.files;
+    if (identical(files, _settled) || _now.all == null) return;
+    _settled = files;
+    final by = {for (final (f, d) in files) f.path: (d.lines, f.digest)};
+    _remarks.settle((path) => by[path]);
   }
 
   /// Files a person has taken out of what is committed.
@@ -181,6 +195,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
 
   @override
   void dispose() {
+    widget.changes.removeListener(_settle);
     _message.dispose();
     _branch.dispose();
     _branchFocus.dispose();
@@ -360,12 +375,22 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
   void didUpdateWidget(ChangesView old) {
     super.didUpdateWidget(old);
     // The session was made again under its name: what it changed is looked at again.
-    if (!identical(old.changes, widget.changes)) unawaited(widget.changes.lookOnce());
+    if (!identical(old.changes, widget.changes)) {
+      old.changes.removeListener(_settle);
+      widget.changes.addListener(_settle);
+      unawaited(widget.changes.lookOnce());
+    }
+    if (!identical(old.changes, widget.changes) || !identical(old.draft, widget.draft)) {
+      _settled = null;
+      scheduleMicrotask(_settle);
+    }
   }
 
   @override
-  Widget build(BuildContext context) =>
-      ListenableBuilder(listenable: widget.changes, builder: (context, _) => _build(context));
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([widget.changes, _remarks]),
+    builder: (context, _) => _build(context),
+  );
 
   /// The repository, what it is compared with, and how it stands beside its remote.
   Widget _bar(AxTheme t, Changes all) {
@@ -617,6 +642,10 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
 
   Widget _build(BuildContext context) {
     final now = widget.changes;
+    _review(_scroll, (path) => now.files.indexWhere((f) => f.$1.path == path), (path) {
+      if (now.folded) now.fold();
+      if (!now.opened.contains(path)) now.toggle(path);
+    });
     final all = now.all, problem = now.problem, files = now.files, looking = now.looking;
     final t = Ax.of(context), c = t.colors;
     final words = all == null
@@ -742,7 +771,6 @@ class _FileRow extends StatelessWidget {
     required this.open,
     required this.onOpen,
     required this.remarks,
-    this.digest,
     this.leading,
     this.notes = const [],
     this.tag,
@@ -762,8 +790,6 @@ class _FileRow extends StatelessWidget {
   final bool shut;
   final _Remarks remarks;
 
-  /// Of which content it is.
-  final String? digest;
   final Changed file;
   final FileDiff diff;
   final bool open;
@@ -799,12 +825,17 @@ class _FileRow extends StatelessWidget {
             const SizedBox(width: 8),
             ?leading,
             Expanded(child: row),
-            if (remarks._added == file.path)
+            if (remarks._added == file.path || remarks._full == file.path)
               Padding(
                 padding: const EdgeInsets.only(left: 4),
                 child: Semantics(
                   liveRegion: true,
-                  child: Text('In your message', style: t.type.small.ink(c.ink3)),
+                  child: Text(
+                    remarks._full == file.path
+                        ? '${Remarks.most} comments wait'
+                        : 'In your message',
+                    style: t.type.small.ink(c.ink3),
+                  ),
                 ),
               ),
             if (onRead case final read?)
@@ -821,7 +852,7 @@ class _FileRow extends StatelessWidget {
                 label: 'Comment on $name',
                 tone: AxTone.quiet,
                 size: 28,
-                onPressed: () => remarks.begin(file.path, null),
+                onPressed: () => remarks.begin(file.path, file.digest, DiffSide.both, const []),
               ),
             const SizedBox(width: 8),
           ],
@@ -852,9 +883,9 @@ class _FileRow extends StatelessWidget {
                 DiffLines(
                   lines,
                   shape: shape,
-                  onLine: (l) => remarks.begin(file.path, l),
-                  at: remarks.lineOf(file.path, shape.space ? lines : withoutSpace(lines)),
-                  note: remarks.isOn(file.path) ? remarks.editor(context, digest) : null,
+                  name: name,
+                  onRange: (side, l) => remarks.begin(file.path, file.digest, side, l),
+                  notes: remarks.notes(file.path, shape.space ? lines : withoutSpace(lines)),
                 ),
                 if (left > 0)
                   Padding(
@@ -876,111 +907,64 @@ class _FileRow extends StatelessWidget {
 
 String _upper(String s) => s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
 
-/// What a person says about a line of a file: written here, and added to what they are saying to the
-/// agent. Nothing is sent. One at a time; looking again does not lose it.
+/// What a person says about lines of a file, where the lines are. It is kept with what is being said
+/// to the agent, so that it is there again when the panel has shown something else.
 mixin _Remarks<W extends StatefulWidget> on State<W> {
-  final _remark = TextEditingController(), _remarkFocus = FocusNode(debugLabel: 'remark');
-  String? _on;
-  DiffLine? _at;
-  String? _added;
+  /// Its person wants to see where one is, and it is about a change: once that is on the screen.
+  void _review(ScrollController scroll, int Function(String path) at, void Function(String) open) {
+    final r = _remarks.wanted;
+    if (r == null || r.reads) return;
+    final i = at(r.path);
+    if (i < 0) return;
+    _remarks.wanted = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      open(r.path);
+      await WidgetsBinding.instance.endOfFrame;
+      if (await reach(scroll, i * _rowHeight, () => r.focus.context) != null) {
+        r.focus.requestFocus();
+      }
+    });
+  }
+
+  /// Of a file that is not open, at least.
+  static const _rowHeight = 30.0;
+
+  String? _added, _full;
 
   /// Who it is for, and what is being said to them.
   (String, Draft) get told;
+  Remarks get _remarks => told.$2.remarks;
 
-  @override
-  void dispose() {
-    _remark.dispose();
-    _remarkFocus.dispose();
-    super.dispose();
-  }
-
-  bool isOn(String path) => _on == path;
-
-  /// The line it is about, if it is there still.
-  DiffLine? lineOf(String path, List<DiffLine> lines) =>
-      _on != path || _at == null ? null : lines.where((l) => l == _at).firstOrNull;
-
-  /// [line]: null, about the whole file.
-  void begin(String path, DiffLine? line) {
+  /// [lines]: none, about the whole file.
+  void begin(String path, String? digest, DiffSide side, List<DiffLine> lines) {
+    final r = _remarks.begin(path, lines, side: side, digest: digest);
     setState(() {
-      _on = path;
-      _at = line;
       _added = null;
+      _full = r == null ? path : null;
     });
-    _remarkFocus.requestFocus();
   }
 
-  void _leave() => setState(() {
-    _on = null;
-    _at = null;
-    _remark.clear();
-  });
-
-  void _add(String? digest) {
-    final words = _remark.text.trim(), path = _on, l = _at;
-    // While an input method is composing, Enter is its own.
-    final composing = _remark.value.composing;
-    if (composing.isValid && !composing.isCollapsed) return;
-    if (words.isEmpty || path == null) return;
-    final sign = switch (l?.kind) {
-      DiffKind.add => '+',
-      DiffKind.remove => '-',
-      _ => ' ',
-    };
-    told.$2.add(
-      [
-        [
-          'On $path',
-          if (l != null) ', line ${l.number}',
-          if (digest != null) ' (as of ${digest.length > 12 ? digest.substring(0, 12) : digest})',
-          ':',
-        ].join(),
-        if (l != null) '    $sign ${l.text}',
-        words,
-      ].join('\n'),
-    );
-    _leave();
-    setState(() => _added = path);
-  }
-
-  Widget editor(BuildContext context, String? digest) {
-    final t = Ax.of(context), c = t.colors;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          CallbackShortcuts(
-            bindings: {
-              const SingleActivator(LogicalKeyboardKey.enter): () => _add(digest),
-              const SingleActivator(LogicalKeyboardKey.escape): _leave,
-            },
-            child: AxField(
-              label: 'About ${_at == null ? 'the file' : 'line ${_at!.number}'}',
-              controller: _remark,
-              focusNode: _remarkFocus,
-              placeholder: 'Comment for ${told.$1}',
-            ),
+  /// What stands under the lines of [path], as they are shown.
+  List<DiffNote> notes(String path, List<DiffLine> shown) => [
+    for (final r in _remarks.all)
+      if (r.path == path && !r.reads)
+        DiffNote(
+          switch (r.among(shown)) {
+            // Shown without white space, they are not lines of their own.
+            null => [?shown.where((l) => l.number == r.lines.last.number).firstOrNull],
+            final here => here,
+          },
+          side: r.side,
+          RemarkEditor(
+            r,
+            told.$2,
+            agent: told.$1,
+            key: ValueKey(r),
+            onAdded: () => setState(() => _added = path),
           ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              AxButton(
-                label: 'Add to message',
-                tone: AxTone.primary,
-                onPressed: () => _add(digest),
-              ),
-              AxButton(label: 'Cancel', onPressed: _leave),
-              Text('Not sent yet.', style: t.type.small.ink(c.ink3)),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
+        ),
+  ];
 }
 
 /// What an agent has changed in its own copy of the folder, and what of it is brought in. Nothing is,
@@ -1097,6 +1081,11 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
           };
           final now = {for (final f in c.files) (f.path, f.digest, f.run)};
           _picked.removeWhere((k, _) => !now.contains(k));
+          final by = {
+            for (final f in c.files)
+              f.path: (_diffs[f.path]?.lines ?? const <DiffLine>[], f.digest),
+          };
+          _remarks.settle((path) => by[path]);
         });
       } while (_again);
     } on Object catch (e) {
@@ -1197,7 +1186,12 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(child: _list(context, all, files, words, only)),
+        Expanded(
+          child: ListenableBuilder(
+            listenable: _remarks,
+            builder: (context, _) => _list(context, all, files, words, only),
+          ),
+        ),
         if (files.isNotEmpty && _atWork)
           Padding(
             padding: const EdgeInsets.fromLTRB(22, 8, 30, 0),
@@ -1261,6 +1255,9 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
   ) {
     final t = Ax.of(context), c = t.colors;
     final quiet = _busy || _atWork;
+    _review(_scroll, (path) => files.indexWhere((f) => f.path == path), (path) {
+      if (_shut.contains(path)) setState(() => _shut.remove(path));
+    });
     final head = <Widget>[
       ...widget.lead,
       PanelHeading(
@@ -1412,7 +1409,6 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
       f,
       _diffs[f.path] ?? FileDiff(f.path),
       remarks: this,
-      digest: f.digest,
       last: last,
       open: !_shut.contains(f.path),
       onOpen: () => setState(() {

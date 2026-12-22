@@ -577,6 +577,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                 look: _lookOf(m),
                 onPath: (path, line, agent) =>
                     _inFolder((l) => unawaited(l.read(path, line: line, agent: agent))),
+                onChanges: () => _inFolder((l) => l.clear()),
                 onClose: () => _change(false),
                 panelKey: panelKey,
                 open: () => _panel(context) ?? false,
@@ -1433,6 +1434,7 @@ class _Display extends StatelessWidget {
     required this.changes,
     required this.look,
     required this.onPath,
+    required this.onChanges,
     required this.open,
     required this.onClose,
     required this.panelKey,
@@ -1470,6 +1472,9 @@ class _Display extends StatelessWidget {
 
   /// A path in an answer was pressed: of the folder, or of the copy of the agent named.
   final void Function(String path, int? line, String? agent) onPath;
+
+  /// What has changed is to be shown, whatever the panel shows now.
+  final VoidCallback onChanges;
   final ValueChanged<String> onAgent;
   final HostStore store;
   final Drafts drafts;
@@ -1613,6 +1618,14 @@ class _Display extends StatelessWidget {
                             a,
                             draft: drafts.of(session.id, a.id),
                             drafts: drafts,
+                            onReview: (r) {
+                              if (r.reads) {
+                                onPath(r.path, r.lines.firstOrNull?.number, a.apart ? a.id : null);
+                              } else {
+                                onChanges();
+                              }
+                              drafts.of(session.id, a.id).remarks.review(r);
+                            },
                             live: !stale,
                             onAgent: onAgent,
                             onStop: switch (a.run) {
