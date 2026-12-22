@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../host/git.dart';
 import '../host/host_store.dart';
 import '../host/proto.dart';
 import '../host/session_model.dart';
@@ -18,6 +19,7 @@ import '../ui/overlay.dart';
 import '../ui/prefs.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
+import 'branches.dart';
 import 'drafts.dart';
 import 'start.dart';
 import 'texts.dart';
@@ -35,8 +37,13 @@ class FolderChanges extends ChangeNotifier {
   Changes? all;
   List<(Changed, FileDiff)> files = const [];
 
-  /// Which repository of the folder, and what it is compared with: the last commit if null.
+  /// Which repository of the folder was chosen, and what it is compared with: the last commit if
+  /// null.
   String? repository, against;
+
+  /// Which repository is shown, and what is done is done in: the one that was chosen, or the one
+  /// the host took where none was.
+  String? get shown => repository ?? all?.shown;
   bool base = false;
 
   void compare({String? repository, String? against, bool base = false}) {
@@ -169,12 +176,15 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
   final _name = TextEditingController(), _email = TextEditingController();
   bool _busy = false, _onto = false, _who = false;
   String? _said, _failed;
-  List<String> _branches = const [];
+  List<Branch> _branches = const [];
+  final _branchFocus = FocusNode(debugLabel: 'new branch');
 
   @override
   void dispose() {
     _message.dispose();
     _branch.dispose();
+    _branchFocus.dispose();
+    _scroll.dispose();
     _name.dispose();
     _email.dispose();
     super.dispose();
@@ -189,14 +199,51 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
       _failed = null;
     });
     try {
-      final words = await f();
-      if (mounted) setState(() => _said = words);
+      try {
+        final words = await f();
+        if (mounted) setState(() => _said = words);
+      } on Object catch (e) {
+        if (mounted) setState(() => _failed = '$what: ${wordsOf(e)}');
+      }
+      // Also after what went wrong: what is shown is what there is.
       await _now.look();
-    } on Object catch (e) {
-      if (mounted) setState(() => _failed = '$what: ${wordsOf(e)}');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// Another branch, or a new one, is to be out.
+  Future<void> _switch(Wanted w) => _git('The branch was not changed', () async {
+    final s = await _now.store.switchBranch(
+      _now.session.id,
+      w.name,
+      repository: _now.shown,
+      create: w.fresh,
+    );
+    return '${_upper(s.said)}.';
+  });
+
+  final _scroll = ScrollController();
+
+  /// To the field for a new branch, which stands under all files.
+  Future<void> _toBranch() async {
+    // How long a list is that is not built is a guess until its end is.
+    for (var i = 0; i < 8 && mounted && _branchFocus.context == null; i++) {
+      if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      await WidgetsBinding.instance.endOfFrame;
+    }
+    final at = _branchFocus.context;
+    if (!mounted || at == null || !at.mounted) return;
+    _branchFocus.requestFocus();
+    await Scrollable.ensureVisible(at);
+  }
+
+  /// The branches there are now: one may have been made since.
+  Future<List<Branch>> _askBranches() async {
+    final of = _now.shown;
+    final all = await _now.store.gitBranches(_now.session.id, repository: of);
+    if (mounted && of == _now.shown) setState(() => _branches = all);
+    return all;
   }
 
   /// What was suggested, for which chosen files, and what stood in the box before it.
@@ -212,13 +259,13 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
       _asking = true;
       _notSuggested = null;
     });
-    final of = (_now, _now.repository);
+    final of = (_now, _now.shown);
     try {
       final s = await _now.store.suggest(_now.session.id, [
         for (final f in chosen) (f.path, f.digest),
-      ], repository: _now.repository);
+      ], repository: _now.shown);
       // Another repository is shown by now: this is not about it.
-      if (!mounted || of != (_now, _now.repository)) return;
+      if (!mounted || of != (_now, _now.shown)) return;
       setState(() {
         _suggested = s;
         // What was written while it was asked is kept as well.
@@ -288,7 +335,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
         _now.session.id,
         [for (final f in chosen) (f.path, f.digest)],
         _message.text,
-        repository: _now.repository,
+        repository: _now.shown,
         branch: branch.isEmpty ? null : branch,
         ontoDefault: onDefault,
         author: who,
@@ -330,8 +377,8 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
     final compare = <AxMenuItem<(String?, bool)>>[
       const AxMenuItem((null, false), 'Since the last commit'),
       for (final b in _branches.take(30)) ...[
-        AxMenuItem((b, false), 'Since $b'),
-        AxMenuItem((b, true), 'Since where $b parted'),
+        AxMenuItem((b.name, false), 'Since ${oneLine(literal(b.name), 60)}'),
+        AxMenuItem((b.name, true), 'Since where ${oneLine(literal(b.name), 60)} parted'),
       ],
     ];
     return Padding(
@@ -349,8 +396,27 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
                 for (final r in all.repositories)
                   AxMenuItem(r, r.isEmpty ? 'This folder' : oneLine(literal(r), 60)),
               ],
-              value: now.repository ?? all.repositories.first,
-              onChanged: (r) => now.compare(repository: r),
+              value: now.shown ?? all.repositories.first,
+              onChanged: (r) {
+                // Nothing that was said of the other one is said of this.
+                setState(() {
+                  _branches = const [];
+                  _said = _failed = null;
+                });
+                now.compare(repository: r);
+              },
+            ),
+          if (all.branch case final b? when all.repository)
+            BranchKey(
+              b,
+              branches: _askBranches,
+              onWanted: _busy ? null : (w) => unawaited(_switch(w)),
+              onFetch: all.remote == null
+                  ? null
+                  : () async {
+                      await now.store.fetch(now.session.id, repository: now.shown);
+                      await now.look();
+                    },
             ),
           if (all.repository)
             AxPopover(
@@ -360,16 +426,10 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
                 words: all.against == null
                     ? 'Since the last commit'
                     : 'Since ${oneLine(literal(all.against!), 40)}',
-                icon: AxIcon.branch,
                 open: open,
                 onPressed: () {
-                  if (_branches.isEmpty) {
-                    unawaited(
-                      now.store.gitBranches(now.session.id, repository: now.repository).then((b) {
-                        if (mounted) setState(() => _branches = [for (final x in b) x.name]);
-                      }, onError: (Object _) {}),
-                    );
-                  }
+                  // Each time: one may have been made since.
+                  if (!open) unawaited(_askBranches().then((_) {}, onError: (Object _) {}));
                   toggle();
                 },
               ),
@@ -399,7 +459,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
                   : () => unawaited(
                       _git(
                         'Not pulled',
-                        () => now.store.pull(now.session.id, repository: now.repository),
+                        () => now.store.pull(now.session.id, repository: now.shown),
                       ),
                     ),
             ),
@@ -411,7 +471,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
                   : () => unawaited(
                       _git(
                         'Not pushed',
-                        () => now.store.push(now.session.id, repository: now.repository),
+                        () => now.store.push(now.session.id, repository: now.shown),
                       ),
                     ),
             ),
@@ -424,6 +484,9 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
                 style: t.type.small.ink(_failed != null ? c.faultText : c.ink2),
               ),
             ),
+          // What stands in the way of another branch can go onto one of its own.
+          if (_failed?.contains('would be lost') ?? false)
+            AxButton(label: 'Commit them on a new branch', onPressed: () => unawaited(_toBranch())),
         ],
       ),
     );
@@ -486,6 +549,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
                       ? 'New branch, if wanted'
                       : 'On $branch, or a new branch',
                   controller: _branch,
+                  focusNode: _branchFocus,
                   mono: true,
                 ),
               ),
@@ -574,20 +638,6 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (all?.branch case final b?) ...[
-              AxGlyph(AxIcon.branch, color: c.ink4),
-              const SizedBox(width: 4),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 110),
-                child: Text(
-                  oneLine(literal(b), 80),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: t.type.small.ink(c.ink3),
-                ),
-              ),
-              const SizedBox(width: 10),
-            ],
             if (n > 0)
               ChangedBy(
                 files.fold(0, (n, f) => n + f.$2.added),
@@ -633,11 +683,12 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
     final tail = [
       if (commits) _commitBox(t, all, chosen),
       if (all?.repository ?? false)
-        GitHistory(now, key: ValueKey((now.session.id, now.repository ?? ''))),
+        GitHistory(now, key: ValueKey((now.session.id, now.shown ?? ''))),
       if (widget.tail.isNotEmpty) const SizedBox(height: 10),
       ...widget.tail,
     ];
     return ListView.builder(
+      controller: _scroll,
       padding: const EdgeInsets.fromLTRB(8, 0, AxSpace.edge, AxSpace.edge),
       itemCount: head.length + shown + more + tail.length,
       itemBuilder: (context, i) => i < head.length
@@ -1485,7 +1536,7 @@ class _GitHistoryState extends State<GitHistory> {
   Future<void> _load() async {
     final c = widget.changes;
     try {
-      final log = await c.store.gitLog(c.session.id, repository: c.repository);
+      final log = await c.store.gitLog(c.session.id, repository: c.shown);
       if (mounted) setState(() => _log = log);
     } on Object catch (e) {
       if (mounted) setState(() => _problem = wordsOf(e));
@@ -1506,7 +1557,7 @@ class _GitHistoryState extends State<GitHistory> {
     });
     final c = widget.changes;
     try {
-      final s = await c.store.gitShow(c.session.id, x.id, repository: c.repository);
+      final s = await c.store.gitShow(c.session.id, x.id, repository: c.shown);
       if (mounted && _open == x.id) setState(() => _shown = s);
     } on Object catch (e) {
       if (mounted) setState(() => _problem = wordsOf(e));
