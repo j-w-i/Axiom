@@ -158,7 +158,10 @@ fn plugged(power: &Path) -> bool {
 struct Holder {
     p: Running,
     stay: StayAwake,
+    /// What it has said, of which no more than this is kept.
+    said: Vec<u8>,
 }
+const SAID: usize = 4096;
 
 impl Holder {
     fn start(program: &Path, stay: StayAwake, home: &Path) -> Result<Self, String> {
@@ -177,18 +180,24 @@ impl Holder {
             contain: Contain::None(Unsandboxed::persons(PersonsOwn::Awake)),
         };
         let p = spawn(job).map_err(|e| e.to_string())?;
-        Ok(Self { p, stay })
+        Ok(Self { p, stay, said: Vec::new() })
     }
 
-    /// Until it ends by itself, and what it said then.
+    /// Until it ends by itself, and what it said then. It may be waited for in parts: what was read
+    /// is kept.
     async fn ended(&mut self) -> String {
-        let mut said = Vec::new();
-        if let Some(e) = self.p.stderr.take() {
-            // It says nothing while it holds; one that says too much is not listened to for ever.
-            let _ = e.take(4096).read_to_end(&mut said).await;
+        // It says nothing while it holds; one that says too much is not listened to for ever.
+        while self.said.len() < SAID {
+            let Some(e) = self.p.stderr.as_mut() else { break };
+            let mut some = [0; 512];
+            match e.read(&mut some).await {
+                Ok(n) if n > 0 => self.said.extend_from_slice(&some[..n]),
+                _ => break,
+            }
         }
+        self.p.stderr = None;
         let end = self.p.wait().await;
-        let words = String::from_utf8_lossy(&said).trim().to_owned();
+        let words = String::from_utf8_lossy(&self.said).trim().to_owned();
         match (words.is_empty(), end) {
             (false, _) => words,
             (true, Ok(e)) => format!("it ended by itself ({:?})", e.code.or(e.signal)),

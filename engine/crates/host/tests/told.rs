@@ -683,7 +683,8 @@ async fn the_computer_stays_awake_while_agents_work() {
     c.call(Call::AwakeSet { stay: StayAwake::Never }).await.unwrap();
     until("its person wants it no more", || held().1 == 0).await;
     // One that cannot is said, and not tried over and over.
-    put("echo 'no logind here' >&2; exit 1");
+    // It says why a while before it ends, and is looked at in between.
+    put("echo 'no logind here' >&2; sleep 0.3; exit 1");
     c.call(Call::AwakeSet { stay: StayAwake::Working }).await.unwrap();
     let now = Instant::now();
     while look(&mut c).await.held != Held::Unavailable {
