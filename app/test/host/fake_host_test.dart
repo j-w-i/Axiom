@@ -245,6 +245,68 @@ void main() {
     });
   });
 
+  testWidgets('told that the list is another, it asks, once at a time', (t) async {
+    await t.runAsync(() async {
+      h.status = {
+        'result': {
+          'faults': [
+            {'session': 's0', 'words': 'no room'},
+          ],
+        },
+      };
+      final s = store(every: const Duration(minutes: 1));
+      await s.start();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(s.faults, {'s0': 'no room'});
+      final before = h.listed.length;
+      h.sessions = [
+        {
+          'id': 's0',
+          'title': 'Made elsewhere',
+          'created': 1,
+          'updated': 1,
+          'last_seq': 1,
+          'running': false,
+          'pinned': true,
+          'place': 'i',
+        },
+      ];
+      for (var i = 0; i < 20; i++) {
+        h.last!.write('{"sessions":$i}\n');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(s.sessions.single.title, 'Made elsewhere');
+      expect(s.sessions.single.arranged.pinned, isTrue);
+      expect(h.listed.length - before, inInclusiveRange(1, 10));
+      s.dispose();
+    });
+  });
+
+  testWidgets('what is marked as not seen stays so until its person has been elsewhere', (t) async {
+    await t.runAsync(() async {
+      final s = store();
+      await s.start();
+      await s.open('x');
+      s.needs = const [Waits('x', 'T', 'a', 'Ada', '', '', 'done', 7, need: Need.finished)];
+      int said() => h.asked.where((m) => m == 'agent.seen').length;
+      Future<void> soon() => Future<void>.delayed(const Duration(milliseconds: 60));
+      s.seen('x', 'a');
+      await soon();
+      expect(said(), 1);
+      await s.unseen('x');
+      // It is before its person with every frame.
+      s.seen('x', 'a');
+      await soon();
+      expect(said(), 1);
+      await s.open('y');
+      await s.open('x');
+      s.seen('x', 'a');
+      await soon();
+      expect(said(), 2);
+      s.dispose();
+    });
+  });
+
   testWidgets('a host that is silent is asked again on another connection', (t) async {
     await t.runAsync(() async {
       final s = store(

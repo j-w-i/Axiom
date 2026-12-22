@@ -193,7 +193,7 @@ async fn the_second_follow_of_a_connection_replaces_the_first() {
         c.queue.clear();
         let mut seen = 0;
         while seen < last + 20 {
-            let m = c.next_within(LONG).await.unwrap().unwrap();
+            let m = next_of(&mut c, LONG).await.unwrap();
             let Message::Events { events, .. } = m else { panic!("{m:?}") };
             for e in events {
                 assert_eq!(e.seq, seen + 1);
@@ -204,7 +204,7 @@ async fn the_second_follow_of_a_connection_replaces_the_first() {
     let mut v = View { seq: last, ..View::default() };
     c.call(Call::Unfollow { session: s.clone() }).await.unwrap();
     c.queue.clear();
-    assert_eq!(c.next_within(Duration::from_millis(100)).await.unwrap(), None, "quiet");
+    assert_eq!(next_of(&mut c, Duration::from_millis(100)).await, None, "quiet");
     c.call(Call::Follow { session: s, after: last + 2 }).await.unwrap();
     v.seq = last + 2;
     v.until_end(&mut c).await;
@@ -230,7 +230,7 @@ async fn nothing_of_a_follow_comes_after_the_answer_that_ended_it() {
         c.queue.clear();
         let mut seen = 0;
         while seen < far {
-            match c.next_within(LONG).await.unwrap().expect("events") {
+            match next_of(&mut c, LONG).await.expect("events") {
                 Message::Events { events, .. } => {
                     for e in events {
                         assert_eq!(e.seq, seen + 1, "round {round}");
@@ -244,6 +244,7 @@ async fn nothing_of_a_follow_comes_after_the_answer_that_ended_it() {
             c.call(Call::Unfollow { session: s.clone() }).await.unwrap();
             c.queue.clear();
             c.call(Call::Status {}).await.unwrap();
+            c.queue.retain(|m| !matches!(m, Message::Sessions { .. }));
             assert_eq!(c.queue.len(), 0, "round {round}: quiet after the answer");
         }
         c.call(Call::Follow { session: s.clone(), after: 0 }).await.unwrap();
@@ -331,7 +332,9 @@ async fn a_client_that_only_ends_its_side_is_answered() {
     raw.shutdown().await.unwrap();
     let mut got = String::new();
     tokio::time::timeout(LONG, raw.read_to_string(&mut got)).await.unwrap().unwrap();
-    assert!(got.lines().count() == 2 && got.contains("\"session\":"), "{got}");
+    // Between them may be the word that the list of sessions is another.
+    let answers = got.lines().filter(|l| !l.starts_with("{\"sessions\":")).count();
+    assert!(answers == 2 && got.contains("\"session\":"), "{got}");
 }
 
 // ---- strangers ----
@@ -597,7 +600,7 @@ async fn one_damaged_event_is_one_damaged_session() {
         let e = refused(c.call(Call::Follow { session: bad.clone(), after: 0 }).await);
         assert_eq!(e.code, ErrorCode::Internal);
     }
-    assert_eq!(c.next_within(Duration::from_millis(50)).await.unwrap(), None);
+    assert_eq!(next_of(&mut c, Duration::from_millis(50)).await, None);
     let faults = c.call(Call::Status {}).await.unwrap()["faults"].clone();
     assert_eq!(faults[0]["session"], bad.0.as_str());
     assert!(faults[0]["words"].as_str().unwrap().contains("event 1 cannot be read"));
@@ -640,7 +643,7 @@ async fn damage_found_on_the_way_ends_the_follow_in_words() {
     c.call(Call::Follow { session: s.clone(), after: 0 }).await.unwrap();
     let mut last = 0;
     loop {
-        match c.next_within(LONG).await.unwrap().expect("a fault") {
+        match next_of(&mut c, LONG).await.expect("a fault") {
             Message::Events { events, .. } => last = events.last().unwrap().seq,
             Message::Fault { session, fault } => {
                 assert_eq!(session, s);
@@ -651,7 +654,7 @@ async fn damage_found_on_the_way_ends_the_follow_in_words() {
         }
     }
     assert!(last > 20 && last < 31, "{last}: what comes before the damage is shown");
-    assert_eq!(c.next_within(Duration::from_millis(100)).await.unwrap(), None, "and no more");
+    assert_eq!(next_of(&mut c, Duration::from_millis(100)).await, None, "and no more");
 }
 
 #[tokio::test]
@@ -688,7 +691,7 @@ async fn a_session_that_cannot_be_written_says_so_and_works_again_when_it_can() 
     for call in [start, Call::Follow { session: s.clone(), after: v.seq }] {
         assert_eq!(refused(c.call(call).await).code, ErrorCode::Internal);
     }
-    assert_eq!(c.next_within(Duration::from_millis(100)).await.unwrap(), None);
+    assert_eq!(next_of(&mut c, Duration::from_millis(100)).await, None);
     // There is room again. The run that was cut short has ended, with what was seen of it.
     sql("drop trigger t");
     c.call(Call::Follow { session: s.clone(), after: v.seq }).await.unwrap();
@@ -726,7 +729,11 @@ async fn a_damaged_file_is_reported_after_an_unclean_end() {
     let mut j = axiom_journal::Journal::open(&f.paths.journal()).unwrap();
     j.create(&s, "t", None, 1).unwrap();
     let events: Vec<_> = (2..400)
-        .map(|seq| Event { seq, at: 1, body: Body::SessionTitled { title: "x".repeat(400) } })
+        .map(|seq| Event {
+            seq,
+            at: 1,
+            body: Body::SessionTitled { title: "x".repeat(400), person: false },
+        })
         .collect();
     j.append(&s, &events).unwrap();
     drop(j);

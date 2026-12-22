@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod arranged;
 mod awake;
 mod filled;
 pub mod git;
@@ -28,6 +29,8 @@ pub use schedules::*;
 pub use told::{Continued, Why};
 
 pub use questions::{Ask, AskOption, Pick};
+
+pub use arranged::*;
 
 /// Raised when a change would be misread by the other side.
 pub const PROTOCOL: u32 = 1;
@@ -322,7 +325,12 @@ pub enum Body {
         workspace: Option<String>,
     },
     #[serde(rename = "session.titled")]
-    SessionTitled { title: String },
+    SessionTitled {
+        title: String,
+        /// It is a person's own; absent: it was named by itself.
+        #[serde(default, skip_serializing_if = "not")]
+        person: bool,
+    },
     #[serde(rename = "agent.added")]
     AgentAdded {
         agent: AgentId,
@@ -561,6 +569,8 @@ pub struct SessionInfo {
     pub updated: u64,
     pub last_seq: u64,
     pub running: bool,
+    #[serde(flatten)]
+    pub arranged: Arranged,
 }
 
 /// What it is that waits for a person.
@@ -610,6 +620,9 @@ pub struct Waits {
     /// Of a limit: when it resets, in milliseconds since 1970, if that is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<u64>,
+    /// The person has put its session off, and is not to be asked now.
+    #[serde(default, skip_serializing_if = "not")]
+    pub snoozed: bool,
 }
 
 /// What has been changed in a folder since its last commit.
@@ -1272,6 +1285,27 @@ pub enum Call {
         #[serde(default)]
         workspace: Option<String>,
     },
+    /// Names a session, from 1 to [`limits::TITLE`] bytes; with no words, it has the name again that
+    /// it was made with.
+    #[serde(rename = "session.title")]
+    SessionTitle { session: SessionId, title: String },
+    /// Arranges a person's sessions: all of `sessions`, from 1 to [`MOST_ARRANGED`], or none.
+    /// Answers with an array of [`Before`], for `restore`.
+    #[serde(rename = "session.arrange")]
+    SessionArrange {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sessions: Vec<SessionId>,
+        act: Arrange,
+    },
+    /// After how many days without a word a session is set aside by itself: an [`AsideRule`].
+    #[serde(rename = "session.rule")]
+    SessionRule {},
+    /// Says it; without `days`, none is. Begins at once.
+    #[serde(rename = "session.rule.set")]
+    SessionRuleSet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        days: Option<u32>,
+    },
     /// Sends the events after `after`, then follows.
     #[serde(rename = "session.follow")]
     Follow {
@@ -1565,6 +1599,14 @@ pub enum Call {
     /// A person has seen what an agent came to.
     #[serde(rename = "agent.seen")]
     Seen { session: SessionId, agent: AgentId },
+    /// They want to see it again: what an agent came to last waits for them as it did, since when it
+    /// ended. Without `agent`, of the one that ended last.
+    #[serde(rename = "agent.unseen")]
+    Unseen {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<AgentId>,
+    },
     /// What waits for a person, in all sessions: questions, the longest first, and what agents came
     /// to that nobody has seen.
     #[serde(rename = "host.waiting")]
@@ -1975,6 +2017,11 @@ pub enum Message {
     Limits {
         limits: u64,
     },
+    /// Some session is there, called, arranged or at work other than before: `session.list` says
+    /// how. The number only rises. Sent to every client that has said hello.
+    Sessions {
+        sessions: u64,
+    },
     /// A person asked in a terminal for this folder to be shown. Only to windows.
     Open {
         open: String,
@@ -2237,7 +2284,11 @@ mod tests {
     #[test]
     fn events_encoded_apart_make_the_same_line() {
         let events: Vec<_> = (1..4)
-            .map(|seq| Event { seq, at: 1, body: Body::SessionTitled { title: "t\"".into() } })
+            .map(|seq| Event {
+                seq,
+                at: 1,
+                body: Body::SessionTitled { title: "t\"".into(), person: false },
+            })
             .collect();
         let session = SessionId("s\"".into());
         let parts: Vec<_> = events.iter().map(|e| serde_json::to_vec(e).unwrap()).collect();

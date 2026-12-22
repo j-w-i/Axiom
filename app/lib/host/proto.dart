@@ -2,6 +2,7 @@
 /// decodes what it writes, so the two cannot drift apart unnoticed.
 library;
 
+import 'arranged.dart';
 import 'earlier.dart';
 import 'filled.dart';
 import 'limits.dart';
@@ -1494,11 +1495,13 @@ class SessionInfo {
       created = j['created']! as int,
       updated = j['updated']! as int,
       lastSeq = j['last_seq']! as int,
-      running = j['running']! as bool;
+      running = j['running']! as bool,
+      arranged = Arranged.decode(j);
   final String id, title;
   final String? workspace;
   final int created, updated, lastSeq;
   final bool running;
+  final Arranged arranged;
 }
 
 sealed class Message {
@@ -1515,6 +1518,7 @@ sealed class Message {
       return FolderOpened(path, f == null ? null : Filled.decode(f));
     }
     if (j case {'limits': final int n}) return LimitsChanged(n);
+    if (j case {'sessions': final int n}) return SessionsChanged(n);
     if (j case {'id': final int id, 'error': final Json e}) {
       return Failed(id, e['code'] as String? ?? 'unknown', e['message'] as String? ?? '');
     }
@@ -1547,6 +1551,12 @@ class WaitingChanged extends Message {
 /// What is known of accounts' plans is something else now.
 class LimitsChanged extends Message {
   const LimitsChanged(this.count);
+  final int count;
+}
+
+/// The list of sessions is another now.
+class SessionsChanged extends Message {
+  const SessionsChanged(this.count);
   final int count;
 }
 

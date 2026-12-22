@@ -48,7 +48,9 @@ enum Command {
   area('Next area', LogicalKeyboardKey.f6, bare: true),
   areaBack('Previous area', LogicalKeyboardKey.f6, bare: true, shift: true),
   askedBefore('Previous prompt', LogicalKeyboardKey.arrowUp, shift: true),
-  askedNext('Next prompt', LogicalKeyboardKey.arrowDown, shift: true);
+  askedNext('Next prompt', LogicalKeyboardKey.arrowDown, shift: true),
+  rename('Rename session', LogicalKeyboardKey.f2, bare: true),
+  undo('Undo', LogicalKeyboardKey.keyZ);
 
   const Command(
     this.label,

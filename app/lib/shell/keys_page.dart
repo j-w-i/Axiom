@@ -21,6 +21,8 @@ String keyGroupOf(Command c) => switch (c) {
   Command.settings ||
   Command.next ||
   Command.previous ||
+  Command.rename ||
+  Command.undo ||
   Command.request ||
   Command.area ||
   Command.areaBack => 'Going',

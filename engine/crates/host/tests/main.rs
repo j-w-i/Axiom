@@ -17,6 +17,7 @@ mod questions;
 mod quota;
 mod repos;
 mod schedules;
+mod sessions;
 mod terminals;
 mod texts;
 mod told;

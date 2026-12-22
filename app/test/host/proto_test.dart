@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:axiom/host/arranged.dart';
 import 'package:axiom/host/earlier.dart';
 import 'package:axiom/host/git.dart';
 import 'package:axiom/host/link.dart';
@@ -51,6 +52,25 @@ void main() {
     ];
     expect(began, [Why.itself, Why.continued]);
     expect((Why.decode(null), Why.decode('newer')), (null, Why.unknown));
+  });
+
+  Object? answer(int id) => messages.whereType<Answered>().firstWhere((a) => a.id == id).result;
+
+  test('how sessions are arranged arrives', () {
+    expect(messages.whereType<SessionsChanged>().single.count, 7);
+    final all = [
+      for (final j in answer(48)! as List<Object?>) SessionInfo.decode(j! as Json).arranged,
+    ];
+    expect([all[0].pinned, all[0].place, all[0].named, all[0].away], [true, 'i', true, false]);
+    expect([all[1].snoozedAt, all[1].until, all[1].snoozed, all[1].named], [5, 9, true, false]);
+    // What was there goes back as it came.
+    final before = Before.decode((answer(49)! as List<Object?>).single! as Json);
+    expect(Arranged.decode(before.was).aside, 5);
+    expect(Arranged.decode(before.was).why, 'after 14 days');
+    expect(before.encode(), (answer(49)! as List<Object?>).single);
+    expect((answer(51)! as Json)['days'], 14);
+    final waits = Waits.decode((answer(50)! as List<Object?>).single! as Json);
+    expect([waits.snoozed, waits.need, waits.session], [true, Need.asks, 's_3']);
   });
 
   test('every field arrives', () {

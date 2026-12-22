@@ -82,8 +82,16 @@ class AxPopoverState extends State<AxPopover> with WidgetsBindingObserver {
     }
   }
 
+  /// The panel this one's anchor is in, and how many of its own have opened theirs: what is
+  /// pressed in those is not outside it.
+  AxPopoverState? _in;
+  int _inner = 0;
+
   void toggle() => _ctl.isShowing ? close() : open();
   void open() {
+    if (_ctl.isShowing) return;
+    _in = context.findAncestorStateOfType<AxPopoverState>();
+    _in?._inner++;
     final box = context.findRenderObject()! as RenderBox;
     final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
     _at = box.localToGlobal(Offset.zero, ancestor: overlay) & box.size;
@@ -100,14 +108,21 @@ class AxPopoverState extends State<AxPopover> with WidgetsBindingObserver {
 
   void close() {
     if (!_ctl.isShowing) return;
+    _leave();
     setState(_ctl.hide);
     _back?.requestFocus();
+  }
+
+  void _leave() {
+    _in?._inner--;
+    _in = null;
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _scrolled?.removeListener(_moved);
+    _leave();
     _scope.dispose();
     super.dispose();
   }
@@ -121,7 +136,7 @@ class AxPopoverState extends State<AxPopover> with WidgetsBindingObserver {
         delegate: _Place(_at, _side, end: widget.alignEnd),
         child: TapRegion(
           groupId: this,
-          onTapOutside: (_) => close(),
+          onTapOutside: (_) => _inner > 0 ? null : close(),
           child: CallbackShortcuts(
             bindings: {const SingleActivator(LogicalKeyboardKey.escape): close},
             child: FocusScope(

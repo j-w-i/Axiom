@@ -646,7 +646,8 @@ mod tests {
     async fn a_session_the_journal_refuses_ends_and_says_why() {
         let b = Bench::new(1 << 20).await;
         // Another writer takes the next number.
-        let e = Event { seq: 2, at: 1, body: Body::SessionTitled { title: "u".into() } };
+        let e =
+            Event { seq: 2, at: 1, body: Body::SessionTitled { title: "u".into(), person: false } };
         Journal::open(&b.path).unwrap().append(&b.a.id, &[e]).unwrap();
         let faults = b.a.faults.clone();
         let (tx, rx) = mpsc::channel(4);

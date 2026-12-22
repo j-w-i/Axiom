@@ -1,6 +1,8 @@
 // A test's helpers fail the test.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::slice::from_ref;
+
 use axiom_journal::{Error, Journal, Reader};
 use axiom_proto::*;
 use proptest::prelude::*;
@@ -690,7 +692,7 @@ fn schema_4_is_brought_forward() {
     // A turn of the conversation of an agent of Axiom's own loop, as there were before 0023.
     c.execute_batch(
         "insert into message(session, agent, n, body) values('s', 'a', 0, 'm');
-         drop table cut; pragma user_version=4;",
+         drop table cut; drop table arranged; pragma user_version=4;",
     )
     .unwrap();
     drop(c);
@@ -818,12 +820,15 @@ fn the_last_events_with_some_words_are_found() {
     let mut j = Journal::open(&p).unwrap();
     let s = SessionId::new();
     j.create(&s, "t", None, 1).unwrap();
-    let title =
-        |seq, t: &str| Event { seq, at: seq, body: Body::SessionTitled { title: t.into() } };
+    let title = |seq, t: &str| Event {
+        seq,
+        at: seq,
+        body: Body::SessionTitled { title: t.into(), person: false },
+    };
     j.append(&s, &[title(2, "red 100%"), title(3, "blue"), title(4, "red_")]).unwrap();
     let r = Reader::open(&p).unwrap();
     let found = |words: &str, among| r.last_with(&s, words, among, 1000).unwrap();
-    let is = |t: &str| Body::SessionTitled { title: t.into() };
+    let is = |t: &str| Body::SessionTitled { title: t.into(), person: false };
     assert_eq!(found("red", 10), [is("red_"), is("red 100%")], "the last first");
     assert_eq!(found("red", 2), [is("red_")], "of the last two");
     assert_eq!(found("100%", 10), [is("red 100%")], "as they are, not as a pattern");
@@ -885,7 +890,8 @@ fn a_session_comes_whole_or_not_at_all() {
         at,
         body: Body::SessionCreated { title: "T".into(), workspace: Some("/w".into()) },
     };
-    let titled = |seq| Event { seq, at: 20, body: Body::SessionTitled { title: "U".into() } };
+    let titled =
+        |seq| Event { seq, at: 20, body: Body::SessionTitled { title: "U".into(), person: false } };
     // A number is missing: nothing of it is there, and it can come again.
     assert!(j.bring(&id, &[first(10), titled(3)], &a, "{}").is_err());
     assert_eq!(j.session(&id).unwrap(), None);
@@ -897,4 +903,177 @@ fn a_session_comes_whole_or_not_at_all() {
     assert!(!j.bring(&id, &[first(99)], &a, "other").unwrap());
     assert_eq!(j.session(&id).unwrap().unwrap(), s);
     assert_eq!(j.read(&id, 0, usize::MAX).unwrap().len(), 2);
+}
+
+/// From 5, in which nothing was kept of how a person arranges their sessions.
+#[test]
+fn schema_5_is_brought_forward() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("j.db");
+    let s = SessionId("s".into());
+    Journal::open(&p).unwrap().create(&s, "t", None, 1).unwrap();
+    let c = rusqlite::Connection::open(&p).unwrap();
+    c.execute_batch(
+        "insert into cut(session, agent, item, n, kept) values('s', 'a', 'i', 1, 1);
+         drop table arranged; pragma user_version=5;",
+    )
+    .unwrap();
+    drop(c);
+    for _ in 0..2 {
+        let j = Journal::open(&p).unwrap();
+        assert_eq!(j.session(&s).unwrap().unwrap().arranged, Arranged::default());
+        let c = rusqlite::Connection::open(&p).unwrap();
+        let one = |q: &str| c.query_row(q, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(one("select count(*) from cut"), 1, "what was there is there");
+        assert_eq!(one("pragma user_version"), 6);
+    }
+}
+
+fn arranged(j: &Journal, s: &SessionId) -> Arranged {
+    j.session(s).unwrap().unwrap().arranged
+}
+fn place(after: Option<&SessionId>) -> Arrange {
+    Arrange::Place { after: after.cloned() }
+}
+
+#[test]
+fn a_title_is_no_work() {
+    let mut j = Journal::in_memory().unwrap();
+    let s = SessionId::new();
+    j.create(&s, "t", None, 10).unwrap();
+    let titled = |seq, at, person| Event {
+        seq,
+        at,
+        body: Body::SessionTitled { title: format!("t{seq}"), person },
+    };
+    j.append(&s, &[titled(2, 20, true)]).unwrap();
+    let i = j.session(&s).unwrap().unwrap();
+    assert_eq!((i.title.as_str(), i.last_seq, i.updated), ("t2", 2, 10));
+    assert_eq!(i.arranged.titled_by.as_deref(), Some(PERSON));
+    // With something else, it is as old as that.
+    let state = Body::AgentState { agent: AgentId::new(), state: AgentState::Done };
+    j.append(&s, &[Event { seq: 3, at: 30, body: state }, titled(4, 40, false)]).unwrap();
+    let i = j.session(&s).unwrap().unwrap();
+    assert_eq!((i.last_seq, i.updated, i.arranged), (4, 30, Arranged::default()));
+}
+
+#[test]
+fn sessions_are_arranged_and_put_back() {
+    let mut j = Journal::in_memory().unwrap();
+    let ids: Vec<SessionId> = (0..3).map(|_| SessionId::new()).collect();
+    for s in &ids {
+        j.create(s, "t", None, 10).unwrap();
+    }
+    let [a, b, c] = &ids[..] else { panic!() };
+    let order = |j: &Journal| {
+        let mut all: Vec<_> = j.sessions(9, 0).unwrap();
+        all.retain(|s| s.arranged.pinned);
+        all.sort_by(|x, y| x.arranged.place.cmp(&y.arranged.place));
+        all.into_iter().map(|s| s.id).collect::<Vec<_>>()
+    };
+    let was = j.arrange(&ids, &Arrange::Pin {}, 50).unwrap();
+    assert!(was.iter().all(|w| w.was == Arranged::default() && w.revision == 1), "{was:?}");
+    assert_eq!(order(&j), ids);
+    let moved = j.arrange(from_ref(c), &place(None), 51).unwrap();
+    assert_eq!(order(&j), [c.clone(), a.clone(), b.clone()]);
+    j.arrange(from_ref(c), &place(Some(a)), 52).unwrap();
+    assert_eq!(order(&j), [a.clone(), c.clone(), b.clone()]);
+    // It was moved again since: what came before that is not put back.
+    let r = j.arrange(&[], &Arrange::Restore { before: moved }, 53);
+    assert!(matches!(r, Err(Error::Refused(_))), "{r:?}");
+
+    let aside = j.arrange(&[a.clone(), b.clone()], &Arrange::Aside {}, 60).unwrap();
+    assert_eq!((arranged(&j, a).aside, arranged(&j, a).pinned), (Some(60), true));
+    // One or the other.
+    j.arrange(from_ref(b), &Arrange::Snooze { until: Some(99) }, 61).unwrap();
+    let is = arranged(&j, b);
+    assert_eq!((is.aside, is.snoozed_at, is.snoozed_until), (None, Some(61), Some(99)));
+    // Neither is put back when one of them cannot be.
+    assert!(j.arrange(&[], &Arrange::Restore { before: aside.clone() }, 62).is_err());
+    assert_eq!(arranged(&j, a).aside, Some(60));
+    // A title that came between is kept, and is in nobody's way.
+    let named = Body::SessionTitled { title: "n".into(), person: true };
+    j.append(a, &[Event { seq: 2, at: 63, body: named }]).unwrap();
+    let again = j.arrange(&[], &Arrange::Restore { before: aside[..1].to_vec() }, 64).unwrap();
+    assert_eq!(again[0].was.aside, Some(60));
+    let is = arranged(&j, a);
+    assert_eq!((is.aside, is.pinned, is.titled_by.as_deref()), (None, true, Some(PERSON)));
+    j.arrange(from_ref(b), &Arrange::Wake {}, 65).unwrap();
+    assert_eq!(arranged(&j, b).snoozed_at, None);
+    // None of this is work, or history.
+    let i = j.session(b).unwrap().unwrap();
+    assert_eq!((i.updated, i.last_seq), (10, 1));
+
+    let none = SessionId("none".into());
+    let r = j.arrange(&[c.clone(), none], &Arrange::Unpin {}, 66);
+    assert!(matches!(r, Err(Error::NoSession(_))), "{r:?}");
+    assert!(arranged(&j, c).pinned, "all or none");
+    j.arrange(from_ref(c), &Arrange::Unpin {}, 66).unwrap();
+    assert!(j.arrange(from_ref(c), &place(None), 67).is_err());
+    assert!(j.arrange(from_ref(a), &place(Some(c)), 67).is_err());
+    assert_eq!(j.arrange(from_ref(c), &Arrange::Unpin {}, 68).unwrap()[0].revision, 4, "no change");
+}
+
+#[test]
+fn places_are_given_out_anew_and_there_are_so_many() {
+    let mut j = Journal::in_memory().unwrap();
+    let ids: Vec<SessionId> = (0..=MOST_PINNED).map(|_| SessionId::new()).collect();
+    for s in &ids {
+        j.create(s, "t", None, 10).unwrap();
+    }
+    j.arrange(&ids[..MOST_PINNED], &Arrange::Pin {}, 1).unwrap();
+    let r = j.arrange(&ids[MOST_PINNED..], &Arrange::Pin {}, 1);
+    assert!(matches!(r, Err(Error::Refused(_))), "{r:?}");
+    // The second and the third change places for ever, each time between the same two.
+    let mut want = ids[..MOST_PINNED].to_vec();
+    for _ in 0..600 {
+        let third = want.remove(2);
+        want.insert(1, third.clone());
+        j.arrange(&[third], &place(Some(&want[0])), 1).unwrap();
+    }
+    let mut all = j.sessions(100, 0).unwrap();
+    all.retain(|s| s.arranged.pinned);
+    all.sort_by(|x, y| x.arranged.place.cmp(&y.arranged.place));
+    assert_eq!(all.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), want);
+    assert!(all.iter().all(|s| s.arranged.place.as_ref().is_some_and(|p| p.len() <= 64)));
+}
+
+#[test]
+fn what_is_old_is_at_rest_and_in_nobodys_hand() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("j");
+    let mut j = Journal::open(&p).unwrap();
+    let a = AgentId("a".into());
+    let s = |n: &str| SessionId(n.into());
+    let names = [
+        "old", "older", "new", "pinned", "away", "runs", "unseen", "owes", "says", "back", "named",
+    ];
+    for n in names {
+        let at = if n == "new" {
+            90
+        } else if n == "older" {
+            9
+        } else {
+            10
+        };
+        j.create(&s(n), "t", None, at).unwrap();
+    }
+    j.arrange(&[s("pinned")], &Arrange::Pin {}, 11).unwrap();
+    j.aside_by(&[s("away")], "after 7 days", 11).unwrap();
+    assert_eq!(arranged(&j, &s("away")).aside_why.as_deref(), Some("after 7 days"));
+    let run = Body::RunStarted { run: RunId("r".into()), agent: a.clone(), why: None };
+    j.append(&s("runs"), &[Event { seq: 2, at: 11, body: run }]).unwrap();
+    j.put_unseen(&s("unseen"), &a, "failed", "x", 11).unwrap();
+    j.put_owed(&s("owes"), &a, &RunId("r".into()), &a).unwrap();
+    j.put_pending(&s("says"), &a, &ItemId("i".into()), "x").unwrap();
+    // Its person has just had these in hand.
+    j.aside_by(&[s("back")], "after 7 days", 11).unwrap();
+    j.arrange(&[s("back")], &Arrange::Back {}, 80).unwrap();
+    assert_eq!(arranged(&j, &s("back")), Arranged::default());
+    let named = Body::SessionTitled { title: "n".into(), person: true };
+    j.append(&s("named"), &[Event { seq: 2, at: 80, body: named }]).unwrap();
+    let r = Reader::open(&p).unwrap();
+    assert_eq!(r.old(50).unwrap(), [s("older"), s("old")]);
+    assert_eq!(r.old(85).unwrap().len(), 4);
+    assert!(r.old(5).unwrap().is_empty());
 }

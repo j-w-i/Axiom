@@ -405,6 +405,14 @@ class OwnKeys extends InheritedWidget {
     return box != null && box.controller.text.isNotEmpty;
   }
 
+  static BuildContext? get _at => FocusManager.instance.primaryFocus?.context;
+
+  /// Whether what has the keyboard now has keys of its own at all, as a terminal or a page has.
+  static bool get taken => _at?.getInheritedWidgetOfExactType<OwnKeys>() != null;
+
+  /// Or something is being written, which has an undo of its own.
+  static bool get written => taken || _at?.findAncestorStateOfType<EditableTextState>() != null;
+
   @override
   bool updateShouldNotify(OwnKeys old) => false;
 }

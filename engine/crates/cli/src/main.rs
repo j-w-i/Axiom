@@ -28,6 +28,7 @@ const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for eac
   axiom plans                                   how much of each account's plan is used
   axiom waiting                                 what waits for a person
   axiom new TITLE [WORKSPACE]
+  axiom title SESSION [TITLE]                   without one, it has its first name again
   axiom replay SESSION SCRIPT [SPEED]
   axiom follow SESSION
   axiom connections
@@ -190,6 +191,14 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
         ["new", title, w] => {
             let w = std::fs::canonicalize(w).map_err(|e| format!("{w}: {e}"))?;
             Call::SessionCreate { title: title.into(), workspace: Some(w.display().to_string()) }
+        }
+        ["title", s] => Call::SessionTitle { session: SessionId(s.into()), title: String::new() },
+        ["title", s, title] => {
+            // No words are not the same as none said.
+            if title.trim().is_empty() {
+                return Err("a title has words".into());
+            }
+            Call::SessionTitle { session: SessionId(s.into()), title: title.into() }
         }
         ["replay", s, path, ref rest @ ..] => Call::ReplayStart {
             session: SessionId(s.into()),

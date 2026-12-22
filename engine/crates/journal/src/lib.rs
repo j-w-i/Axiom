@@ -6,10 +6,12 @@
 use std::{path::Path, time::Duration};
 
 use axiom_proto::{
-    AgentId, AgentState, Body, Event, ItemId, ItemKind, Outcome, QuestionId, RequestId, RunId,
-    SessionId, SessionInfo, limits, questions,
+    AgentId, AgentState, Arranged, Body, Event, ItemId, ItemKind, Outcome, QuestionId, RequestId,
+    RunId, SessionId, SessionInfo, limits, questions,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+
+mod arranged;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -25,6 +27,9 @@ pub enum Error {
     Damaged(String),
     #[error("no such session")]
     NoSession(SessionId),
+    /// It can be written, and is not to be: why, in words.
+    #[error("{0}")]
+    Refused(String),
     #[error("{0}")]
     Unavailable(String),
 }
@@ -48,7 +53,7 @@ impl Error {
     }
 }
 
-const SCHEMA: i64 = 5;
+const SCHEMA: i64 = 6;
 /// How long opening waits for another process.
 const OPENING: Duration = Duration::from_secs(1);
 /// How long a read does. It needs to only while another process recovers the file.
@@ -230,7 +235,12 @@ impl Journal {
             if v < 4 {
                 tx.execute_batch(OWED_TABLES)?;
             }
-            tx.execute_batch(CUT_TABLE)?;
+            if v < 5 {
+                tx.execute_batch(CUT_TABLE)?;
+            }
+            if v < 6 {
+                tx.execute_batch(arranged::TABLE)?;
+            }
             tx.pragma_update(None, "user_version", SCHEMA)?;
             tx.commit()?;
         }
@@ -386,9 +396,10 @@ impl Journal {
                     Body::ItemEnded { item, .. } => {
                         tx.prepare_cached(FOLD)?.execute(params![id.0, item.0])?;
                     }
-                    Body::SessionTitled { title } => {
+                    Body::SessionTitled { title, person } => {
                         tx.prepare_cached("update session set title=? where id=?")?
                             .execute(params![title, id.0])?;
+                        arranged::titled(&tx, id, person.then_some(axiom_proto::PERSON), e.at)?;
                     }
                     _ => {}
                 }
@@ -401,8 +412,12 @@ impl Journal {
                     serde_json::to_string(&e.body)?
                 ])?;
             }
-            tx.prepare_cached("update session set last_seq=?, updated=? where id=?")?
-                .execute(params![as_i64(last.seq), as_i64(last.at), id.0])?;
+            // A session is not worked in by being called something else.
+            let worked = events.iter().rfind(|e| !matches!(e.body, Body::SessionTitled { .. }));
+            tx.prepare_cached(
+                "update session set last_seq=?, updated=coalesce(?, updated) where id=?",
+            )?
+            .execute(params![as_i64(last.seq), worked.map(|e| as_i64(e.at)), id.0])?;
         }
         tx.commit()?;
         Ok(())
@@ -879,6 +894,37 @@ impl Reader {
             self.db.prepare_cached("select body from finished where session=? and agent=?")?;
         Ok(q.query_row(params![id.0, agent.0], |r| r.get(0)).optional()?)
     }
+    /// The sessions that are set aside or snoozed.
+    pub fn away(&self) -> Result<Vec<(SessionId, Arranged)>> {
+        arranged::away(&self.db)
+    }
+    /// What every agent of a session came to last.
+    pub fn all_finished(&self, id: &SessionId) -> Result<Vec<(AgentId, String)>> {
+        let mut q = self.db.prepare_cached("select agent, body from finished where session=?")?;
+        let rows = q.query_map([&id.0], |r| Ok((AgentId(r.get(0)?), r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+    /// When a run ended. Looked for from the end, where it mostly is.
+    pub fn ended(&self, id: &SessionId, run: &RunId) -> Result<Option<u64>> {
+        let mut q = self
+            .db
+            .prepare_cached("select at, body from event where session=? order by seq desc")?;
+        let mut rows = q.query([&id.0])?;
+        while let Some(r) = rows.next()? {
+            let body = r.get_ref(1)?.as_str().unwrap_or_default();
+            // Most are something else, and need not be read for that.
+            if body.contains("\"run.ended\"")
+                && matches!(decode(body), Some(Body::RunEnded { run: r, .. }) if r == *run)
+            {
+                return Ok(Some(as_u64(r.get(0)?)));
+            }
+        }
+        Ok(None)
+    }
+    /// Sessions at rest that nobody has worked in or had in hand since then, the oldest first.
+    pub fn old(&self, since: u64) -> Result<Vec<SessionId>> {
+        arranged::old(&self.db, since)
+    }
     /// The audit record after `after`, at most `most` entries.
     pub fn audit(&self, after: u64, most: u32) -> Result<Vec<String>> {
         let mut q =
@@ -1086,18 +1132,23 @@ fn text_so_far(db: &Connection, id: &SessionId, item: &str) -> Result<String> {
     Ok(text)
 }
 
-const INFO: &str = "select id, title, workspace, created, updated, last_seq,
-    exists(select 1 from open where session=session.id and kind=2) from session";
+fn infos(rest: &str) -> String {
+    format!(
+        "select id, title, workspace, created, updated, last_seq,
+           exists(select 1 from open where session=session.id and kind=2), {}
+         from session left join arranged a on a.session=session.id {rest}",
+        arranged::COLUMNS
+    )
+}
 
 fn sessions(db: &Connection, limit: u32, offset: u32) -> Result<Vec<SessionInfo>> {
-    let mut q =
-        db.prepare_cached(&format!("{INFO} order by updated desc, id desc limit ? offset ?"))?;
+    let mut q = db.prepare_cached(&infos("order by updated desc, id desc limit ? offset ?"))?;
     let rows = q.query_map([limit, offset], info)?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
 fn session(db: &Connection, id: &SessionId) -> Result<Option<SessionInfo>> {
-    let mut q = db.prepare_cached(&format!("{INFO} where id=?"))?;
+    let mut q = db.prepare_cached(&infos("where id=?"))?;
     Ok(q.query_row([&id.0], info).optional()?)
 }
 
@@ -1110,6 +1161,7 @@ fn info(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionInfo> {
         updated: as_u64(r.get(4)?),
         last_seq: as_u64(r.get(5)?),
         running: r.get(6)?,
+        arranged: arranged::from_row(r, 7)?,
     };
     limits::clip(&mut i.title, limits::TITLE);
     if let Some(w) = &mut i.workspace {
@@ -1216,7 +1268,7 @@ mod tests {
             key: None,
         };
         vec![
-            (Body::SessionTitled { title: "t".into() }, Intent),
+            (Body::SessionTitled { title: "t".into(), person: false }, Intent),
             (
                 Body::AgentAdded {
                     agent: a.clone(),
@@ -1333,7 +1385,11 @@ mod tests {
         let state = AgentState::Done;
         let quiet = Body::AgentState { agent: AgentId::new(), state };
         let one = [Event { seq: seq + 1, at: 1, body: quiet }];
-        let two = [Event { seq: 2, at: 1, body: Body::SessionTitled { title: "t".into() } }];
+        let two = [Event {
+            seq: 2,
+            at: 1,
+            body: Body::SessionTitled { title: "t".into(), person: false },
+        }];
         j.append_group(&[(&a, &one), (&b, &two)]).unwrap();
         assert_eq!(j.synced, [2]);
     }
@@ -1347,7 +1403,13 @@ mod tests {
             j.create(s, "t", None, 1).unwrap();
         }
         j.db.pragma_update(None, "max_page_count", 30).unwrap();
-        let t = |n| [Event { seq: 2, at: 1, body: Body::SessionTitled { title: "x".repeat(n) } }];
+        let t = |n| {
+            [Event {
+                seq: 2,
+                at: 1,
+                body: Body::SessionTitled { title: "x".repeat(n), person: false },
+            }]
+        };
         let (small, big) = (t(10), t(400_000));
         let r = j.append_group(&[(&ids[0], &small), (&ids[1], &big), (&ids[2], &small)]);
         assert!(r.is_err(), "{r:?}");
@@ -1434,7 +1496,11 @@ mod tests {
         j.create(&s, "t", None, 1).unwrap();
         let other = Connection::open(&p).unwrap();
         other.execute_batch("begin immediate").unwrap();
-        let e = [Event { seq: 2, at: 1, body: Body::SessionTitled { title: "u".into() } }];
+        let e = [Event {
+            seq: 2,
+            at: 1,
+            body: Body::SessionTitled { title: "u".into(), person: false },
+        }];
         let r = j.append(&s, &e);
         assert!(matches!(&r, Err(e) if e.transient() && e.busy()), "{r:?}");
         other.execute_batch("rollback").unwrap();

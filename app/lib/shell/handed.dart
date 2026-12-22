@@ -7,7 +7,7 @@ import '../transcript/safe_text.dart';
 import '../ui/controls.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
-import 'shell.dart' show folderName;
+import 'sessions.dart' show folderName;
 
 /// What was handed in for a box from outside (`axiom open --prompt`). A program could have done
 /// that: it is said for as long as the words stand there, nothing of its person's is replaced, and

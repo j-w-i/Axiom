@@ -6,6 +6,7 @@
 //! - the listener is local, owned by one user, and needs a token (SI-20); there is no other.
 
 mod agents;
+mod arranged;
 pub mod awake;
 mod catalogue;
 mod changes;
@@ -49,6 +50,7 @@ mod transcripts;
 pub mod vault;
 mod waiting;
 
+pub use arranged::Now;
 pub use quota::until;
 pub use schedules::{Clock, SystemClock};
 pub use server::{Config, Host, HostError};

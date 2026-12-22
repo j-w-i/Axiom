@@ -37,6 +37,7 @@ class SettingsPage extends StatelessWidget {
     this.plans,
     this.notices,
     this.awake,
+    this.sessions,
   });
 
   /// Shows what starts at a time; null without a host.
@@ -47,6 +48,9 @@ class SettingsPage extends StatelessWidget {
 
   /// Whether the computer is kept awake; null without a host.
   final Widget? awake;
+
+  /// When sessions are set aside by themselves; null without a host.
+  final Widget? sessions;
 
   /// What the system shows outside the window; null: nothing of this window's.
   final Notices? notices;
@@ -224,6 +228,12 @@ class SettingsPage extends StatelessWidget {
               AxButton(label: 'Open', onPressed: f),
             ),
         ]),
+      ],
+      if (sessions case final s?) ...[
+        const SizedBox(height: 24),
+        Semantics(header: true, child: Text('Sessions', style: t.type.title)),
+        const SizedBox(height: 12),
+        Card([s]),
       ],
       const SizedBox(height: 24),
       ?plans,

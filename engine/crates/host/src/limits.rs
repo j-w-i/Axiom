@@ -75,6 +75,7 @@ pub fn kept() -> Vec<Limit> {
             Unit::Count,
         ),
         n(a, "Runs at once, in all sessions", server::RUNS),
+        n(s, "Pinned sessions", axiom_proto::MOST_PINNED),
         n(s, "Messages that wait for an agent at work", agents::INBOX),
         bytes(s, "One message to an agent", wire::TEXT as u64),
         bytes(s, "One message from an agent to another", peers::TEXT as u64),
