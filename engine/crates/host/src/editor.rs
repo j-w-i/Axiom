@@ -210,7 +210,7 @@ fn arguments(how: Line, file: &Place, line: Option<u32>) -> Vec<String> {
     }
 }
 
-fn start(
+pub fn start(
     program: Place,
     args: Vec<String>,
     env: Env,

@@ -8,6 +8,7 @@ mod copies;
 mod delegated;
 mod files;
 mod host;
+mod links;
 mod live;
 mod peers;
 mod repos;

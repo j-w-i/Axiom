@@ -1513,6 +1513,11 @@ pub enum Call {
         agent: Option<AgentId>,
         path: String,
     },
+    /// Opens an address in the person's browser: `http` and `https` only, after they were shown all
+    /// of it and pressed for it. Only a client with a window may say so. Answers with the `host`
+    /// that is asked, as browsers spell it.
+    #[serde(rename = "link.open")]
+    LinkOpen { session: SessionId, url: String },
     /// The person's editors that were found: an array of [`EditorInfo`].
     #[serde(rename = "editor.list")]
     Editors {},

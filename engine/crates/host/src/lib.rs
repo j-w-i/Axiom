@@ -18,6 +18,7 @@ mod faults;
 mod files;
 mod folders;
 mod limits;
+mod links;
 mod log;
 pub mod mcp;
 mod net;

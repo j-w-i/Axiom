@@ -27,7 +27,7 @@ use crate::{
     connections::{Connections, MemoryVault, Vault},
     copies,
     faults::{Access, Faults},
-    files, log,
+    files, links, log,
     net::{self, Boxed, Listener},
     outbox::{Follower, Outbox},
     paths::{Lock, Paths, Same, private_dir, private_file},
@@ -149,6 +149,7 @@ pub(crate) struct State {
     /// What writes short texts (decision 0023).
     texts: Arc<Texts>,
     folders: crate::folders::Folders,
+    pub(crate) links: crate::links::Links,
     #[cfg(unix)]
     terminals: crate::terminals::Terminals,
 }
@@ -341,6 +342,7 @@ impl Host {
             open: watch::Sender::new(String::new()),
             folders: crate::folders::Folders::open(&p.data.join("folders.json"))?,
             texts: Arc::new(Texts::open(&p.data.join("texts.json"))?),
+            links: crate::links::Links::default(),
             #[cfg(unix)]
             terminals: crate::terminals::Terminals::default(),
             cfg,
@@ -719,6 +721,7 @@ async fn requests(st: &Arc<State>, mut r: Reading, out: &Arc<Outbox>, stranger: 
     // The place this connection takes: a stranger's, until it shows the token.
     let mut stranger = Some(stranger);
     let mut _place = None;
+    let mut has_window = false;
     // An installed program's: nothing is opened for it but its own tool, and that ends with it.
     let mut peer: Option<String> = None;
     let mut asked = JoinSet::new();
@@ -819,6 +822,7 @@ async fn requests(st: &Arc<State>, mut r: Reading, out: &Arc<Outbox>, stranger: 
                         let version = env!("CARGO_PKG_VERSION");
                         out.answer(req.id, Ok(json!({ "protocol": PROTOCOL, "version": version })));
                         tokio::spawn(tells(st.waiting.watch(), out.clone()));
+                        has_window = window;
                         if window {
                             tokio::spawn(opens(st.open.subscribe(), out.clone()));
                         }
@@ -849,6 +853,14 @@ async fn requests(st: &Arc<State>, mut r: Reading, out: &Arc<Outbox>, stranger: 
                     out.unfollow(&session);
                     following.remove(&session);
                     out.answer(req.id, Ok(json!({})));
+                }
+                // Who asks is part of the question.
+                (true, Call::LinkOpen { session, url }) => {
+                    let opened = r.during(links::open(st, session, url, has_window)).await;
+                    match opened {
+                        Some(answer) => out.answer(req.id, answer),
+                        None => return,
+                    }
                 }
                 (true, call) if slow(&call) || copies_first(st, &call).await => {
                     match many.clone().try_acquire_owned() {
@@ -1192,7 +1204,7 @@ pub(crate) async fn remote_env(st: &Arc<State>) -> Result<changes::Outside, Wire
 }
 
 /// Done off the runtime's threads.
-async fn off<T: Send + 'static>(
+pub(crate) async fn off<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, WireError> + Send + 'static,
 ) -> Result<T, WireError> {
     tokio::task::spawn_blocking(f).await.map_err(|e| internal(e.to_string()))?
@@ -2031,6 +2043,8 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             off(move || w.reveal(&file)).await?;
             Ok(json!({}))
         }
+        // Answered where it is known who asks.
+        Call::LinkOpen { .. } => Err(agents::bad("a link is opened from Axiom's window only")),
         Call::Editors {} => {
             let written = st.agents.written(&st.store).await?;
             let w = st.agents.editors(written)?;
