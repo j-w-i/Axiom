@@ -6,7 +6,9 @@ use std::{
 };
 
 use axiom_journal::{Error, Journal, Reader, Result};
-use axiom_proto::{AgentId, Event, ItemId, RunId, SessionId, SessionInfo, limits};
+use axiom_proto::{
+    AgentId, Arrange, Arranged, Before, Event, ItemId, RunId, SessionId, SessionInfo, limits,
+};
 use tokio::sync::{mpsc, oneshot};
 
 /// An append waits with others and shares their commit.
@@ -123,6 +125,25 @@ impl Store {
     }
     pub async fn session(&self, id: SessionId) -> Result<Option<SessionInfo>> {
         self.read_with(move |r| r.session(&id)).await
+    }
+    /// How each was before, and how it is now.
+    #[allow(clippy::type_complexity)]
+    pub async fn arrange(
+        &self,
+        ids: Vec<SessionId>,
+        act: Arrange,
+        at: u64,
+    ) -> Result<(Vec<Before>, Vec<(SessionId, Arranged)>)> {
+        self.write(move |j| {
+            let before = j.arrange(&ids, &act, at)?;
+            let mut now = Vec::with_capacity(before.len());
+            for b in &before {
+                let s = j.session(&b.session)?;
+                now.push((b.session.clone(), s.map(|s| s.arranged).unwrap_or_default()));
+            }
+            Ok((before, now))
+        })
+        .await
     }
     pub async fn put_agent(&self, id: SessionId, agent: AgentId, setup: String) -> Result<()> {
         self.write(move |j| j.put_agent(&id, &agent, &setup)).await
@@ -321,7 +342,7 @@ mod tests {
     use super::*;
 
     fn titled(seq: u64) -> Vec<Event> {
-        vec![Event { seq, at: 1, body: Body::SessionTitled { title: "x".into() } }]
+        vec![Event { seq, at: 1, body: Body::SessionTitled { title: "x".into(), person: false } }]
     }
     fn job(id: &SessionId, events: Vec<Event>) -> (Append, oneshot::Receiver<Result<()>>) {
         let (done, rx) = oneshot::channel();

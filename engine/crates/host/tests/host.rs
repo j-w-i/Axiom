@@ -165,7 +165,7 @@ async fn following_from_the_future_is_answered_with_a_resync() {
     let mut c = f.client().await;
     let s = session(&mut c).await;
     c.call(Call::Follow { session: s, after: 999 }).await.unwrap();
-    let m = c.next_within(LONG).await.unwrap().unwrap();
+    let m = next_of(&mut c, LONG).await.unwrap();
     assert!(matches!(m, Message::Resync { resync: 0, .. }), "{m:?}");
 }
 
@@ -179,7 +179,7 @@ async fn an_unfollowed_session_is_quiet() {
     c.call(Call::Unfollow { session: s.clone() }).await.unwrap();
     c.queue.clear();
     replay(&mut c, &s, &f.talker(50, 0), 0.0).await;
-    let m = c.next_within(Duration::from_millis(200)).await.unwrap();
+    let m = next_of(&mut c, Duration::from_millis(200)).await;
     assert_eq!(m, None);
 }
 

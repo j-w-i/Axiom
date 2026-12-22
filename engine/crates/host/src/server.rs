@@ -23,6 +23,7 @@ use tokio::{
 
 use crate::{
     agents::{self, Agents, Apart, Finished, Holder, Setup, Spoken, Switch, Told},
+    arranged::{self, Arranging, Clock},
     catalogue, changes,
     connections::{Connections, MemoryVault, Vault},
     copies,
@@ -80,6 +81,9 @@ pub struct Config {
     pub vault: Arc<dyn Vault>,
     /// The shell a person's terminals run; `None`: theirs, as `SHELL` says, if it is the system's.
     pub shell: Option<PathBuf>,
+    /// What says when a snoozed session is back, and how often it is asked at least.
+    pub clock: Clock,
+    pub snooze_look: Duration,
 }
 impl Config {
     pub fn new(paths: Paths) -> Self {
@@ -97,6 +101,8 @@ impl Config {
             bridge: None,
             vault: Arc::new(MemoryVault::default()),
             shell: None,
+            clock: Arc::new(now_ms),
+            snooze_look: Duration::from_secs(60),
         }
     }
 }
@@ -127,6 +133,7 @@ struct State {
     store: Store,
     faults: Arc<Faults>,
     waiting: Arc<Waiting>,
+    arranging: Arc<Arranging>,
     /// What the check after an unclean end found wrong with the journal's file.
     damaged: OnceLock<String>,
     sessions: Mutex<HashMap<SessionId, Arc<Slot>>>,
@@ -271,6 +278,7 @@ impl Live {
 impl Drop for Live {
     fn drop(&mut self) {
         self.st.runs().live.remove(&self.run);
+        self.st.arranging.told();
         self.st.changed.notify_waiters();
     }
 }
@@ -304,7 +312,9 @@ impl Host {
         }
         let token = token()?;
         let waiting = Arc::new(Waiting::default());
-        waiting.load(axiom_journal::Reader::open(&p.journal())?.unseen()?);
+        let kept = Reader::open(&p.journal())?;
+        waiting.load(kept.unseen()?);
+        let away = kept.away()?;
         let listener = Listener::bind(p)?;
         private_file(&p.endpoint_file(), listener.path())?;
         private_file(&p.token(), &token)?;
@@ -319,9 +329,12 @@ impl Host {
             cfg.bridge.clone(),
             listener.path(),
         );
+        let store = Store::start(journal, &p.journal())?;
+        let (clock, look) = (cfg.clock.clone(), cfg.snooze_look);
         let st = Arc::new(State {
             agents: Arc::new(agents),
-            store: Store::start(journal, &p.journal())?,
+            arranging: Arc::new(Arranging::new(store.clone(), waiting.clone(), clock, look, away)),
+            store,
             token,
             faults: Arc::new(faults),
             waiting,
@@ -394,6 +407,7 @@ impl Host {
         look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let (mut lost, mut failed) = (None, 0u32);
         tokio::pin!(stop);
+        let keeper = tokio::spawn(st.arranging.clone().keep());
         {
             let idle = idle(&st);
             tokio::pin!(idle);
@@ -430,6 +444,7 @@ impl Host {
                 }
             }
         }
+        keeper.abort();
         st.close(true);
         for (_, c) in st.runs().live.values() {
             let _ = c.send(true);
@@ -815,6 +830,7 @@ async fn requests(st: &Arc<State>, mut r: Reading, out: &Arc<Outbox>, stranger: 
                         let version = env!("CARGO_PKG_VERSION");
                         out.answer(req.id, Ok(json!({ "protocol": PROTOCOL, "version": version })));
                         tokio::spawn(tells(st.waiting.watch(), out.clone()));
+                        tokio::spawn(lists(st.arranging.watch(), out.clone()));
                         if window {
                             tokio::spawn(opens(st.open.subscribe(), out.clone()));
                         }
@@ -882,6 +898,29 @@ async fn tells(mut waiting: watch::Receiver<usize>, out: Arc<Outbox>) {
         let n = *waiting.borrow_and_update();
         if !out.tell(&Message::Waiting { waiting: n }) {
             return;
+        }
+    }
+}
+
+/// Clients are told at most this often that the list of sessions is another.
+const LISTS: Duration = Duration::from_millis(250);
+
+/// The list of sessions is another: told at once, and what follows closely with the next.
+async fn lists(mut changed: watch::Receiver<u64>, out: Arc<Outbox>) {
+    loop {
+        tokio::select! {
+            c = changed.changed() => if c.is_err() || !out.room().await {
+                return;
+            },
+            () = out.closed() => return,
+        }
+        let sessions = *changed.borrow_and_update();
+        if !out.tell(&Message::Sessions { sessions }) {
+            return;
+        }
+        tokio::select! {
+            () = tokio::time::sleep(LISTS) => {}
+            () = out.closed() => return,
         }
     }
 }
@@ -1238,6 +1277,7 @@ async fn prompt(
     told: Option<Told>,
 ) -> Result<Value, WireError> {
     let slot = st.agents.slot(&session, &agent);
+    let (id, by_person) = (session.clone(), told.is_none());
     // As it is told, and as it is shown: by whom.
     let (by, shown) = match &told {
         Some(t) => (t.by.clone(), Some((t.by.clone(), t.text.clone()))),
@@ -1261,6 +1301,9 @@ async fn prompt(
                 .await
                 .map_err(|e| internal(e.to_string()))?;
             let answer = json!({ "run": ear.tell(text, item, chain), "queued": true });
+            if by_person {
+                st.arranging.spoken(&id).await;
+            }
             if let Some(k) = key {
                 slot.remember(k, answer.clone());
             }
@@ -1274,6 +1317,10 @@ async fn prompt(
     let chain = told.map(|t| t.chain).unwrap_or_default();
     let word = Word { text, item: None, shown, chain: None };
     let run = start(st, session, agent, turnstile, Opening::Said { word, key, chain }).await?;
+    if by_person {
+        // It runs by now, so that nobody sets it aside after this.
+        st.arranging.spoken(&id).await;
+    }
     Ok(json!({ "run": run, "queued": false }))
 }
 
@@ -1515,6 +1562,7 @@ async fn start(
             }
         };
         let _ = told.send(Ok(()));
+        st.arranging.told();
         let (mut run, mut cancel, mut live) = (run, cancel, live);
         let mut runs = Vec::new();
         let (mut outcome, mut error, mut text);
@@ -1711,7 +1759,18 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                 .create(id.clone(), title, workspace, now_ms())
                 .await
                 .map_err(|e| internal(e.to_string()))?;
+            st.arranging.told();
             Ok(json!({ "session": id }))
+        }
+        Call::SessionTitle { session, title } => {
+            let titled = arranged::titled(&st.store, &session, title).await?;
+            said(st, &session, vec![Say::Event(titled)]).await?;
+            st.arranging.told();
+            Ok(json!({}))
+        }
+        Call::SessionArrange { sessions, act } => {
+            let live = |id: &SessionId| st.runs().live.values().any(|(s, _)| s == id);
+            value(st.arranging.arrange(sessions, act, live).await?)
         }
         Call::ReplayStart { session, path, speed } => {
             if !speed.is_finite() || speed < 0.0 {
@@ -1729,6 +1788,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                 match replay::start(s, script, speed, r, a).await {
                     Ok(p) => {
                         let _ = told.send(Ok(()));
+                        st.arranging.told();
                         // Refused, the session has no more to say; the journal has what it said.
                         let _ = p.play(cancel).await;
                     }
@@ -1773,6 +1833,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                     let agents = stored(st, &w.session).await.unwrap_or_default();
                     known.insert(w.session.clone(), (title, agents));
                 }
+                w.snoozed = st.arranging.snoozed(&w.session);
                 if let Some((title, agents)) = known.get(&w.session) {
                     w.title.clone_from(title);
                     let setup = agents.iter().find(|a| a.0 == w.agent);

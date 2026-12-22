@@ -22,6 +22,12 @@ struct One {
     at: u64,
 }
 
+/// See [`Waiting::raised`].
+pub struct Raised {
+    pub asked: Option<u64>,
+    pub failed: Option<u64>,
+}
+
 pub struct Waiting {
     /// By when they were asked.
     all: Mutex<BTreeMap<(u64, RequestId), One>>,
@@ -121,6 +127,16 @@ impl Waiting {
         }
     }
 
+    /// When a session last asked something that is still open, and when something last went wrong in
+    /// it that nobody has seen.
+    pub fn raised(&self, session: &SessionId) -> Raised {
+        let asked =
+            self.lock().iter().filter(|(_, o)| o.session == *session).map(|(k, _)| k.0).max();
+        let wrong = |u: &&Unseen| u.session == *session && need(&u.kind) != Need::Finished;
+        let failed = self.ends().values().filter(wrong).map(|u| u.at).max();
+        Raised { asked, failed }
+    }
+
     /// Who asked it.
     pub fn asked(&self, session: &SessionId, request: &RequestId) -> Option<AgentId> {
         let all = self.lock();
@@ -133,7 +149,7 @@ impl Waiting {
         self.changed.subscribe()
     }
 
-    /// The longest first. Names are the caller's to add.
+    /// The longest first. Names, and what is snoozed, are the caller's to add.
     pub fn list(&self) -> Vec<Waits> {
         let one = |(k, o): (&(u64, RequestId), &One)| Waits {
             need: Need::Asks,
@@ -145,6 +161,7 @@ impl Waiting {
             what: o.what.clone(),
             subject: o.subject.clone(),
             at: o.at,
+            snoozed: false,
         };
         let mut out: Vec<Waits> = self.lock().iter().map(one).collect();
         let mut ends: Vec<Unseen> = self.ends().values().cloned().collect();
@@ -160,6 +177,7 @@ impl Waiting {
             what: String::new(),
             subject: u.words,
             at: u.at,
+            snoozed: false,
         }));
         out
     }

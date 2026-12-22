@@ -439,3 +439,22 @@ mod scripted {
         assert_eq!(o.status.code(), Some(3), "{}", String::from_utf8_lossy(&o.stderr));
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_named() {
+    let f = fixture();
+    let s = f.session("first words").await;
+    let title = || {
+        let o = f.run(&["--json", "sessions"]);
+        let all: serde_json::Value = serde_json::from_str(&clean(&o.stdout)).unwrap();
+        all[0]["title"].as_str().unwrap().to_owned()
+    };
+    assert!(f.run(&["title", &s.0, "The parser"]).status.success());
+    assert_eq!(title(), "The parser");
+    let o = f.run(&["title", &s.0, " "]);
+    assert!(!o.status.success() && clean(&o.stderr).contains("has words"));
+    assert_eq!(title(), "The parser");
+    assert!(f.run(&["title", &s.0]).status.success());
+    assert_eq!(title(), "first words");
+    assert!(!f.run(&["title", "s_none", "x"]).status.success());
+}

@@ -1,0 +1,382 @@
+//! How a person arranges their sessions, through the real host: named, pinned, set aside, snoozed and
+//! put back, seen by every window, and what brings one back by itself. The agent is a program that
+//! plays a script (`harness/tests/fake`).
+#![cfg(any(target_os = "macos", target_os = "linux"))]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::Duration,
+};
+
+use axiom_host::{Config, client::Client};
+use axiom_proto::*;
+use serde_json::{Value, json};
+
+use crate::common;
+use common::*;
+
+const FAKE: &str = env!("CARGO_BIN_EXE_host-fake-agent");
+const HOUR: u64 = 3_600_000;
+
+struct T {
+    f: Fixture,
+    c: Client,
+    /// How far the host's clock is ahead of this machine's.
+    ahead: Arc<AtomicU64>,
+}
+impl T {
+    async fn new() -> Self {
+        let f = fixture();
+        for d in ["w", "home", "bin"] {
+            std::fs::create_dir(f.dir.path().join(d)).unwrap();
+        }
+        std::fs::copy(FAKE, f.dir.path().join("bin/goose")).unwrap();
+        let ahead = Arc::new(AtomicU64::new(0));
+        f.serve_with(Self::config(&f, &ahead));
+        let c = f.client().await;
+        Self { f, c, ahead }
+    }
+    fn config(f: &Fixture, ahead: &Arc<AtomicU64>) -> Config {
+        let mut c = Config::new(f.paths.clone());
+        c.home = Some(f.dir.path().join("home"));
+        c.programs = Some(vec![f.dir.path().join("bin")]);
+        let ahead = ahead.clone();
+        c.clock = Arc::new(move || now_ms() + ahead.load(Relaxed));
+        c.snooze_look = Duration::from_millis(20);
+        c
+    }
+    async fn restart(&mut self) {
+        self.c.call(Call::Shutdown { force: true }).await.unwrap();
+        while self.f.paths.token().exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        self.f.serve_with(Self::config(&self.f, &self.ahead));
+        self.c = self.f.client().await;
+    }
+    fn now(&self) -> u64 {
+        now_ms() + self.ahead.load(Relaxed)
+    }
+    async fn session(&mut self, title: &str) -> SessionId {
+        let w = self.f.dir.path().join("w").to_str().unwrap().to_owned();
+        let call = Call::SessionCreate { title: title.into(), workspace: Some(w) };
+        SessionId(self.c.call(call).await.unwrap()["session"].as_str().unwrap().into())
+    }
+    async fn all(&mut self) -> Vec<SessionInfo> {
+        serde_json::from_value(self.c.call(Call::list()).await.unwrap()).unwrap()
+    }
+    async fn info(&mut self, s: &SessionId) -> SessionInfo {
+        self.all().await.into_iter().find(|i| i.id == *s).unwrap()
+    }
+    async fn arrange(&mut self, s: &SessionId, act: Arrange) -> Vec<Before> {
+        let v = self.c.call(arranges(s, act)).await.unwrap();
+        serde_json::from_value(v).unwrap()
+    }
+    /// An agent that plays this.
+    async fn agent(&mut self, s: &SessionId, script: &[Value]) -> AgentId {
+        let text: String = script.iter().map(|v| format!("{v}\n")).collect();
+        std::fs::write(self.f.dir.path().join("bin/script.jsonl"), text).unwrap();
+        let call = Call::AgentAdd {
+            session: s.clone(),
+            name: "Lead".into(),
+            execution: Execution { harness: "goose".into(), ..Execution::default() },
+            access: Access::Ask,
+            trust: true,
+            apart: false,
+        };
+        AgentId(self.c.call(call).await.unwrap()["agent"].as_str().unwrap().into())
+    }
+    async fn prompt(&mut self, s: &SessionId, a: &AgentId, text: &str) {
+        let (session, agent) = (s.clone(), a.clone());
+        self.c.call(Call::Prompt { session, agent, text: text.into(), key: None }).await.unwrap();
+    }
+    async fn waiting(&mut self) -> Vec<Waits> {
+        serde_json::from_value(self.c.call(Call::Waiting {}).await.unwrap()).unwrap()
+    }
+    /// What waits, once there are so many.
+    async fn waits(&mut self, n: usize) -> Vec<Waits> {
+        for _ in 0..200 {
+            let all = self.waiting().await;
+            if all.len() == n {
+                return all;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("not {n} of them: {:?}", self.waiting().await)
+    }
+    /// The question that is asked now is answered, and is no more.
+    async fn answer(&mut self, answer: Answer) {
+        let w = self.waits(1).await.remove(0);
+        let request = w.request.unwrap();
+        let digest = history(&self.f, &w.session)
+            .into_iter()
+            .find_map(|b| match b {
+                Body::RequestOpened { request: r, digest, .. } if r == request => Some(digest),
+                _ => None,
+            })
+            .unwrap();
+        let call = Call::Answer {
+            session: w.session,
+            request: request.clone(),
+            answer,
+            digest,
+            words: None,
+        };
+        self.c.call(call).await.unwrap();
+        while self.waiting().await.iter().any(|w| w.request.as_ref() == Some(&request)) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    /// Until a session is no longer out of sight.
+    async fn back(&mut self, s: &SessionId) {
+        for _ in 0..200 {
+            let a = self.info(s).await.arranged;
+            if a.aside.is_none() && a.snoozed_at.is_none() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("it does not come back: {:?}", self.info(s).await);
+    }
+    async fn stays(&mut self, s: &SessionId) {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let a = self.info(s).await.arranged;
+        assert!(a.aside.is_some() || a.snoozed_at.is_some(), "{a:?}");
+    }
+}
+
+fn arranges(s: &SessionId, act: Arrange) -> Call {
+    Call::SessionArrange { sessions: vec![s.clone()], act }
+}
+fn titles(s: &SessionId, title: &str) -> Call {
+    Call::SessionTitle { session: s.clone(), title: title.into() }
+}
+
+fn acp(more: &[Value]) -> Vec<Value> {
+    let mut all = vec![
+        json!({"hear": {"method": "initialize"}}),
+        json!({"say": {"jsonrpc": "2.0", "id": 0, "result": {"protocolVersion": 1, "agentCapabilities": {}}}}),
+        json!({"hear": {"method": "session/new"}}),
+        json!({"say": {"jsonrpc": "2.0", "id": 1, "result": {"sessionId": "s1"}}}),
+    ];
+    all.extend_from_slice(more);
+    all
+}
+fn hear(text: &str) -> Value {
+    json!({"hear": {"method": "session/prompt", "params": {"prompt": [{"type": "text", "text": text}]}}})
+}
+fn ask(id: u64) -> Value {
+    json!({"say": {"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {"sessionId": "s1",
+        "toolCall": {"toolCallId": "c", "title": "Run it", "rawInput": {"command": "make"}},
+        "options": [{"optionId": "yes", "name": "Yes", "kind": "allow_once"},
+            {"optionId": "no", "name": "No", "kind": "reject_once"}]}}})
+}
+fn answered(id: u64) -> Value {
+    json!({"hear": {"id": id}})
+}
+fn end(id: u64) -> Value {
+    json!({"say": {"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}}})
+}
+fn fails(id: u64) -> Value {
+    json!({"say": {"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "no such key"}}})
+}
+
+/// The number that comes with the next word that the list is another.
+async fn told(c: &mut Client) -> u64 {
+    loop {
+        let m = c.next_within(LONG).await.unwrap().expect("a word that the list is another");
+        if let Message::Sessions { sessions } = m {
+            return sessions;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_session_is_named_and_every_window_is_told() {
+    let mut t = T::new().await;
+    let mut other = t.f.client().await;
+    let s = t.session("fix the build please").await;
+    let first = told(&mut other).await;
+    let before = t.info(&s).await;
+    other.call(Call::Follow { session: s.clone(), after: 1 }).await.unwrap();
+    t.c.call(titles(&s, "  Fix the build ")).await.unwrap();
+    assert!(told(&mut other).await > first);
+    let now = t.info(&s).await;
+    assert_eq!(now.title, "Fix the build");
+    assert_eq!(now.arranged.titled_by.as_deref(), Some(PERSON));
+    assert_eq!((now.updated, now.last_seq), (before.updated, 2), "it was not worked in");
+    // Who has it open sees it in its history.
+    let named = Body::SessionTitled { title: "Fix the build".into(), person: true };
+    assert_eq!(history(&t.f, &s)[1], named);
+
+    for no in ["two\nlines", "\u{7}", &"x".repeat(501)] {
+        assert_eq!(refused(t.c.call(titles(&s, no)).await).code, ErrorCode::BadRequest, "{no:?}");
+    }
+    let nobody = SessionId("s_none".into());
+    assert_eq!(refused(t.c.call(titles(&nobody, "x")).await).code, ErrorCode::NotFound);
+    assert_eq!(refused(t.c.call(titles(&nobody, "")).await).code, ErrorCode::NotFound);
+    // Without words it has the name again that it was made with, and is nobody's.
+    t.c.call(titles(&s, " ")).await.unwrap();
+    let now = t.info(&s).await;
+    assert_eq!((now.title.as_str(), now.arranged.titled_by), ("fix the build please", None));
+}
+
+/// Told at once, and then not for each of many changes.
+#[tokio::test]
+async fn many_changes_are_few_words() {
+    let mut t = T::new().await;
+    let mut other = t.f.client().await;
+    let s = t.session("a").await;
+    told(&mut other).await;
+    for i in 0..40 {
+        let act = if i % 2 == 0 { Arrange::Pin {} } else { Arrange::Unpin {} };
+        t.arrange(&s, act).await;
+    }
+    let (mut n, mut last) = (0, 0);
+    while let Some(m) = other.next_within(Duration::from_millis(700)).await.unwrap() {
+        if let Message::Sessions { sessions } = m {
+            assert!(sessions > last);
+            (n, last) = (n + 1, sessions);
+        }
+    }
+    assert!((1..20).contains(&n), "{n} words for 40 changes");
+    assert_eq!(last, 41, "the last word is of the last change");
+}
+
+#[tokio::test]
+async fn what_somebody_else_changed_since_is_not_put_back() {
+    let mut t = T::new().await;
+    let mut other = t.f.client().await;
+    let (a, b) = (t.session("a").await, t.session("b").await);
+    let both = |act| Call::SessionArrange { sessions: vec![a.clone(), b.clone()], act };
+    let v = t.c.call(both(Arrange::Aside {})).await.unwrap();
+    let before: Vec<Before> = serde_json::from_value(v).unwrap();
+    // It is there still when the host is another.
+    t.restart().await;
+    assert!(t.info(&a).await.arranged.aside.is_some());
+    let undo = |before| Call::SessionArrange { sessions: vec![], act: Arrange::Restore { before } };
+    drop(other);
+    other = t.f.client().await;
+    other.call(arranges(&b, Arrange::Pin {})).await.unwrap();
+    let e = refused(t.c.call(undo(before.clone())).await);
+    assert!(e.message.contains("since"), "{e:?}");
+    assert!(t.info(&a).await.arranged.aside.is_some(), "all or none");
+    t.c.call(undo(before[..1].to_vec())).await.unwrap();
+    assert_eq!(t.info(&a).await.arranged, Arranged::default());
+    // Once.
+    assert!(t.c.call(undo(before[..1].to_vec())).await.is_err());
+
+    // What makes no sense is refused in words.
+    for (sessions, act) in [
+        (vec![], Arrange::Aside {}),
+        (vec![a.clone(), a.clone()], Arrange::Aside {}),
+        (vec![a.clone(); 101], Arrange::Pin {}),
+        (vec![a.clone(), b.clone()], Arrange::Place { after: None }),
+        (vec![a.clone()], Arrange::Place { after: None }),
+        (vec![a.clone()], Arrange::Restore { before: before.clone() }),
+        (vec![a.clone()], Arrange::Snooze { until: Some(1) }),
+        (vec![SessionId("s_none".into())], Arrange::Pin {}),
+    ] {
+        let words = format!("{sessions:?} {act:?}");
+        assert!(t.c.call(Call::SessionArrange { sessions, act }).await.is_err(), "{words}");
+    }
+}
+
+/// Nothing at work and nothing that asks is hidden; a word in it brings a session back.
+#[tokio::test]
+async fn only_what_is_at_rest_is_set_aside() {
+    let mut t = T::new().await;
+    let s = t.session("a").await;
+    let wait = json!({"sleep": 700});
+    let a = t.agent(&s, &acp(&[hear("go"), wait, end(2), hear("more"), end(3)])).await;
+    t.prompt(&s, &a, "go").await;
+    // Whether it may be started.
+    t.waits(1).await;
+    let e = refused(t.c.call(arranges(&s, Arrange::Aside {})).await);
+    assert!(e.code == ErrorCode::Busy && e.message.contains("asks"), "{e:?}");
+    t.answer(Answer::Once).await;
+    let e = refused(t.c.call(arranges(&s, Arrange::Aside {})).await);
+    assert!(e.message.contains("at work"), "{e:?}");
+    quiet(&mut t.c).await;
+    t.arrange(&s, Arrange::Aside {}).await;
+    t.stays(&s).await;
+    t.prompt(&s, &a, "more").await;
+    assert_eq!(t.info(&s).await.arranged.aside, None, "when the word is answered it is back");
+}
+
+#[tokio::test]
+async fn a_snoozed_session_is_back_at_its_time() {
+    let mut t = T::new().await;
+    let (a, b, c) = (t.session("a").await, t.session("b").await, t.session("c").await);
+    let now = t.now();
+    t.arrange(&a, Arrange::Snooze { until: Some(now + HOUR) }).await;
+    t.arrange(&b, Arrange::Snooze { until: Some(now + 3 * HOUR) }).await;
+    t.arrange(&c, Arrange::Snooze { until: None }).await;
+    t.stays(&a).await;
+    // The clock goes on while the machine sleeps, and a timer does not.
+    t.ahead.store(HOUR + 1000, Relaxed);
+    t.back(&a).await;
+    t.stays(&b).await;
+    // Also when it passes while there is no host.
+    t.c.call(Call::Shutdown { force: true }).await.unwrap();
+    while t.f.paths.token().exists() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    t.ahead.store(4 * HOUR, Relaxed);
+    t.f.serve_with(T::config(&t.f, &t.ahead));
+    t.c = t.f.client().await;
+    t.back(&b).await;
+    t.stays(&c).await;
+    let is = t.info(&c).await.arranged;
+    assert_eq!(is.snoozed_until, None);
+    t.arrange(&c, Arrange::Wake {}).await;
+    t.back(&c).await;
+}
+
+/// What was asked before it was put off stays put off, and is still in what waits; what is asked
+/// after, or fails, brings it back; what ends well does not.
+#[tokio::test]
+async fn a_new_question_or_a_failure_wakes_it() {
+    let mut t = T::new().await;
+    let s = t.session("a").await;
+    let wait = json!({"sleep": 500});
+    let script = [hear("go"), ask(5), answered(5), wait.clone(), ask(6), answered(6), wait];
+    let more = [end(2), hear("fail"), json!({"sleep": 500}), fails(3)];
+    let a = t.agent(&s, &acp(&[&script[..], &more].concat())).await;
+    t.prompt(&s, &a, "go").await;
+    t.answer(Answer::Once).await;
+    let old = t.waits(1).await;
+    assert!(!old[0].snoozed);
+    t.arrange(&s, Arrange::Snooze { until: None }).await;
+    t.stays(&s).await;
+    let now = t.waiting().await;
+    assert!(now[0].snoozed && now[0].request == old[0].request, "never lost: {now:?}");
+    t.answer(Answer::Once).await;
+    t.back(&s).await;
+    assert!(!t.waits(1).await[0].snoozed, "it is another question");
+    t.arrange(&s, Arrange::Snooze { until: None }).await;
+    t.answer(Answer::Once).await;
+    // It ends well, and is there when it is woken.
+    let end = t.waits_for(Need::Finished).await;
+    assert!(end.snoozed);
+    t.stays(&s).await;
+    t.prompt(&s, &a, "fail").await;
+    assert_eq!(t.info(&s).await.arranged.snoozed_at, None, "a person's word");
+    t.arrange(&s, Arrange::Snooze { until: None }).await;
+    t.waits_for(Need::Failed).await;
+    t.back(&s).await;
+}
+impl T {
+    async fn waits_for(&mut self, need: Need) -> Waits {
+        for _ in 0..200 {
+            if let Some(w) = self.waiting().await.into_iter().find(|w| w.need == need) {
+                return w;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no {need:?}: {:?}", self.waiting().await)
+    }
+}

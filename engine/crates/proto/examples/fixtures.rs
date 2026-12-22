@@ -11,7 +11,7 @@ fn main() -> Result<(), serde_json::Error> {
         (AgentId("a_1".into()), RunId("r_1".into()), ItemId("i_1".into()), RequestId("q_1".into()));
     let bodies = vec![
         Body::SessionCreated { title: "T".into(), workspace: Some("/w".into()) },
-        Body::SessionTitled { title: "U".into() },
+        Body::SessionTitled { title: "U".into(), person: true },
         Body::AgentAdded {
             agent: a.clone(),
             name: "Lead".into(),
@@ -176,6 +176,7 @@ fn main() -> Result<(), serde_json::Error> {
                 updated: 2,
                 last_seq: 3,
                 running: true,
+                arranged: Arranged::default(),
             }])?,
         },
         Message::Err { id: 2, error: WireError::new(ErrorCode::NotFound, "no") },
@@ -509,6 +510,68 @@ fn main() -> Result<(), serde_json::Error> {
             })?,
         },
         Message::Open { open: "/w".into() },
+        Message::Sessions { sessions: 7 },
+        Message::Ok {
+            id: 26,
+            result: serde_json::to_value([
+                SessionInfo {
+                    id: SessionId("s_2".into()),
+                    title: "Pinned".into(),
+                    workspace: None,
+                    created: 1,
+                    updated: 2,
+                    last_seq: 3,
+                    running: false,
+                    arranged: Arranged {
+                        pinned: true,
+                        place: Some("i".into()),
+                        titled_by: Some(PERSON.into()),
+                        ..Arranged::default()
+                    },
+                },
+                SessionInfo {
+                    id: SessionId("s_3".into()),
+                    title: "Later".into(),
+                    workspace: None,
+                    created: 1,
+                    updated: 2,
+                    last_seq: 3,
+                    running: false,
+                    arranged: Arranged {
+                        snoozed_at: Some(5),
+                        snoozed_until: Some(9),
+                        ..Arranged::default()
+                    },
+                },
+            ])?,
+        },
+        Message::Ok {
+            id: 27,
+            result: serde_json::to_value([Before {
+                session: SessionId("s_4".into()),
+                revision: 2,
+                was: Arranged {
+                    aside: Some(5),
+                    aside_why: Some("after 14 days".into()),
+                    ..Arranged::default()
+                },
+            }])?,
+        },
+        Message::Ok {
+            id: 28,
+            result: serde_json::to_value([Waits {
+                need: Need::Asks,
+                session: SessionId("s_3".into()),
+                title: "Later".into(),
+                agent: AgentId("a_1".into()),
+                name: "Main".into(),
+                request: Some(RequestId("q_1".into())),
+                what: "Run".into(),
+                subject: "make".into(),
+                at: 4,
+                snoozed: true,
+            }])?,
+        },
     ] {
         println!("{}", serde_json::to_string(&m)?);
     }

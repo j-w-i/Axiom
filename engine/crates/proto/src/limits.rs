@@ -169,7 +169,7 @@ impl Body {
                 clip(title, TITLE);
                 clip_opt(workspace, WORKSPACE);
             }
-            Body::SessionTitled { title } => clip(title, TITLE),
+            Body::SessionTitled { title, .. } => clip(title, TITLE),
             Body::AgentAdded { name, execution, .. } => {
                 clip(name, NAME);
                 execution.fit();
@@ -284,7 +284,7 @@ mod tests {
         let (a, r, i, q) = (AgentId(id("a")), RunId(id("r")), ItemId(id("i")), RequestId(id("q")));
         vec![
             Body::SessionCreated { title: nul(), workspace: some() },
-            Body::SessionTitled { title: nul() },
+            Body::SessionTitled { title: nul(), person: false },
             Body::AgentAdded {
                 agent: a.clone(),
                 name: nul(),
@@ -504,6 +504,15 @@ mod tests {
             updated: u64::MAX,
             last_seq: u64::MAX,
             running: false,
+            arranged: crate::Arranged {
+                pinned: true,
+                place: Some("z".repeat(64)),
+                aside: Some(u64::MAX),
+                aside_why: Some("\0".repeat(16)),
+                snoozed_at: Some(u64::MAX),
+                snoozed_until: Some(u64::MAX),
+                titled_by: Some(crate::PERSON.into()),
+            },
         };
         assert!(encoded_len(&vec![one; MAX_LIST as usize]) + 100 < MAX_LINE);
     }
