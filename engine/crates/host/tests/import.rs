@@ -516,7 +516,8 @@ async fn one_that_goes_on_here_is_not_brought_in_beside_itself() {
         })
         .unwrap();
     t.c.call(Call::Follow { session: s.clone(), after: all.len() as u64 }).await.unwrap();
-    let say = Call::Prompt { session: s.clone(), agent, text: "Go on".into(), key: None, when: None };
+    let say =
+        Call::Prompt { session: s.clone(), agent, text: "Go on".into(), key: None, when: None };
     t.c.call(say).await.unwrap();
     assert_eq!(until_ended(&mut t, &s).await.2.0, Outcome::Completed);
     quiet(&mut t.c).await;

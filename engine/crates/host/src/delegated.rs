@@ -480,7 +480,7 @@ impl Worker {
             told: Told::default(),
             filled: None,
             filled_said: None,
-            early: None,
+            ends: Ends::default(),
             own: false,
             before: None,
             stopped: false,
@@ -615,8 +615,7 @@ struct Attempt {
     /// answer.
     filled: Option<Filled>,
     filled_said: Option<(Filled, Instant)>,
-    /// A turn that ended before it was followed.
-    early: Option<Done>,
+    ends: Ends,
     /// It is in a turn that it began by itself, and that no run follows yet.
     own: bool,
     /// The run it was in last, and whether that was stopped.
@@ -624,6 +623,42 @@ struct Attempt {
     stopped: bool,
     /// That it was not let go on has been said, since it was spoken to.
     told_off: bool,
+}
+
+/// Which end is that of the turn that is followed. What a program says is read later than it was said:
+/// when it takes something as the beginning of a turn, the ends of turns before may still be to come,
+/// also of ones that it began by itself and nobody has seen yet.
+#[derive(Default)]
+struct Ends {
+    /// Turns it has begun at our word, less those whose beginning has been read.
+    unread: i32,
+    /// One that ended while it was told something.
+    early: Option<Done>,
+}
+
+impl Ends {
+    /// It is about to be told something.
+    fn asked(&mut self) {
+        self.unread = self.unread.max(0);
+    }
+    /// It took that.
+    fn took(&mut self, took: Took) {
+        if took == Took::Began {
+            self.unread += 1;
+            if self.unread > 0 {
+                self.early = None;
+            }
+        }
+    }
+    /// The beginning of a turn at our word has been read.
+    fn began(&mut self) {
+        self.unread -= 1;
+        self.early = None;
+    }
+    /// The end that was read, if it is not of a turn before.
+    fn of(&self, d: Done) -> Option<Done> {
+        (self.unread <= 0).then_some(d)
+    }
 }
 
 /// An item that is open on the transcript.
@@ -889,11 +924,10 @@ impl Attempt {
         if std::mem::take(&mut self.own) {
             // It is at work already. What is said to it is told it now, if it can hear it, or else
             // when it has come to the end of that.
-            let began = !words.now.is_empty()
-                && self.steer != Steer::No
-                && matches!(self.give(&mut words.now).await?, Given::Taken(true))
-                && self.early.take().is_none();
-            done = self.until_done(inbox, &mut words, cancel, usize::from(began)).await?;
+            if !words.now.is_empty() && self.steer != Steer::No {
+                self.give(&mut words.now).await?;
+            }
+            done = self.until_done(inbox, &mut words, cancel).await?;
             words.turned();
             turned = true;
             if !words.now.is_empty() {
@@ -906,7 +940,7 @@ impl Attempt {
                 self.asked_by(words.come(w, &self.slot.later(), turned));
             }
             match self.give(&mut words.now).await? {
-                Given::Taken(_) => {}
+                Given::Taken => {}
                 // All of it was taken back: there is no turn, and nothing waits for its end.
                 Given::Nothing => {
                     words.turned();
@@ -916,7 +950,7 @@ impl Attempt {
                     return Err(Stop::Failed(format!("{} takes nothing now", self.name)));
                 }
             }
-            done = self.until_done(inbox, &mut words, cancel, 0).await?;
+            done = self.until_done(inbox, &mut words, cancel).await?;
             words.turned();
             turned = true;
         }
@@ -979,12 +1013,12 @@ impl Attempt {
         let by =
             if words.iter().any(|w| w.1.starts_with(FROM_AGENT)) { By::Agent } else { By::Person };
         match self.say(&text, by).await? {
-            Ok(took) => {
+            Ok(_) => {
                 words.clear();
                 if let Some((_, met)) = others {
                     self.met(met);
                 }
-                Ok(Given::Taken(took == Took::Began))
+                Ok(Given::Taken)
             }
             Err(e) => {
                 if note.is_some() {
@@ -1013,16 +1047,22 @@ impl Attempt {
         by: By,
     ) -> Result<Result<Took, axiom_harness::Refused>, Stop> {
         let handle = self.handle.clone();
+        self.ends.asked();
         let prompt = handle.prompt(text, by);
         tokio::pin!(prompt);
         loop {
             tokio::select! {
                 biased;
-                r = &mut prompt => return Ok(r),
+                r = &mut prompt => {
+                    if let Ok(took) = &r {
+                        self.ends.took(*took);
+                    }
+                    return Ok(r);
+                }
                 e = self.events.next() => match e {
                     None => return Err(Stop::Failed(format!("{} ended", self.name))),
                     Some(Event::Closed(g)) => return Err(Stop::Gone(g)),
-                    Some(Event::Done(d)) => self.early = Some(d),
+                    Some(Event::Done(d)) => self.ends.early = self.ends.of(d),
                     Some(e) => self.tell(e).await?,
                 },
             }
@@ -1057,12 +1097,10 @@ impl Attempt {
         inbox: &mut mpsc::Receiver<Word>,
         words: &mut Words,
         cancel: &mut watch::Receiver<bool>,
-        // Ends of turns before the one it is in now, still to come.
-        mut behind: usize,
     ) -> Result<Done, Stop> {
         let mut stopping = false;
         loop {
-            if let Some(d) = self.early.take() {
+            if let Some(d) = self.ends.early.take() {
                 return Ok(d);
             }
             tokio::select! {
@@ -1076,8 +1114,11 @@ impl Attempt {
                 e = self.events.next() => match e {
                     None => return Err(Stop::Failed(format!("{} ended", self.name))),
                     Some(Event::Closed(g)) => return Err(Stop::Gone(g)),
-                    Some(Event::Done(_)) if behind > 0 => behind -= 1,
-                    Some(Event::Done(d)) => return Ok(d),
+                    Some(Event::Done(d)) => {
+                        if let Some(d) = self.ends.of(d) {
+                            return Ok(d);
+                        }
+                    }
                     Some(e) => self.tell(e).await?,
                 },
                 Some(w) = inbox.recv(), if !stopping && words.now.is_empty() => {
@@ -1087,23 +1128,15 @@ impl Attempt {
                     if words.now.is_empty() || self.steer == Steer::No {
                         continue;
                     }
-                    // What it cannot hear now it is told after this turn. If it began a turn of its
-                    // own, the one it was given in had ended: that end, told now or still to come,
-                    // is not the end of this one.
-                    if let Given::Taken(true) = self.give(&mut words.now).await?
-                        && self.early.take().is_none()
-                    {
-                        behind += 1;
-                    }
+                    // What it cannot hear now it is told after this turn.
+                    self.give(&mut words.now).await?;
                 }
                 // Who joins while it works is told it now, as Axiom's word.
                 () = joined(&mut self.roster), if !stopping && words.now.is_empty() => {
                     let Some((text, met)) = self.others(true).await else { continue };
                     // One that takes one thing at a time is told with what it is given next.
-                    let Ok(took) = self.say(&text, By::Person).await? else { continue };
-                    self.met(met);
-                    if took == Took::Began && self.early.take().is_none() {
-                        behind += 1;
+                    if self.say(&text, By::Person).await?.is_ok() {
+                        self.met(met);
                     }
                 }
                 Some(a) = self.asked.join_next(), if !self.asked.is_empty() => {
@@ -1381,6 +1414,7 @@ impl Attempt {
                     self.notice(&words).await?;
                 }
             }
+            Event::Began { by_agent: false } => self.ends.began(),
             Event::Began { .. }
             | Event::Context(_)
             | Event::Session(_)
@@ -1602,8 +1636,7 @@ async fn joined(roster: &mut Option<watch::Receiver<u64>>) {
 }
 
 enum Given {
-    /// Whether it began a turn of its own.
-    Taken(bool),
+    Taken,
     NotNow,
     /// Nothing waited any more.
     Nothing,
@@ -1875,5 +1908,75 @@ mod tests {
         // Nothing twice.
         w.come(word(4, false), &ids(&[]), true);
         assert_eq!(w.now.len(), 4);
+    }
+
+    fn end(stop: &str) -> Done {
+        Done { outcome: Outcome::Completed, stop: stop.into(), error: None, why: None }
+    }
+    /// What is read of a program, in order.
+    enum Read {
+        /// It takes something, and says how.
+        Takes(Took),
+        /// A turn at our word begins.
+        Began,
+        Ends(&'static str),
+    }
+    use Read::{Began, Ends as Over, Takes};
+
+    #[test]
+    fn the_end_that_counts_is_that_of_the_turn_that_was_asked_for() {
+        let told = |all: Vec<Read>| {
+            let mut e = Ends::default();
+            all.into_iter().find_map(|r| {
+                match r {
+                    Takes(t) => {
+                        e.asked();
+                        e.took(t);
+                    }
+                    Began => e.began(),
+                    Over(s) => return e.of(end(s)).map(|d| d.stop),
+                }
+                None
+            })
+        };
+        let mine = Some("mine".to_owned());
+        assert_eq!(told(vec![Takes(Took::Began), Began, Over("mine")]), mine);
+        // One that it began by itself had come and gone, and nobody had read of it.
+        assert_eq!(told(vec![Takes(Took::Began), Over("own"), Began, Over("mine")]), mine);
+        let two = vec![Takes(Took::Began), Over("one"), Over("two"), Began, Over("mine")];
+        assert_eq!(told(two), mine);
+        // Told more, after a turn whose beginning has not been read either.
+        let more =
+            vec![Takes(Took::Began), Takes(Took::Began), Began, Over("first"), Began, Over("mine")];
+        assert_eq!(told(more), mine);
+        // It hears what is said in the turn it is in.
+        assert_eq!(told(vec![Takes(Took::Steered), Over("mine")]), mine);
+        // One that decides for itself says that it begins, and not that this was why.
+        let left = vec![Takes(Took::Left), Began, Takes(Took::Began), Over("own"), Began];
+        assert_eq!(told(left), None);
+    }
+
+    #[test]
+    fn what_ends_while_it_is_told_something() {
+        // The turn before: what was said began another.
+        let mut e = Ends::default();
+        e.asked();
+        e.early = e.of(end("own"));
+        e.took(Took::Began);
+        assert!(e.early.is_none());
+        // The one that was asked for, before it was known to have been taken.
+        let mut e = Ends::default();
+        e.asked();
+        e.early = e.of(end("own"));
+        e.began();
+        e.early = e.of(end("mine"));
+        e.took(Took::Began);
+        assert_eq!(e.early.map(|d| d.stop).as_deref(), Some("mine"));
+        // The one it heard it in.
+        let mut e = Ends::default();
+        e.asked();
+        e.early = e.of(end("mine"));
+        e.took(Took::Steered);
+        assert_eq!(e.early.map(|d| d.stop).as_deref(), Some("mine"));
     }
 }
