@@ -97,6 +97,9 @@ impl Quota {
         let windows = all.entry(key).or_default();
         let at = windows.iter().position(|w| w.id == id);
         let was = at.map(|i| settled(&windows[i], now));
+        // What is said now is of the window that has begun since, whose reset was not said yet.
+        let says = l.used.is_some() || l.reached == Some(true);
+        let was_at = was.as_ref().and_then(|w| w.resets_at).filter(|at| !says || *at > now);
         let new = PlanWindow {
             id,
             name: plain(&l.name),
@@ -106,7 +109,7 @@ impl Quota {
                 .filter(|u| u.is_finite())
                 .map(|u| u.clamp(0.0, 1.0))
                 .or(was.as_ref().and_then(|w| w.used)),
-            resets_at: reset(l.resets_at, now).or(was.as_ref().and_then(|w| w.resets_at)),
+            resets_at: reset(l.resets_at, now).or(was_at),
             minutes: l
                 .minutes
                 .and_then(|m| u32::try_from(m).ok())
@@ -159,8 +162,9 @@ impl Quota {
         self.lock().iter().map(one).collect()
     }
 
-    /// What a run ended at, by what its program named and, where it named no window, by what is known
-    /// of its account. A reset that has passed is told as none.
+    /// What a run ended at, by what its program named and, where it named no window or not when it
+    /// resets, by what is known of its account. A reset that has passed is told as none, and a window
+    /// that reset a while ago is not what stopped it.
     pub fn stop(
         &self,
         harness: &str,
@@ -169,14 +173,20 @@ impl Quota {
         resets_at: Option<u64>,
         now: u64,
     ) -> LimitStop {
+        let resets_at = reset(resets_at, now);
+        let window = window.filter(|_| resets_at.is_none_or(|at| at.saturating_add(SAME) > now));
+        let all = self.lock();
+        let key = (harness.to_owned(), connection.map(str::to_owned));
+        let mut known = all.get(&key).into_iter().flatten().map(|w| settled(w, now));
         let (window, resets_at) = match window {
-            Some(w) => (Some(plain(&w)), reset(resets_at, now)),
+            Some(w) => {
+                let w = plain(&w);
+                let of = || known.find(|k| k.name == w).and_then(|k| k.resets_at);
+                let resets_at = resets_at.or_else(of);
+                (Some(w), resets_at)
+            }
             None => {
-                let all = self.lock();
-                let key = (harness.to_owned(), connection.map(str::to_owned));
-                let full = all.get(&key).into_iter().flatten();
-                let full = full.map(|w| settled(w, now)).filter(|w| w.reached);
-                let last = full.max_by_key(|w| w.resets_at);
+                let last = known.filter(|w| w.reached).max_by_key(|w| w.resets_at);
                 (last.as_ref().map(|w| w.name.clone()), last.and_then(|w| w.resets_at))
             }
         };
@@ -256,6 +266,10 @@ impl Told {
             (Some(Some(was)), Some(at)) => was.abs_diff(at) < SAME,
             (Some(_), None) | (Some(None), Some(_)) => true,
         };
+        if same && w.resets_at.is_some() {
+            // Which window it was told of may only be known now, and moves a little.
+            self.0.insert((w.id.clone(), w.reached), w.resets_at);
+        }
         if same || (self.0.len() >= 2 * WINDOWS && !self.0.contains_key(&(w.id.clone(), w.reached)))
         {
             return None;
@@ -416,6 +430,47 @@ mod tests {
         task.abort();
         q.write();
         assert_eq!(used(), Some(Some(0.3)));
+    }
+
+    /// What is said now is known now, also where the reset that is known is the one before.
+    #[test]
+    fn a_share_said_after_the_reset_is_of_the_new_window() {
+        let (_d, q) = open();
+        q.put("codex", None, &limit("a", Some(0.95), Some(NOW + HOUR)), NOW);
+        let w = q.put("codex", None, &limit("a", Some(0.02), None), NOW + 2 * HOUR);
+        assert_eq!((w.used, w.resets_at), (Some(0.02), None));
+        assert_eq!(q.list(NOW + 2 * HOUR)[0].windows[0].used, Some(0.02));
+        q.put("codex", None, &limit("b", Some(0.95), Some(NOW + HOUR)), NOW);
+        let full = Limit { reached: Some(true), ..limit("b", None, None) };
+        let w = q.put("codex", None, &full, NOW + 2 * HOUR);
+        assert_eq!((w.used, w.reached, w.resets_at), (None, true, None));
+        assert!(Told::default().of("Codex", &w, NOW + 2 * HOUR).is_some());
+    }
+
+    #[test]
+    fn a_window_that_ran_out_says_what_is_known_of_its_reset() {
+        let (_d, q) = open();
+        q.put("claude", None, &limit("a", Some(0.95), Some(NOW + HOUR)), NOW);
+        q.put("claude", None, &Limit { reached: Some(true), ..limit("a", None, None) }, NOW);
+        let named = Some("the a".to_owned());
+        let s = q.stop("claude", None, named.clone(), None, NOW);
+        assert_eq!((s.window, s.resets_at), (named.clone(), Some(NOW + HOUR)));
+        // One that reset long ago is not what stops it now.
+        let s = q.stop("claude", None, named, Some((NOW + HOUR) / 1000), NOW + 3 * HOUR);
+        assert_eq!((s.window, s.resets_at), (None, None));
+    }
+
+    #[test]
+    fn a_reset_that_is_known_later_does_not_silence_the_next_window() {
+        let (_d, q) = open();
+        let mut told = Told::default();
+        let mut say = |used: f64, at: Option<u64>, now: u64| {
+            let w = q.put("codex", None, &limit("a", Some(used), at), now);
+            told.of("Codex", &w, now)
+        };
+        assert!(say(0.91, None, NOW).is_some());
+        assert_eq!(say(0.92, Some(NOW + HOUR), NOW), None);
+        assert!(say(0.93, Some(NOW + 6 * HOUR), NOW + 2 * HOUR).is_some());
     }
 
     #[test]
