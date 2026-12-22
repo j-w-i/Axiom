@@ -219,7 +219,8 @@ class _BringPageState extends State<BringPage> {
     ];
     final every = open.isNotEmpty && open.every(_chosen.contains);
     final missing = [
-      if (!found.whole) 'Not all of $_name\'s files were looked at: there are too many.',
+      if (!found.whole)
+        'Not all of $_name\'s files were looked at: there are too many, or some are too long.',
       if (found.packed > 0)
         found.packed == 1
             ? '1 older conversation, of whatever folder, is compressed and not read.'
