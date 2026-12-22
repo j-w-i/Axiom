@@ -550,3 +550,36 @@ async fn in_a_folder_that_holds_one_repository_everything_is_of_that_one() {
     assert_eq!(out(&bare, &["log", "-n1", "--format=%s", "main"]), "Next");
     c.call(Call::GitPull { session: s.clone(), repository: None }).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_commit_that_fails_leaves_no_branch_and_nothing_staged() {
+    let f = fixture();
+    let (mut c, s) = start(&f).await;
+    let w = f.dir.path().join("w");
+    git(&w, &["init", "-q", "-b", "main"]);
+    std::fs::write(w.join("a.txt"), "one\n").unwrap();
+    git(&w, &["add", "-A"]);
+    git(&w, &["commit", "-q", "-m", "first"]);
+    std::fs::write(w.join("b.txt"), "mine\n").unwrap();
+    let same =
+        |p: &str| CopySeen { path: p.into(), digest: digest(&w.join(p)), run: false, there: None };
+    // Nothing of it has changed: git commits nothing.
+    let no = refused(c.call(commit(&s, vec![same("a.txt")], Some("topic"))).await);
+    assert!(no.message.contains("none of it has changed"), "{no:?}");
+    assert_eq!(out(&w, &["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(out(&w, &["branch", "--list", "topic"]), "");
+    // Git cannot take a new file and a removed one it never knew: what was staged for it is not.
+    let gone = CopySeen { path: "never.txt".into(), digest: None, run: false, there: None };
+    let files = vec![same("b.txt"), gone];
+    let no = refused(c.call(commit(&s, files, Some("topic"))).await);
+    assert!(no.message.contains("never.txt"), "{no:?}");
+    assert_eq!(out(&w, &["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(out(&w, &["status", "--porcelain"]), "?? b.txt");
+    // The same name can be used the next time; also from a commit that is out by itself.
+    git(&w, &["switch", "-q", "--detach"]);
+    let no = refused(c.call(commit(&s, vec![same("a.txt")], Some("topic"))).await);
+    assert!(no.message.contains("nothing was committed"), "{no:?}");
+    assert_eq!(out(&w, &["symbolic-ref", "--quiet", "HEAD"]), "", "as it was");
+    c.call(commit(&s, vec![same("b.txt")], Some("topic"))).await.unwrap();
+    assert_eq!(out(&w, &["symbolic-ref", "--short", "HEAD"]), "topic");
+}

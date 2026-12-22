@@ -715,6 +715,50 @@ fn digest_now(root: &Place, path: &str) -> Result<Option<String>, WireError> {
     }
 }
 
+/// What is out: a branch, if one is, and the commit, if there is one yet.
+struct Out {
+    branch: Option<String>,
+    commit: Option<String>,
+}
+
+async fn out(git: &Git) -> Result<Out, WireError> {
+    let one = |r: Option<(Vec<u8>, bool)>| {
+        r.map(|(b, _)| String::from_utf8_lossy(&b).trim().to_owned()).filter(|b| !b.is_empty())
+    };
+    let branch = one(git.run(&["symbolic-ref", "--quiet", "--short", "HEAD"]).await?);
+    let commit = one(git.run(&["rev-parse", "--quiet", "--verify", "HEAD"]).await?);
+    Ok(Out { branch, commit })
+}
+
+/// The name of a branch that is to be made.
+fn branch_name(b: &str) -> Result<(), WireError> {
+    revision(b)?;
+    if b == "HEAD" || b.contains(['^', '~', '{', '}', '@']) {
+        return Err(bad("that is no name of a branch"));
+    }
+    Ok(())
+}
+
+/// Goes back to what was out before the new branch `b` was made, which has nothing of its own: only
+/// what `HEAD` names changes, no file and nothing that is staged. False if it could not.
+async fn undo_branch(git: &Git, was: &Out, b: &str) -> bool {
+    let full = was.branch.as_ref().map(|on| format!("refs/heads/{on}"));
+    let back = match (&full, &was.commit) {
+        (Some(on), _) => vec!["symbolic-ref", "HEAD", on],
+        (None, Some(c)) => vec!["update-ref", "--no-deref", "HEAD", c],
+        (None, None) => return false,
+    };
+    if !git.act(&back, Writes::Git, None).await.is_ok_and(|s| s.ok) {
+        return false;
+    }
+    // Only as long as it is where it was made.
+    if let Some(c) = &was.commit {
+        let new = format!("refs/heads/{b}");
+        let _ = git.act(&["update-ref", "-d", &new, c], Writes::Git, None).await;
+    }
+    true
+}
+
 /// A person's commit (decision 0018): the files they chose, as they saw them.
 #[allow(clippy::too_many_arguments)]
 pub async fn commit(
@@ -759,18 +803,17 @@ pub async fn commit(
             return Err(bad(format!("{} has changed since you saw it: look again", f.path)));
         }
     }
-    let on = git.run(&["rev-parse", "--abbrev-ref", "HEAD"]).await?;
-    let on = on.map(|(b, _)| String::from_utf8_lossy(&b).trim().to_owned()).unwrap_or_default();
+    let on = out(&git).await?;
     if let Some(b) = &branch {
-        revision(b)?;
-        if b.contains(['^', '~', '{', '}', '@']) {
-            return Err(bad("that is no name of a branch"));
-        }
+        branch_name(b)?;
         let made = git.act(&["switch", "-q", "-c", b], Writes::Git, None).await?;
         if !made.ok {
             return Err(bad(format!("the branch was not made: {}", made.err)));
         }
-    } else if !onto_default && default_branch(&git).await?.is_some_and(|d| d == on) {
+    } else if let Some(on) = &on.branch
+        && !onto_default
+        && default_branch(&git).await?.as_ref() == Some(on)
+    {
         return Err(bad(format!("{on} is the repository's own branch: say so, or name a new one")));
     }
     // What git does not know yet is told to it first. What is gone, and is not known any more
@@ -782,13 +825,27 @@ pub async fn commit(
         .filter(|f| f.digest.is_some() && !tracked.contains(&f.path))
         .map(|f| f.path.as_str())
         .collect();
+    // What fails leaves nothing behind: neither what was staged for it nor the new branch.
+    let failed = async |staged: bool, words: String| {
+        if staged {
+            let mut args = vec!["--literal-pathspecs", "rm", "--cached", "-q", "-f", "--"];
+            args.extend(fresh.iter().copied());
+            let _ = git.act(&args, Writes::Git, None).await;
+        }
+        match &branch {
+            Some(b) if !undo_branch(&git, &on, b).await => {
+                bad(format!("{words}. The new branch {b} was made and is out"))
+            }
+            _ => bad(words),
+        }
+    };
     if !fresh.is_empty() {
         // Names as they are, never patterns of git's.
         let mut args = vec!["--literal-pathspecs", "add", "--"];
         args.extend(fresh.iter().copied());
         let added = git.act(&args, Writes::Git, None).await?;
         if !added.ok {
-            return Err(bad(format!("git did not take them: {}", added.err)));
+            return Err(failed(false, format!("git did not take them: {}", added.err)).await);
         }
     }
     let (n, e) = (format!("user.name={}", who.name), format!("user.email={}", who.email));
@@ -797,7 +854,9 @@ pub async fn commit(
     args.extend(paths.iter().map(String::as_str));
     let done = git.act(&args, Writes::Git, Some(message.as_bytes())).await?;
     if !done.ok {
-        return Err(bad(format!("nothing was committed: {}", done.err)));
+        // What it has to say of that is on the output that is not kept.
+        let why = if done.err.is_empty() { "none of it has changed" } else { &done.err };
+        return Err(failed(!fresh.is_empty(), format!("nothing was committed: {why}")).await);
     }
     let head = git.run(&["log", "-n1", "--no-color", FORMAT]).await?;
     let commit =
