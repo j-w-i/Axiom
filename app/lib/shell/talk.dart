@@ -422,6 +422,11 @@ class _TalkState extends State<Talk> {
               action: works ? 'Queue' : 'Send',
               enabled: widget.live && !a.loop,
               onStop: widget.onStop,
+              stops: switch (widget.session.begunBy(a)) {
+                [] => null,
+                [final b] => oneLine(literal(b.name), 24),
+                final all => 'the ${all.length} it started',
+              },
               leading: [
                 // What it runs on, and what it may do, cannot be changed either.
                 if (!a.loop) ...[_model(context, s, a), _access(s, a)],

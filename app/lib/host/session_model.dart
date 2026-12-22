@@ -99,6 +99,10 @@ class AgentModel extends ChangeNotifier {
 
   /// The run it is in.
   String? run;
+
+  /// Who said the first word of that run: another agent, by its name; empty: its person. Null until
+  /// it has been said.
+  String? by;
   final String? parent;
   final int since;
   AgentPhase phase = AgentPhase.waiting;
@@ -191,6 +195,13 @@ class SessionModel extends ChangeNotifier {
   /// The last that nobody waited for any more before they were answered.
   final List<QuestionOpened> lapsed = [];
 
+  /// Agents that [a] started, and those started in turn, which work on what they were given: they
+  /// stop with it (SI-24). One that its person has set to work since does not.
+  List<AgentModel> begunBy(AgentModel a) => [
+    for (final b in agents.values)
+      if (b.parent == a.id && b.run != null && b.by == a.name) ...[b, ...begunBy(b)],
+  ];
+
   void apply(List<Event> events) {
     final items = <ItemModel>{}, touched = <AgentModel>{};
     var self = !loaded;
@@ -259,6 +270,7 @@ class SessionModel extends ChangeNotifier {
         if (agents[agent] case final a?) {
           a
             ..run = run
+            ..by = null
             ..ended = null
             ..error = null;
           touched.add(a);
@@ -296,6 +308,7 @@ class SessionModel extends ChangeNotifier {
           return false;
         }
         final i = ItemModel(item, agent, run, kind, name, args, argsCut: argsCut);
+        if (kind == ItemKind.prompt && run == a.run) a.by ??= i.name;
         _open[item] = i;
         a.items.add(i);
         a.last = i;

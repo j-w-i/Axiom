@@ -393,6 +393,37 @@ void main() {
     await snap(t, 'ask-narrow');
   });
 
+  testWidgets('who else stops with it is said before it is stopped', (t) async {
+    const begins = [
+      RunStarted('r2', 'b'),
+      ItemStarted('p2', 'r2', 'b', ItemKind.prompt, 'Lead', null),
+      AgentStateChanged('b', AgentPhase.running),
+    ];
+    final s = await shell(t, begins);
+    expect(find.text('Stops Reviewer too'), findsOneWidget);
+    expect(find.bySemanticsLabel('Stop, and Reviewer'), findsOneWidget);
+    // One that this one started in turn, and one that its person has set to work.
+    s.current!.apply(const [
+      Event(90, 90, AgentAdded('c', 'Tester', x, 'b', access: Access.ask)),
+      Event(91, 91, RunStarted('r3', 'c')),
+      Event(92, 92, ItemStarted('p3', 'r3', 'c', ItemKind.prompt, 'Reviewer', null)),
+      Event(93, 93, AgentAdded('d', 'Writer', x, 'a', access: Access.ask)),
+      Event(94, 94, RunStarted('r4', 'd')),
+      Event(95, 95, ItemStarted('p4', 'r4', 'd', ItemKind.prompt, '', null)),
+      Event(96, 96, ItemStarted('p5', 'r4', 'd', ItemKind.prompt, 'Lead', null)),
+    ]);
+    await t.pump();
+    expect(find.text('Stops the 2 it started too'), findsOneWidget);
+    await snap(t, 'stops-others');
+    s.current!.apply(const [
+      Event(97, 97, RunEnded('r3', Outcome.completed, null)),
+      Event(98, 98, RunEnded('r2', Outcome.completed, null)),
+    ]);
+    await t.pump();
+    expect(find.textContaining('Stops '), findsNothing);
+    expect(find.bySemanticsLabel('Stop'), findsOneWidget);
+  });
+
   testWidgets('light', (t) async {
     await shell(t, const [asking, both], theme: const AxTheme(colors: AxColors.light));
     await press(t, 'In memory only');
