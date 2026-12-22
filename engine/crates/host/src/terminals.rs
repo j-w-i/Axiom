@@ -6,7 +6,11 @@ use std::{
     collections::BTreeMap,
     io::{Read, Write},
     num::NonZeroU16,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc,
+    },
     time::Duration,
 };
 
@@ -27,6 +31,8 @@ const TITLE: usize = 200;
 const WAIT: Duration = Duration::from_secs(10);
 /// Of what is typed at once.
 const INPUT: usize = 64 * 1024;
+/// How often something may be typed that the program has not read yet.
+const UNREAD: usize = 64;
 const SIZE: std::ops::RangeInclusive<u16> = 2..=1000;
 
 #[derive(Default)]
@@ -51,10 +57,14 @@ struct Term {
     /// Told, it ends with all it runs.
     stop: watch::Sender<bool>,
     pty: axiom_spawn::Pty,
-    input: Mutex<std::fs::File>,
+    /// What is typed waits here: a program that does not read holds up nobody but itself.
+    input: mpsc::SyncSender<String>,
+    /// It is closed: what waits is not typed any more.
+    closed: Arc<AtomicBool>,
     screen: Mutex<vt100::Parser<Said>>,
     version: watch::Sender<u64>,
-    ended: Mutex<Option<String>>,
+    /// When, and how.
+    ended: Mutex<Option<(std::time::Instant, String)>>,
 }
 
 #[derive(Default)]
@@ -149,7 +159,7 @@ impl Terminals {
                 session: t.session.clone(),
                 title: t.title(),
                 busy: t.busy(),
-                ended: lock(&t.ended).clone(),
+                ended: t.how_ended(),
             })
             .collect()
     }
@@ -170,14 +180,7 @@ impl Terminals {
         if command.as_ref().is_some_and(|c| c.len() > INPUT || c.contains('\0')) {
             return Err(bad("that command cannot be typed"));
         }
-        {
-            let mut all = lock(&self.all);
-            // Those that have ended give their room up.
-            all.retain(|_, t| lock(&t.ended).is_none());
-            if all.len() >= MOST {
-                return Err(bad(format!("there are {MOST} terminals; close one")));
-            }
-        }
+        self.make_room()?;
         let job = Job {
             program: match program {
                 Some(p) => p,
@@ -193,14 +196,30 @@ impl Terminals {
             .map_err(|e| bad(format!("the terminal could not be opened: {e}")))?;
         let shell = running.id().unwrap_or(0);
         let mut reader = pty.reader().map_err(|e| bad(e.to_string()))?;
-        let input = pty.writer().map_err(|e| bad(e.to_string()))?;
+        let mut writer = pty.writer().map_err(|e| bad(e.to_string()))?;
         let (stop, mut stopped) = watch::channel(false);
+        let (input, typed) = mpsc::sync_channel::<String>(UNREAD);
+        let closed = Arc::new(AtomicBool::new(false));
+        // It waits for as long as the program does not read, and ends with the terminal: then nobody
+        // has the other end, and what it writes fails.
+        let over = closed.clone();
+        std::thread::Builder::new()
+            .name(format!("typed-{shell}"))
+            .spawn(move || {
+                for text in typed {
+                    if over.load(Relaxed) || writer.write_all(text.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| bad(format!("the terminal could not be opened: {e}")))?;
         let t = Arc::new(Term {
             session,
             shell,
             stop,
             pty,
-            input: Mutex::new(input),
+            input,
+            closed: closed.clone(),
             screen: Mutex::new(vt100::Parser::new_with_callbacks(r, c, BACK, Said::default())),
             version: watch::Sender::new(1),
             ended: Mutex::new(None),
@@ -239,13 +258,30 @@ impl Terminals {
                 },
                 None => "ended".into(),
             };
-            *lock(&w.ended) = Some(words);
+            *lock(&w.ended) = Some((std::time::Instant::now(), words));
             w.version.send_modify(|v| *v += 1);
         });
         if let Some(c) = command {
             t.type_in(&format!("{c}\r"))?;
         }
         Ok(id)
+    }
+
+    /// Room for one more. Those that have ended are kept to be read, and give it up, the first that
+    /// ended first.
+    fn make_room(&self) -> Result<(), WireError> {
+        let mut all = lock(&self.all);
+        while all.len() >= MOST {
+            let first = all
+                .iter()
+                .filter_map(|(id, t)| lock(&t.ended).as_ref().map(|e| (e.0, id.clone())))
+                .min();
+            let Some((_, id)) = first else {
+                return Err(bad(format!("there are {MOST} terminals; close one")));
+            };
+            all.remove(&id);
+        }
+        Ok(())
     }
 
     pub fn input(&self, id: &str, text: &str) -> Result<(), WireError> {
@@ -284,7 +320,7 @@ impl Terminals {
         if t.busy() && !force && lock(&t.ended).is_none() {
             return Err(WireError::new(ErrorCode::Busy, format!("{} still runs in it", t.title())));
         }
-        let _ = t.stop.send(true);
+        t.over();
         lock(&self.all).remove(id);
         Ok(())
     }
@@ -293,7 +329,7 @@ impl Terminals {
     pub fn end(&self) {
         let all = std::mem::take(&mut *lock(&self.all));
         for t in all.values() {
-            let _ = t.stop.send(true);
+            t.over();
         }
     }
 }
@@ -303,8 +339,23 @@ impl Term {
         if lock(&self.ended).is_some() {
             return Err(bad("the terminal has ended"));
         }
-        let mut w = lock(&self.input);
-        w.write_all(text.as_bytes()).and_then(|()| w.flush()).map_err(|e| bad(e.to_string()))
+        self.input.try_send(text.to_owned()).map_err(|e| match e {
+            mpsc::TrySendError::Full(_) => WireError::new(
+                ErrorCode::Busy,
+                "what runs in the terminal does not read what is typed",
+            ),
+            mpsc::TrySendError::Disconnected(_) => bad("the terminal has ended"),
+        })
+    }
+
+    /// It ends, with all that runs in it and what was still to be typed.
+    fn over(&self) {
+        self.closed.store(true, Relaxed);
+        let _ = self.stop.send(true);
+    }
+
+    fn how_ended(&self) -> Option<String> {
+        lock(&self.ended).as_ref().map(|e| e.1.clone())
     }
 
     fn busy(&self) -> bool {
@@ -326,7 +377,7 @@ impl Term {
         let s = p.screen();
         let back = s.scrollback();
         let (r, c) = s.cursor_position();
-        let ended = lock(&self.ended).clone();
+        let ended = self.how_ended();
         Screen {
             terminal: id.to_owned(),
             version,

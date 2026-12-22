@@ -113,3 +113,82 @@ async fn a_terminal_is_typed_into_and_read_as_a_screen() {
         assert!(c.call(open).await.is_err(), "{bad:?}");
     }
 }
+
+async fn open(c: &mut Client, s: &SessionId, command: &str) -> String {
+    let command = (!command.is_empty()).then(|| command.to_owned());
+    let open = Call::TerminalOpen { session: s.clone(), cols: 80, rows: 10, command };
+    c.call(open).await.unwrap()["terminal"].as_str().unwrap().to_owned()
+}
+async fn all(c: &mut Client) -> Vec<TerminalInfo> {
+    serde_json::from_value(c.call(Call::Terminals {}).await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn a_program_that_does_not_read_holds_up_nobody() {
+    let f = fixture();
+    let (mut c, s) = start(&f).await;
+    let t = open(&mut c, &s, "echo at-$((1+1)); sleep 66").await;
+    until(&mut c, &t, "at-2").await;
+    let line = format!("{}\n", "x".repeat(1000)).repeat(60);
+    let mut said = None;
+    for _ in 0..200 {
+        let call = Call::TerminalInput { terminal: t.clone(), text: line.clone() };
+        let one = tokio::time::timeout(LONG, c.call(call)).await.expect("it is answered");
+        if let Err(axiom_host::client::ClientError::Refused(e)) = one {
+            said = Some(e);
+            break;
+        }
+    }
+    assert_eq!(said.expect("it is full at some time").code, ErrorCode::Busy);
+    // The same connection is answered, and it can be closed.
+    assert!(all(&mut c).await.iter().any(|x| x.terminal == t && x.busy));
+    c.call(Call::TerminalClose { terminal: t.clone(), force: true }).await.unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        let name = format!("typed-{}", t.split('_').nth(1).unwrap());
+        let began = Instant::now();
+        let there = || {
+            std::fs::read_dir("/proc/self/task").unwrap().flatten().any(|e| {
+                std::fs::read_to_string(e.path().join("comm")).is_ok_and(|n| n.trim() == name)
+            })
+        };
+        while there() {
+            assert!(began.elapsed() < LONG, "who types ends with the terminal");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn what_has_ended_can_be_read_until_its_room_is_needed() {
+    let f = fixture();
+    let (mut c, s) = start(&f).await;
+    let first = open(&mut c, &s, "echo first-words; exit 3").await;
+    let ended = async |c: &mut Client, t: &str| {
+        let began = Instant::now();
+        while all(c).await.iter().any(|x| x.terminal == t && x.ended.is_none()) {
+            assert!(began.elapsed() < LONG);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    ended(&mut c, &first).await;
+    let second = open(&mut c, &s, "exit 0").await;
+    ended(&mut c, &second).await;
+    // Another is opened: what was said last is there still.
+    let mut more = vec![open(&mut c, &s, "").await];
+    let screen = until(&mut c, &first, "first-words").await;
+    assert_eq!(screen.ended.as_deref(), Some("ended: exit 3"));
+    while all(&mut c).await.len() < 16 {
+        more.push(open(&mut c, &s, "").await);
+    }
+    let there = |all: Vec<TerminalInfo>, t: &str| all.iter().any(|x| x.terminal == t);
+    assert!(there(all(&mut c).await, &first) && there(all(&mut c).await, &second));
+    // The first that ended goes first, and none that runs.
+    more.push(open(&mut c, &s, "").await);
+    assert!(!there(all(&mut c).await, &first) && there(all(&mut c).await, &second));
+    more.push(open(&mut c, &s, "").await);
+    let open = Call::TerminalOpen { session: s.clone(), cols: 80, rows: 10, command: None };
+    assert!(refused(c.call(open).await).message.contains("16 terminals"));
+    let now = all(&mut c).await;
+    assert!(more.iter().all(|t| now.iter().any(|x| x.terminal == *t)));
+}
