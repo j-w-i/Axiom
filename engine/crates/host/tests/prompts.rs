@@ -468,29 +468,33 @@ async fn what_a_program_did_not_take_waits_again() {
     assert_eq!(fates(&t.log, "second;"), [waits.clone(), heard.clone(), waits, heard]);
 }
 
-/// All that waited was taken back: no run begins for it.
+/// What is said after a stop begins a run of its own; not if all of it was taken back.
 #[tokio::test]
 async fn nothing_begins_for_what_was_taken_back() {
+    let [wait, cancelled] = stopped(2);
     let mut t = T::new(&acp(&[
         hear("first;"),
         words("Working."),
-        json!({"sleep": 1200}),
-        end(2, "end_turn"),
+        wait,
+        json!({"sleep": 1000}),
+        cancelled,
         on(),
     ]))
     .await;
     let a = t.agent("goose", Access::Ask).await;
-    t.prompt(&a, "first;").await;
+    let v = t.prompt(&a, "first;").await;
     t.allow_start().await;
     t.working().await;
-    for (text, after) in [("two;", false), ("three;", false), ("four;", true)] {
-        let item = t.says(&a, text, after).await.1;
+    t.cancel(&v).await;
+    for (text, after) in [("two;", false), ("three;", true)] {
+        let (said, item) = t.says(&a, text, after).await;
+        assert_eq!((&said["run"], &said["queued"]), (&v["run"], &json!(true)));
         t.take(&a, &item).await.unwrap();
     }
-    t.ended_with(Outcome::Completed).await;
+    t.ended_with(Outcome::Cancelled).await;
     t.all().await;
     let begun = t.log.iter().filter(|b| matches!(b, Body::RunStarted { .. })).count();
-    assert_eq!((begun, t.told(&["two;", "three;", "four;"])), (1, vec![0; 3]));
+    assert_eq!((begun, t.told(&["two;", "three;"])), (1, vec![0; 2]));
 }
 
 /// Another agent's words are not a person's to take back or to have said now (SI-17, SI-23).
