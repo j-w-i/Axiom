@@ -537,6 +537,30 @@ void main() {
       expect(find.text('No results'), findsOneWidget);
     });
 
+    testWidgets('goes through many lines too', (t) async {
+      final lines = [for (var i = 0; i < 5000; i++) '+needle $i\n'].join();
+      final f = FindInDiff(
+        isOpen: (_) => true,
+        setOpen: (_, {required open}) {},
+        at: (_) => (ScrollController(), 0),
+      );
+      f.take(
+        readDiffs(diff('a', '@@ -0,0 +1,5000 @@\n$lines'), most: 5000),
+        whole: true,
+        space: true,
+      );
+      f.begin();
+      f.words.text = 'needle 4999';
+      await t.pump(const Duration(milliseconds: 200));
+      for (var i = 0; i < 100 && !f.any; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await t.pump();
+      }
+      expect(f.count, '1 of 1 in 1 file');
+      f.close();
+      f.dispose();
+    });
+
     test('is by the words as they are, a thousand at most', () {
       DiffLine l(String s) => DiffLine(DiffKind.add, 1, s);
       final files = [
