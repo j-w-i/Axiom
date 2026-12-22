@@ -133,7 +133,7 @@ class _TalkState extends State<Talk> {
     return _do(() async {
       await s.prompt(session, agent, text, key: d.keyFor(text), after: after);
       d.heard();
-    });
+    }, failed: d.back);
   }
 
   /// Brings back what was said last and not heard, to be changed.

@@ -27,6 +27,7 @@ class Draft {
   String keyFor(String s) {
     if (s != _said) _key = freshKey();
     _said = s;
+    _away = true;
     _changed?.call();
     return _key!;
   }
@@ -55,14 +56,27 @@ class Draft {
   /// It was heard: the same words again are said again.
   void heard() {
     _said = _key = null;
-    _unsure = false;
+    _unsure = _away = false;
+    _changed?.call();
+  }
+
+  /// It was sent and is not answered yet: it is not in the box.
+  bool _away = false;
+
+  /// It could not be said, and is in the box again.
+  void back() {
+    _away = false;
     _changed?.call();
   }
 
   /// The agent has been told these, by name: what was put back for want of an answer goes.
   void told(bool Function(String key) names) {
     if (!_unsure || _key == null || !names(_key!)) return;
-    if (text.text == _said) text.clear();
+    if (text.text == _said) {
+      text.clear();
+    } else if (text.text.startsWith('$_said\n\n')) {
+      text.text = text.text.substring(_said!.length + 2);
+    }
     heard();
   }
 
@@ -79,14 +93,18 @@ class Draft {
     DateTime.now().millisecondsSinceEpoch,
     said: _said,
     key: _said == null ? null : _key,
+    away: _said != null && _away,
   );
 
   void _restore(Kept k) {
     _said = k.said;
     _key = k.key;
     _unsure = k.said != null && k.key != null;
-    // While it was on its way it was not in the box.
-    text.text = k.text.trim().isEmpty ? k.said ?? '' : k.text;
+    // While it was on its way it was not in the box; what is there was written after it.
+    text.text = [
+      if (k.away) k.said ?? '',
+      if (!k.away || k.text.trim().isNotEmpty) k.text,
+    ].join('\n\n');
   }
 
   void dispose() {
@@ -217,17 +235,26 @@ class Drafts {
     return all;
   }
 
-  /// Writes what has changed, one time after another.
+  /// Writes what has changed, one time after another. Until its turn comes it counts as changed: if
+  /// the window goes before, [flushNow] has it.
   Future<void> flush() {
     if (!_keeps || _dirty.isEmpty) return _last;
-    final all = _take();
-    return _last = _last.then((_) => _keeps ? file!.putLater(all) : null);
+    return _last = _last.then((_) async {
+      if (!_keeps || _dirty.isEmpty) return;
+      await file!.putLater(_writing = _take());
+      _writing = const [];
+    });
   }
 
-  /// The same before this returns: the window is about to go. What is on its way there already is
-  /// older, and does not count against it.
+  /// What another isolate writes now.
+  List<Kept> _writing = const [];
+
+  /// The same before this returns: the window is about to go. What is being written goes first, or
+  /// it would be older and come later.
   void flushNow() {
-    if (_keeps && _dirty.isNotEmpty) file!.put(_take());
+    if (!_keeps) return;
+    final before = _writing.isEmpty || file!.waitForLater() ? const <Kept>[] : _writing;
+    if (before.isNotEmpty || _dirty.isNotEmpty) file!.put([...before, ..._take()]);
   }
 
   void dispose() {

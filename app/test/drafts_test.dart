@@ -23,8 +23,8 @@ void main() {
   });
   tearDown(() => dir.deleteSync(recursive: true));
   int now() => DateTime.now().millisecondsSinceEpoch;
-  Kept k(String agent, String text, {int? at, String? said, String? key}) =>
-      Kept('s', agent, text, at ?? now(), said: said, key: key);
+  Kept k(String agent, String text, {int? at, String? said, String? key, bool away = false}) =>
+      Kept('s', agent, text, at ?? now(), said: said, key: key, away: away);
   Map<String, String> words() => {for (final d in f.read().values) d.agent: d.text};
   List<String> beside() =>
       [for (final e in dir.listSync(recursive: true).whereType<File>()) e.path.split('/').last]
@@ -176,6 +176,61 @@ void main() {
       expect(words(), isEmpty);
     });
 
+    test('what was written while it was on its way comes back with it', () {
+      var d = Drafts(f)..keep(true);
+      var a = d.of('s', 'a');
+      final name = a.keyFor('Do it.');
+      a.text.text = 'And test it.';
+      d.dispose();
+      d = Drafts(f)..keep(true);
+      a = d.of('s', 'a');
+      expect(a.text.text, 'Do it.\n\nAnd test it.');
+      a.told((k) => k == name);
+      expect(a.text.text, 'And test it.', reason: 'only that was heard');
+      // It came back, and was changed: what was taken out of it does not come again.
+      a.keyFor('One and two.');
+      a.back();
+      a.text.text = 'One.';
+      d.dispose();
+      d = Drafts(f)..keep(true);
+      expect(d.of('s', 'a').text.text, 'One.');
+      d.dispose();
+    });
+
+    test('the window goes while what was written before is on its way to the file', () async {
+      final d = Drafts(f)..keep(true);
+      d.of('s', 'a').text.text = 'one';
+      final writing = d.flush();
+      d.flushNow();
+      expect(words(), {'a': 'one'}, reason: 'the process may end before the other isolate begins');
+      d.of('s', 'a').text.text = 'one two';
+      d.flushNow();
+      await writing;
+      expect(words(), {'a': 'one two'}, reason: 'what is older does not come back');
+      d.dispose();
+    });
+
+    test('two isolates of one window write one after another', () async {
+      final d = Drafts(f)..keep(true);
+      for (var i = 0; i < 60; i++) {
+        // Sent while it is written: it does not come back.
+        d.of('s', 'sent').text.text = '$i';
+        for (var n = 0; n < 20; n++) {
+          d.of('s', 'l$n').text.text = '$i '.padRight(2000, 'x');
+        }
+        final writing = d.flush();
+        await Future<void>.delayed(Duration(milliseconds: i % 6));
+        d.of('s', 'sent').text.clear();
+        d.of('s', 'now').text.text = '$i';
+        d.flushNow();
+        await writing;
+        final all = words();
+        expect([all.length, all['now'], all['l0']?.trimRight().split(' ').first], [21, '$i', '$i']);
+      }
+      d.dispose();
+      expect(beside(), ['drafts.json', 'drafts.json.lock']);
+    });
+
     test('of two windows', () {
       final one = Drafts(f)..keep(true), two = Drafts(f)..keep(true);
       one.of('s', 'a').text.text = 'of the one';
@@ -264,7 +319,7 @@ void main() {
   });
 
   testWidgets('sent before the window went, and heard: it does not stand there again', (t) async {
-    f.put([k('a', '', said: 'Make it.', key: 'k1')]);
+    f.put([k('a', '', said: 'Make it.', key: 'k1', away: true)]);
     final m = working();
     final s = Asked()
       ..current = m
