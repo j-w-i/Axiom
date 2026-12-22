@@ -120,6 +120,15 @@ void main() {
     await snap(t, 'link-warned');
   });
 
+  testWidgets('one that is odd is asked about, whatever was said of its host', (t) async {
+    final s = await said(t, 'See [bank.example](https://docs.example.com/login) now.');
+    LinkArea.trusted.add('docs.example.com');
+    s.calls.clear();
+    await on(t, 'bank.example');
+    expect(find.text('This link leads to'), findsOneWidget);
+    expect(s.calls, isEmpty);
+  });
+
   testWidgets('what cannot be opened is words, with where it says it leads', (t) async {
     await said(
       t,

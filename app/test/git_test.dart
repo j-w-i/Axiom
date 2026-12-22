@@ -374,6 +374,37 @@ void main() {
       expect(find.textContaining('is not in this list'), findsNothing);
     });
 
+    testWidgets('go with a message, and leave what is written after it', (t) async {
+      final s = await opened(t);
+      await press(t, number('41'));
+      await t.enterText(field('About line 41'), 'too far');
+      await settled(t);
+      final draft = draftOf(t);
+      draft.text.text = 'Look at this.';
+      await settled(t);
+      final gate = s.gate = Completer<void>();
+      s.calls.clear();
+      await press(t, find.bySemanticsLabel('Queue'));
+      expect(s.calls.single.last, startsWith('Look at this.\n\nOn lib/cache.dart, line 41'));
+      draft.text.text = 'And another thing';
+      gate.complete();
+      s.gate = null;
+      await settled(t);
+      expect(draft.text.text, 'And another thing');
+      expect(draft.remarks.all, isEmpty);
+    });
+
+    test('are not forgotten for want of room, as an empty draft is', () {
+      final all = Drafts();
+      addTearDown(all.dispose);
+      final one = all.of('s', 'a')
+        ..remarks.begin('p', [const DiffLine(DiffKind.same, 1, 'x')])!.words.text = 'why?';
+      for (var i = 0; i < Drafts.most + 5; i++) {
+        all.of('s', 'other $i');
+      }
+      expect(all.of('s', 'a'), same(one));
+    });
+
     testWidgets('stay on the side they began on', (t) async {
       await opened(t, prefs: const Prefs(diffSide: true), size: const Size(1500, 900));
       final was = number('11').first, now = number('11').last;
@@ -640,6 +671,25 @@ void main() {
       await snap(t, 'remarks-listed-${size.width.round()}');
     });
   }
+
+  testWidgets('no branch is chosen while git is at work', (t) async {
+    final s = await changed(t, cache, set: (s) => s.branches = const [Branch('topic')]);
+    await t.enterText(field('Commit message'), 'First');
+    await t.enterText(field('New branch'), 'fresh');
+    await settled(t);
+    final gate = s.gate = Completer<void>();
+    s.failsAt = 'commit';
+    await press(t, find.text('Commit 1 file'));
+    await press(t, find.bySemanticsLabel('Branch: main'));
+    await t.tap(find.text('topic'), warnIfMissed: false);
+    await settled(t);
+    expect(s.calls.where((c) => c.first == 'switch'), isEmpty);
+    gate.complete();
+    s.gate = null;
+    await settled(t);
+    await press(t, find.text('topic'));
+    expect(s.calls.where((c) => c.first == 'switch').length, 1);
+  });
 
   testWidgets('what is written while git commits is there still', (t) async {
     final s = await changed(t, cache);
