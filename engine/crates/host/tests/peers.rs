@@ -43,6 +43,10 @@ impl T {
         if let Ok(ms) = std::fs::read_to_string(f.dir.path().join("patience")) {
             c.patience = Duration::from_millis(ms.parse().unwrap());
         }
+        // Or a host not to stay long with nobody there.
+        if let Ok(ms) = std::fs::read_to_string(f.dir.path().join("idle")) {
+            c.idle_exit = Some(Duration::from_millis(ms.parse().unwrap()));
+        }
         c
     }
     pub(crate) async fn new() -> Self {

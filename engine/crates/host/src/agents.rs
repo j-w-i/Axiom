@@ -1476,5 +1476,21 @@ mod tests {
         drop(wanted);
         forget_idle(&mut all);
         assert_eq!(all.len(), 2);
+        // What one wants to know waits for its answer, also after its run.
+        let mut asks = Party::default();
+        asks.agents.insert(AgentId("asks".into()), Arc::default());
+        let ask = axiom_proto::Ask {
+            id: "1".into(),
+            text: "?".into(),
+            own: true,
+            ..axiom_proto::Ask::default()
+        };
+        let open = asks.questions.open(&AgentId("asks".into()), vec![ask]).unwrap();
+        all.insert(SessionId("asks".into()), asks);
+        forget_idle(&mut all);
+        assert_eq!(all.len(), 3);
+        drop(open);
+        forget_idle(&mut all);
+        assert_eq!(all.len(), 2);
     }
 }
