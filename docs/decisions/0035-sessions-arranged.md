@@ -1,4 +1,4 @@
-# NNNN Sessions are arranged in the host, and not in their history
+# 0035 Sessions are arranged in the host, and not in their history
 **Decision** (rows 12, W-7, W-33). A session can be named, pinned, set aside and snoozed. What a person says of it is one row of a table of its own (`arranged`, schema 6) beside the journal's events, not an event: it is their desk and not what happened in the session. It moves neither `last_seq` nor `updated`, so arranging never makes an old session look worked in. A title is an event, as it was, because whoever has the session open is to see it; a batch of nothing but titles does not move `updated` either.
 
 **Two ways out of sight, not three.** *Set aside*: done with, until somebody speaks in it. *Snoozed*: not now, until a time or until it is woken. A session is one or the other. T3 Code has a third, archived, which refuses messages: more to keep up, for nothing a person asked for.
