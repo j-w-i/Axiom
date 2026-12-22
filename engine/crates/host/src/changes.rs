@@ -376,7 +376,9 @@ pub async fn changes(
             head(found).ok_or_else(|| bad(format!("{r} is not known to this repository")))?
         }
     };
-    let (upstream, ahead, behind) = upstream(&git).await?;
+    let remote = remote_of(&git, branch.as_deref()).await?;
+    let (upstream, ahead, behind) =
+        upstream(&git, branch.as_deref(), remote.as_ref().map(|r| r.0.as_str())).await?;
     let diff = git
         .run(&[
             "diff",
@@ -407,7 +409,7 @@ pub async fn changes(
     for (f, d) in files.iter_mut().zip(digests) {
         f.digest = d;
     }
-    let (remote, remote_url) = match remote_of(&git, branch.as_deref()).await? {
+    let (remote, remote_url) = match remote {
         Some((r, u)) => (Some(r), u),
         None => (None, None),
     };
@@ -436,17 +438,44 @@ pub async fn changes(
     })
 }
 
-/// The branch the one that is out follows, and how far apart they are, as of the last fetch.
-async fn upstream(git: &Git) -> Result<(Option<String>, Option<u32>, Option<u32>), WireError> {
+/// The branch the one that is out follows, and how far apart they are, as of the last fetch. One
+/// that was made here and sent has none in the configuration, which Axiom does not write: it follows
+/// the branch it was sent to, once there is one.
+async fn upstream(
+    git: &Git,
+    branch: Option<&str>,
+    remote: Option<&str>,
+) -> Result<(Option<String>, Option<u32>, Option<u32>), WireError> {
     let name =
         git.run(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]).await?;
-    let Some(name) = name.map(|(n, _)| String::from_utf8_lossy(&n).trim().to_owned()) else {
-        return Ok((None, None, None));
-    };
-    let counts = git.run(&["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]).await?;
+    let mut name = name.map(|(n, _)| String::from_utf8_lossy(&n).trim().to_owned());
+    let mut full = "@{upstream}".to_owned();
+    if name.is_none()
+        && let (Some(b), Some(r)) = (branch, remote)
+    {
+        let to = sent_to(git, b).await?;
+        let sent = format!("refs/remotes/{r}/{to}");
+        if git.run(&["show-ref", "--verify", "--quiet", &sent]).await?.is_some() {
+            (name, full) = (Some(format!("{r}/{to}")), sent);
+        }
+    }
+    let Some(name) = name else { return Ok((None, None, None)) };
+    let range = format!("HEAD...{full}");
+    let counts = git.run(&["rev-list", "--left-right", "--count", &range, "--"]).await?;
     let counts = counts.map(|(c, _)| String::from_utf8_lossy(&c).into_owned()).unwrap_or_default();
     let mut n = counts.split_whitespace().filter_map(|x| x.parse().ok());
     Ok((Some(name), n.next(), n.next()))
+}
+
+/// The branch of the remote's that a branch is sent to: the one it follows, or its own name.
+async fn sent_to(git: &Git, on: &str) -> Result<String, WireError> {
+    let merge = git.run(&["config", "--get", &format!("branch.{on}.merge")]).await?;
+    Ok(merge
+        .map(|(m, _)| {
+            String::from_utf8_lossy(&m).trim().trim_start_matches("refs/heads/").to_owned()
+        })
+        .filter(|b| revision(b).is_ok())
+        .unwrap_or_else(|| on.to_owned()))
 }
 
 /// The unit separators git is asked to put between fields and commits.
@@ -1042,7 +1071,7 @@ fn only(diff: &[u8], files: &[String]) -> (Vec<u8>, bool) {
     (out, exact)
 }
 
-/// The remote a branch talks to (its own, or `origin`), with its address.
+/// The remote a branch talks to, with its address: its own, or `origin`, or the only one there is.
 async fn remote_of(
     git: &Git,
     branch: Option<&str>,
@@ -1056,7 +1085,18 @@ async fn remote_of(
         }
         _ => None,
     };
-    let remote = named.unwrap_or_else(|| "origin".into());
+    let remote = match named {
+        Some(r) => r,
+        None => {
+            let all = git.run(&["remote"]).await?.map(|(r, _)| r).unwrap_or_default();
+            let all = String::from_utf8_lossy(&all).into_owned();
+            let mut names = all.lines();
+            match (names.next(), names.next()) {
+                (Some(only), None) => only.to_owned(),
+                _ => "origin".into(),
+            }
+        }
+    };
     if revision(&remote).is_err() {
         return Ok(None);
     }
@@ -1275,13 +1315,7 @@ async fn talking(git: &Git, file: bool) -> Result<(String, String, String, Strin
             }
         }
     }
-    let merge = git.run(&["config", "--get", &format!("branch.{on}.merge")]).await?;
-    let to = merge
-        .map(|(m, _)| {
-            String::from_utf8_lossy(&m).trim().trim_start_matches("refs/heads/").to_owned()
-        })
-        .filter(|b| revision(b).is_ok())
-        .unwrap_or_else(|| on.clone());
+    let to = sent_to(git, &on).await?;
     Ok((remote, url, on, to))
 }
 

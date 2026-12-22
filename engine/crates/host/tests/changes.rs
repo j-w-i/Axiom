@@ -583,3 +583,33 @@ async fn a_commit_that_fails_leaves_no_branch_and_nothing_staged() {
     c.call(commit(&s, vec![same("b.txt")], Some("topic"))).await.unwrap();
     assert_eq!(out(&w, &["symbolic-ref", "--short", "HEAD"]), "topic");
 }
+
+#[tokio::test]
+async fn a_branch_that_was_sent_follows_where_it_was_sent_to() {
+    let f = fixture();
+    let (mut c, s) = start_near(&f).await;
+    let w = f.dir.path().join("w");
+    let bare = f.dir.path().join("remote.git");
+    git(f.dir.path(), &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    git(&w, &["init", "-q", "-b", "main"]);
+    std::fs::write(w.join("a.txt"), "one\n").unwrap();
+    git(&w, &["add", "-A"]);
+    git(&w, &["commit", "-q", "-m", "first"]);
+    // The only remote there is, whatever it is called.
+    git(&w, &["remote", "add", "work", bare.to_str().unwrap()]);
+    std::fs::write(w.join("a.txt"), "two\n").unwrap();
+    let all = changes(&mut c, &s).await;
+    c.call(commit(&s, all_of(&all), Some("topic"))).await.unwrap();
+    let all = changes(&mut c, &s).await;
+    assert_eq!((all.upstream, all.ahead, all.remote.as_deref()), (None, None, Some("work")));
+    let config = std::fs::read(w.join(".git/config")).unwrap();
+    c.call(Call::GitPush { session: s.clone(), repository: None }).await.unwrap();
+    let far = |c: Changes| (c.upstream, c.ahead, c.behind);
+    let to = Some("work/topic".to_owned());
+    assert_eq!(far(changes(&mut c, &s).await), (to.clone(), Some(0), Some(0)));
+    std::fs::write(w.join("a.txt"), "three\n").unwrap();
+    let all = changes(&mut c, &s).await;
+    c.call(commit(&s, all_of(&all), None)).await.unwrap();
+    assert_eq!(far(changes(&mut c, &s).await), (to, Some(1), Some(0)));
+    assert_eq!(std::fs::read(w.join(".git/config")).unwrap(), config, "it was not written");
+}
