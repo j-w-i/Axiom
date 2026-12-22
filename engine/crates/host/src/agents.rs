@@ -1,7 +1,7 @@
 //! Agents of this host: how they are set up, what they run on, where they work, and who is asked.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak, atomic::AtomicU32},
@@ -14,8 +14,8 @@ use axiom_policy::{
     rules::Source,
 };
 use axiom_proto::{
-    AgentId, AgentState, Body, ErrorCode, Execution, HarnessInfo, ItemId, LimitStop, Outcome,
-    RunId, SessionId, WireError, limits, now_ms,
+    AgentId, AgentState, Body, ErrorCode, Execution, HarnessInfo, Hears, ItemId, LimitStop,
+    Outcome, RunId, SessionId, WireError, limits, now_ms,
 };
 use axiom_tools::{Output, Site, browse};
 use serde::{Deserialize, Serialize};
@@ -149,6 +149,16 @@ pub struct Slot {
     pub wakes: AtomicU32,
     /// Who it waits for now.
     pub waits: Mutex<Vec<AgentId>>,
+    /// Held while it is decided what of what waits is told it: nothing is taken back meanwhile.
+    pub telling: tokio::sync::Mutex<()>,
+    /// Held from when something is in the journal until it is kept that it waits: before that nobody
+    /// can tell it from something that was lost. Taken after `telling`, if both are.
+    pub saying: tokio::sync::Mutex<()>,
+    /// What waits until the turn that is on is over. Only while the host runs: over a restart all
+    /// that waits goes with what is said next.
+    later: Mutex<HashSet<ItemId>>,
+    /// What its program does with what is said while it works, as the journal has it from this host.
+    pub hears: Mutex<Option<Hears>>,
     /// Of a delegated agent: what it said last in this run.
     pub said: Mutex<String>,
     /// Of a delegated agent: its program, if it runs.
@@ -275,6 +285,10 @@ pub const LOOP: &str = "axiom";
 pub const NO_LOOP: &str = "this agent ran in Axiom's own loop, which is no more (decision 0023): what it did can be read, and it cannot be spoken to; add another agent";
 
 impl Slot {
+    pub fn later(&self) -> MutexGuard<'_, HashSet<ItemId>> {
+        self.later.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// What it asks of its browser (decision 0021), by its program, through Axiom's MCP server.
     pub async fn browse(&self, act: browse::Act) -> Output {
         self.browser.act(act).await
@@ -1002,10 +1016,26 @@ impl Floor {
             .await
             .map_err(|e| Refused::This(e.to_string()))
     }
-    /// Those that still waited.
-    pub async fn heard(&self, items: Vec<ItemId>) -> Result<Vec<ItemId>, Refused> {
+    /// Those that still waited, each with its place. Whoever reads along knows it before the agent is
+    /// told: what the journal has no word of was not heard.
+    pub async fn heard(&self, items: Vec<ItemId>) -> Result<Vec<(u64, ItemId)>, Refused> {
         let (s, a) = (self.session.id.clone(), self.agent.clone());
-        self.store.heard(s, a, items).await.map_err(|e| Refused::This(e.to_string()))
+        let waited =
+            self.store.heard(s, a, items).await.map_err(|e| Refused::This(e.to_string()))?;
+        if !waited.is_empty() {
+            let items = waited.iter().map(|(_, i)| i.clone()).collect();
+            let agent = self.agent.clone();
+            self.say(vec![Say::Event(Body::PromptHeard { agent, items })]).await?;
+            self.sync().await?;
+        }
+        Ok(waited)
+    }
+    /// It did not take them: they wait again, where they stood.
+    pub async fn unheard(&self, items: Vec<(u64, ItemId, String)>) -> Result<(), Refused> {
+        let (s, a) = (self.session.id.clone(), self.agent.clone());
+        let again = items.iter().map(|(_, i, _)| waiting(&self.agent, i, false)).collect();
+        self.store.unheard(s, a, items).await.map_err(|e| Refused::This(e.to_string()))?;
+        self.say(again).await
     }
     /// Keeps what a delegated agent is to be gone on with. If that fails it begins anew, some day.
     pub async fn resume(&self, with: Option<String>) {
@@ -1032,6 +1062,10 @@ impl Floor {
             let _ = self.store.put_agent(self.session.id.clone(), self.agent.clone(), text).await;
         }
     }
+}
+
+pub fn waiting(agent: &AgentId, item: &ItemId, after: bool) -> Say {
+    Say::Event(Body::PromptWaits { agent: agent.clone(), item: item.clone(), after })
 }
 
 /// An agent ready to run: its program, as it is to be started.
@@ -1186,7 +1220,7 @@ impl Ear {
         if let Some(now) = self.slot.as_mut() {
             now.late |= *now.cancel.borrow();
         }
-        self.permit.send(Word { text, item: Some(item), shown: None, chain });
+        self.permit.send(Word { text, item: Some(item), shown: None, chain, key: None });
         self.run
     }
 }
@@ -1322,8 +1356,13 @@ impl Slot {
     }
 
     /// After a run: whether something was said too late for it that is to begin another. If not,
-    /// the place is free.
-    pub async fn after(&self, rx: &mut mpsc::Receiver<Word>, stopped: bool) -> bool {
+    /// the place is free. `waits`: whether anything waits still; it may have been taken back.
+    pub async fn after(
+        &self,
+        rx: &mut mpsc::Receiver<Word>,
+        stopped: bool,
+        waits: impl Future<Output = bool>,
+    ) -> bool {
         let mut live = self.live.lock().await;
         let mut left = 0;
         while rx.try_recv().is_ok() {
@@ -1331,7 +1370,7 @@ impl Slot {
         }
         let late = live.as_ref().is_some_and(|n| n.late);
         // Stopped by a person: what they had said before waits for the next time they speak.
-        if left == 0 || (stopped && !late) {
+        if left == 0 || (stopped && !late) || !waits.await {
             rx.close();
             *live = None;
             return false;
@@ -1403,7 +1442,8 @@ mod tests {
             let slot = Slot::default();
             let (tx, mut rx) = mpsc::channel(4);
             let (_stop, cancel) = watch::channel(true);
-            let before = Word { text: "before".into(), item: None, shown: None, chain: None };
+            let before =
+                Word { text: "before".into(), item: None, shown: None, chain: None, key: None };
             tx.send(before).await.unwrap();
             *slot.live.lock().await = Some(Now { run: RunId::new(), tx, cancel, late: false });
             match slot.speak().await {
@@ -1411,7 +1451,7 @@ mod tests {
                 Ok(Spoken::Heard(ear)) => drop(ear),
                 _ => unreachable!(),
             }
-            assert_eq!(slot.after(&mut rx, true).await, goes_on);
+            assert_eq!(slot.after(&mut rx, true, async { true }).await, goes_on);
         }
     }
 

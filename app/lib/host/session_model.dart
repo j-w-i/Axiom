@@ -81,6 +81,18 @@ class ItemModel extends ChangeNotifier {
   void _changed() => notifyListeners();
 }
 
+/// Something said to an agent that it has not heard.
+class Waiting {
+  const Waiting(this.item, {this.after = false});
+  final ItemModel item;
+
+  /// Until the turn it is in is over.
+  final bool after;
+
+  /// Another agent said it: it is not a person's to take back.
+  bool get others => item.name.isNotEmpty;
+}
+
 class AgentModel extends ChangeNotifier {
   AgentModel(
     this.id,
@@ -139,6 +151,61 @@ class AgentModel extends ChangeNotifier {
   LimitStop? limit;
   final List<ItemModel> items = [];
 
+  /// What has been said to it and it has not heard, in order. It is not among [items] until it is
+  /// heard: it stands there where it was.
+  List<Waiting> waits = const [];
+
+  /// What was taken back: ↑ brings it again.
+  final List<String> _taken = [];
+
+  /// The names of what was said to it last, as those who said it gave them.
+  final Set<String> named = {};
+  void _name(String key) {
+    named.add(key);
+    if (named.length > 64) named.remove(named.first);
+  }
+
+  /// Whether its program hears words while it works; unknown until it has said so.
+  Hears hears = Hears.unknown;
+
+  /// Counts what has gone from [items] after it was shown: whoever goes along with them begins anew.
+  int gone = 0;
+
+  void _wait(String item, bool after, Set<String> fresh) {
+    if (waits.indexWhere((w) => w.item.id == item) case final at when at >= 0) {
+      waits = [...waits]..[at] = Waiting(waits[at].item, after: after);
+      return;
+    }
+    // It was said this moment, or is waiting again: near the end.
+    final at = items.lastIndexWhere((i) => i.id == item);
+    if (at < 0) return;
+    final i = items.removeAt(at);
+    if (!fresh.contains(item)) gone++;
+    // It is at nothing new because of it, unless there was nothing before.
+    if (identical(last, i)) last = items.lastOrNull ?? i;
+    waits = [...waits, Waiting(i, after: after)];
+  }
+
+  void _heard(List<String> heard) {
+    final now = [
+      for (final w in waits)
+        if (heard.contains(w.item.id)) w.item,
+    ];
+    if (now.isEmpty) return;
+    items.addAll(now);
+    last = now.last;
+    waits = [...waits.where((w) => !heard.contains(w.item.id))];
+  }
+
+  void _takenBack(String item) {
+    final w = waits.where((w) => w.item.id == item).firstOrNull;
+    if (w == null) return;
+    waits = [...waits.where((x) => !identical(x, w))];
+    if (identical(last, w.item)) last = items.lastOrNull;
+    _taken.add(w.item.source);
+    if (_taken.length > 20) _taken.removeAt(0);
+  }
+
   /// It goes on from another's conversation: those items are its own too. Of a branch of Axiom's own
   /// loop, in sessions of before decision 0023.
   void _goesOn(AgentModel of, Branched from) {
@@ -155,7 +222,11 @@ class AgentModel extends ChangeNotifier {
 
   /// What its person has said to it, the last first, the same only once in a row.
   List<String> get said {
-    final all = <String>[];
+    final all = <String>[
+      for (final w in waits.reversed)
+        if (!w.others) w.item.source,
+    ];
+    all.addAll(_taken.reversed);
     for (final i in items.reversed) {
       if (i.kind != ItemKind.prompt || i.name.isNotEmpty || i.open) continue;
       if (all.isEmpty || all.last != i.source) all.add(i.source);
@@ -191,6 +262,9 @@ class SessionModel extends ChangeNotifier {
   bool loaded = false;
   final Map<String, AgentModel> agents = {};
   final Map<String, ItemModel> _open = {};
+
+  /// Items that began in what is applied now: nobody has shown them yet.
+  final _fresh = <String>{};
   final Map<String, String> _runs = {};
   final Map<String, RequestModel> requests = {};
 
@@ -221,6 +295,7 @@ class SessionModel extends ChangeNotifier {
   bool get goesOn => _home && (agents[brought?.agent]?.items.last.run.isNotEmpty ?? false);
 
   void apply(List<Event> events) {
+    _fresh.clear();
     final items = <ItemModel>{}, touched = <AgentModel>{};
     var self = !loaded;
     loaded = true;
@@ -334,6 +409,7 @@ class SessionModel extends ChangeNotifier {
         :final name,
         :final args,
         :final argsCut,
+        :final key,
       ):
         final a = agents[agent];
         if (a == null) {
@@ -344,6 +420,8 @@ class SessionModel extends ChangeNotifier {
           ..beganSeq = e.seq
           ..elsewhere = brought != null && !_home;
         _open[item] = i;
+        _fresh.add(item);
+        if (key != null) a._name(key);
         a.items.add(i);
         a.last = i;
         touched.add(a);
@@ -389,6 +467,26 @@ class SessionModel extends ChangeNotifier {
       case SessionBrought(:final from):
         brought = from;
         return true;
+      case PromptWaits(:final agent, :final item, :final after):
+        if (agents[agent] case final a?) {
+          a._wait(item, after, _fresh);
+          touched.add(a);
+        }
+      case PromptHeard(:final agent, items: final heard):
+        if (agents[agent] case final a?) {
+          a._heard(heard);
+          touched.add(a);
+        }
+      case PromptTaken(:final agent, :final item):
+        if (agents[agent] case final a?) {
+          a._takenBack(item);
+          touched.add(a);
+        }
+      case AgentHears(:final agent, :final how):
+        if (agents[agent] case final a?) {
+          a.hears = how;
+          touched.add(a);
+        }
       case UnknownBody():
         unknown++;
     }

@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 
 import 'app.dart';
 import 'host/host_store.dart';
+import 'shell/drafts_file.dart';
 import 'shell/drop.dart';
 import 'shell/prefs.dart';
 import 'shell/shell.dart';
@@ -26,7 +27,12 @@ Future<void> main() async {
   runApp(
     AxiomApp(
       prefs: PrefsFile('${paths.data}/window.json').open(),
-      home: Shell(store, titleInset: Platform.isMacOS ? 72 : 0, drags: SystemDrags()),
+      home: Shell(
+        store,
+        titleInset: Platform.isMacOS ? 72 : 0,
+        drags: SystemDrags(),
+        kept: DraftsFile('${paths.data}/drafts.json'),
+      ),
     ),
   );
 }

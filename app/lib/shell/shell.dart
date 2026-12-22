@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -36,6 +37,7 @@ import 'bring.dart';
 import 'browser.dart';
 import 'changes.dart';
 import 'drafts.dart';
+import 'drafts_file.dart';
 import 'drop.dart';
 import 'find.dart';
 import 'folder.dart';
@@ -47,12 +49,16 @@ import 'plans.dart';
 import 'settings.dart';
 import 'start.dart';
 import 'talk.dart';
+import 'waiting.dart';
 import 'window.dart';
 
 /// The application's window, on what the host says. Nothing here is specimen data.
 class Shell extends StatefulWidget {
-  const Shell(this.store, {super.key, this.titleInset = 0, this.drags});
+  const Shell(this.store, {super.key, this.titleInset = 0, this.drags, this.kept});
   final HostStore store;
+
+  /// Where what is being written outlives the window; without it nothing of it does.
+  final DraftsFile? kept;
 
   /// Folders that are dropped on the window.
   final Drags? drags;
@@ -118,8 +124,14 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   }
 
   static const _roomy = 1180.0;
-  final _drafts = Drafts();
-  late final _start = StartDraft(widget.store);
+  late final _drafts = Drafts(widget.kept);
+  late final _start = _asKept(StartDraft(widget.store));
+
+  /// With what was being written there when the window closed last, and kept from now on.
+  StartDraft _asKept(StartDraft d) {
+    if (_drafts.start case (final words, final folder)) d.restore(words, folder);
+    return d..addListener(() => _drafts.start = (d.say.text, d.folder.text));
+  }
 
   /// Another agent for a session, while it is set up.
   StartDraft? _more;
@@ -524,9 +536,31 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     );
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _drafts.keep(PrefsScope.of(context).keepDrafts);
+  }
+
+  /// The system asks whether the window may go.
+  @override
+  Future<AppExitResponse> didRequestAppExit() async {
+    _drafts.flushNow();
+    return AppExitResponse.exit;
+  }
+
   /// What came meanwhile is before its person now.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.resumed:
+        break;
+      case AppLifecycleState.inactive:
+        unawaited(_drafts.flush());
+      // It may never be heard of again.
+      case AppLifecycleState.hidden || AppLifecycleState.paused || AppLifecycleState.detached:
+        _drafts.flushNow();
+    }
     if (state == AppLifecycleState.resumed && mounted) setState(() {});
   }
 
@@ -1762,7 +1796,7 @@ class _Display extends StatelessWidget {
             Expanded(
               child: ListenableBuilder(
                 listenable: a,
-                builder: (context, full) => a.last != null || a.ended != null
+                builder: (context, full) => a.last != null || a.ended != null || a.waits.isNotEmpty
                     ? full!
                     : Padding(
                         padding: EdgeInsets.fromLTRB(
@@ -1789,6 +1823,16 @@ class _Display extends StatelessWidget {
                               }
                             },
                       onQuote: acts && !a.loop ? (q) => drafts.of(session.id, a.id).add(q) : null,
+                      foot: acts && !a.loop
+                          ? WaitingRows(
+                              store,
+                              session.id,
+                              a,
+                              draft: drafts.of(session.id, a.id),
+                              live: !stale,
+                              key: ValueKey(('waits', session.id, a.id)),
+                            )
+                          : null,
                     ),
                   ),
                 ),
@@ -1818,6 +1862,16 @@ class _Display extends StatelessWidget {
                             a,
                             draft: drafts.of(session.id, a.id),
                             drafts: drafts,
+                            changed: a.apart
+                                ? null
+                                : () => [
+                                    for (final f in changes.all?.files ?? const <Changed>[])
+                                      if (f.what != 'removed')
+                                        [
+                                          ?changes.repository,
+                                          f.path,
+                                        ].where((p) => p.isNotEmpty).join('/'),
+                                  ],
                             live: !stale,
                             onAgent: onAgent,
                             onStop: switch (a.run) {

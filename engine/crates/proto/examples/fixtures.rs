@@ -68,6 +68,7 @@ fn main() -> Result<(), serde_json::Error> {
             name: "read".into(),
             args: Some(json!({"path": "x"})),
             args_cut: 0,
+            key: None,
         },
         Body::ItemDelta { item: i.clone(), text: "tö\n\"k\"".into() },
         Body::ItemEnded {
@@ -151,6 +152,13 @@ fn main() -> Result<(), serde_json::Error> {
             window: Some(200_000),
             provenance: Provenance::Estimated,
         },
+        Body::PromptWaits { agent: AgentId("a_1".into()), item: ItemId("i_3".into()), after: true },
+        Body::PromptHeard {
+            agent: AgentId("a_1".into()),
+            items: vec![ItemId("i_3".into()), ItemId("i_4".into())],
+        },
+        Body::PromptTaken { agent: AgentId("a_1".into()), item: ItemId("i_5".into()) },
+        Body::AgentHears { agent: AgentId("a_1".into()), how: Hears::After },
     ];
     let cut = vec![
         Event {
@@ -164,6 +172,7 @@ fn main() -> Result<(), serde_json::Error> {
                 name: "write".into(),
                 args: None,
                 args_cut: 300_000,
+                key: None,
             },
         },
         Event {

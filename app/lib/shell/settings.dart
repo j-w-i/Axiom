@@ -16,6 +16,12 @@ import '../ui/tokens.dart';
 import 'keys_page.dart';
 import 'start.dart';
 
+/// What sends to an agent at work in the other of the two ways.
+String otherKeys(Prefs p) {
+  final shift = p.enterSends ? '' : (Command.isMac ? '⇧' : 'Shift+');
+  return Command.isMac ? '$shift⌘Enter' : 'Ctrl+${shift}Enter';
+}
+
 /// What a person chooses about the window.
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
@@ -151,6 +157,27 @@ class SettingsPage extends StatelessWidget {
             label: 'Send with Enter',
             value: p.enterSends,
             onChanged: (v) => set(p.copyWith(enterSends: v)),
+          ),
+        ),
+        row(
+          'While an agent works',
+          'When it hears what you send. ${otherKeys(p)} does the other. A harness that takes one '
+              'thing at a time hears it after its turn.',
+          choose(
+            'While an agent works',
+            const [AxMenuItem(false, 'Say it now'), AxMenuItem(true, 'After its turn')],
+            p.afterTurn,
+            (v) => set(p.copyWith(afterTurn: v)),
+          ),
+        ),
+        row(
+          'Keep unsent words',
+          'What you are writing is there again after the window has closed. It is kept for 30 '
+              'days, in a file of your own on this computer.',
+          AxSwitch(
+            label: 'Keep unsent words',
+            value: p.keepDrafts,
+            onChanged: (v) => set(p.copyWith(keepDrafts: v)),
           ),
         ),
       ]),

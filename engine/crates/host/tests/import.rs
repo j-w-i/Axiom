@@ -354,6 +354,7 @@ async fn it_goes_on_and_says_if_it_went_on_elsewhere() {
         agent: agent.clone(),
         text: text.into(),
         key: None,
+        when: None,
     };
     t.c.call(say("Go on")).await.unwrap();
     let (subject, notices, ended) = until_ended(&mut t, &s).await;
@@ -396,7 +397,8 @@ async fn one_the_program_has_lost_begins_anew() {
         })
         .unwrap();
     t.c.call(Call::Follow { session: s.clone(), after: all.len() as u64 }).await.unwrap();
-    let say = Call::Prompt { session: s.clone(), agent, text: "Go on".into(), key: None };
+    let say =
+        Call::Prompt { session: s.clone(), agent, text: "Go on".into(), key: None, when: None };
     t.c.call(say.clone()).await.unwrap();
     let (_, _, (outcome, error)) = until_ended(&mut t, &s).await;
     assert_eq!(outcome, Outcome::Failed);

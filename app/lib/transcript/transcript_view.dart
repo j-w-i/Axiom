@@ -68,6 +68,7 @@ class TranscriptRows {
   final AgentModel agent;
   final List<TranscriptRow> rows = [];
   int _items = 0;
+  int _gone = 0;
   final List<_Group> _live = [];
 
   /// How many blocks stand beside the work they led to, and how much work stands in one row.
@@ -87,6 +88,15 @@ class TranscriptRows {
   /// Adds what is new. True if anything must be built again.
   bool sync() {
     changedFrom = rows.length;
+    // Something that was shown stands elsewhere now. Rare: it takes a break between saying that
+    // somebody spoke and saying that it was not heard.
+    if (agent.gone != _gone) {
+      _gone = agent.gone;
+      _items = changedFrom = 0;
+      rows.clear();
+      _live.clear();
+      _was = true;
+    }
     while (_items < agent.items.length) {
       final i = agent.items[_items++];
       if (i.rich || _live.isEmpty) {
@@ -171,8 +181,18 @@ class TranscriptRows {
 /// block being written rebuilds alone, at most once per frame. What is being read stays where it is;
 /// at the end, the view follows.
 class TranscriptView extends StatefulWidget {
-  const TranscriptView(this.agent, {super.key, this.onLink, this.onQuote, this.takes = false});
+  const TranscriptView(
+    this.agent, {
+    super.key,
+    this.onLink,
+    this.onQuote,
+    this.takes = false,
+    this.foot,
+  });
   final AgentModel agent;
+
+  /// What stands after everything else, and scrolls with it.
+  final Widget? foot;
 
   /// What was said can be copied whole, and quoted if somebody takes it.
   final bool takes;
@@ -643,9 +663,12 @@ class TranscriptViewState extends State<TranscriptView> {
                       SliverPadding(
                         padding: side.copyWith(bottom: 28),
                         sliver: SliverToBoxAdapter(
-                          child: ListenableBuilder(
-                            listenable: a,
-                            builder: (context, _) => _Ending(a),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              ListenableBuilder(listenable: a, builder: (context, _) => _Ending(a)),
+                              ?widget.foot,
+                            ],
                           ),
                         ),
                       ),
@@ -985,6 +1008,43 @@ class _ProseState extends State<_Prose> {
       closes: last,
       whole: () => wholeCode([...i.doc.closed, ...i.doc.tail], from + k),
       onLink: widget.onLink,
+    );
+  }
+}
+
+/// The beginning of something that was said, on its tile: for what is not among the rows. Built whole,
+/// so not all of it.
+class PromptTile extends StatelessWidget {
+  const PromptTile(this.item, {super.key});
+  final ItemModel item;
+  static const most = 12;
+  @override
+  Widget build(BuildContext context) {
+    final t = Ax.of(context);
+    final all = [...item.doc.closed.take(most + 1), ...item.doc.tail];
+    final blocks = all.take(most).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final (k, b) in blocks.indexed)
+          BlockView(
+            b,
+            voice: item.kind,
+            by: item.name,
+            opens: k == 0,
+            goesOn: k + 1 < blocks.length && blocks[k + 1].continues,
+            closes: k + 1 == blocks.length,
+          ),
+        if (all.length > most)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              'The rest is shown once it is heard',
+              textAlign: TextAlign.right,
+              style: t.type.label.ink(t.colors.ink3),
+            ),
+          ),
+      ],
     );
   }
 }

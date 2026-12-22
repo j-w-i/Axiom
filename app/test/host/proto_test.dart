@@ -87,6 +87,14 @@ void main() {
       [left.messages, left.lines, left.secrets, left.beginning, left.end],
       [12, 1, 2, true, true],
     );
+    final waits = b[PromptWaits]! as PromptWaits;
+    expect([waits.agent, waits.item, waits.after], ['a_1', 'i_3', true]);
+    final heard = b[PromptHeard]! as PromptHeard;
+    expect([heard.agent, ...heard.items], ['a_1', 'i_3', 'i_4']);
+    final taken = b[PromptTaken]! as PromptTaken;
+    expect([taken.agent, taken.item], ['a_1', 'i_5']);
+    final hears = b[AgentHears]! as AgentHears;
+    expect([hears.agent, hears.how], ['a_1', Hears.after]);
     expect((messages[1] as Resync).last, 9);
     final s = SessionInfo.decode(
       ((messages[2] as Answered).result! as List<Object?>).first! as Json,
@@ -445,6 +453,48 @@ void main() {
         expect(i.doc.closed.map((b) => b.text).join('\n\n'), text);
         expect(i.doc.revision, greaterThan(before));
       }
+    });
+
+    test('what is not heard stands apart, and is among the rest from when it is', () {
+      List<Event> said(int seq, String id, {bool after = false, String by = ''}) => [
+        e(seq, ItemStarted(id, 'r', 'a', ItemKind.prompt, by, null)),
+        e(seq + 1, ItemEnded(id, Outcome.completed, 'words of $id', null)),
+        e(seq + 2, PromptWaits('a', id, after: after)),
+      ];
+      final m = SessionModel('s')..apply(start());
+      final a = m.agents['a']!;
+      List<String> items() => [for (final i in a.items) i.id];
+      List<(String, bool)> waits() => [for (final w in a.waits) (w.item.id, w.after)];
+      m.apply(said(4, 'p1', after: true));
+      m.apply([...said(7, 'p2'), ...said(10, 'p3', by: 'Lead')]);
+      expect(items(), ['i']);
+      expect(waits(), [('p1', true), ('p2', false), ('p3', false)]);
+      expect([a.waits.last.others, a.gone], [true, 0]);
+      expect(a.said, ['words of p2', 'words of p1'], reason: 'no other agent\'s');
+      m.apply([e(13, const PromptWaits('a', 'p1'))]);
+      expect(waits().first, ('p1', false));
+      m.apply([
+        e(14, const ItemStarted('j', 'r', 'a', ItemKind.prose, '', null)),
+        e(15, const PromptHeard('a', ['p2', 'p3', 'nobody\'s'])),
+        e(16, const PromptTaken('a', 'p1')),
+        e(17, const AgentHears('a', Hears.decides)),
+      ]);
+      expect(items(), ['i', 'j', 'p2', 'p3']);
+      expect([a.waits, a.last!.id, a.hears], [isEmpty, 'p3', Hears.decides]);
+      expect(a.said, ['words of p1', 'words of p2'], reason: 'what was taken back comes first');
+      // Cut in two between them: it has been shown by then.
+      final cut = said(18, 'p4');
+      m.apply(cut.sublist(0, 2));
+      expect([items().last, a.gone], ['p4', 0]);
+      m.apply(cut.sublist(2));
+      expect([items().last, a.gone, a.waits.single.item.id], ['p3', 1, 'p4']);
+      // Not taken after all, it waits again.
+      m
+        ..apply([
+          e(21, const PromptHeard('a', ['p4'])),
+        ])
+        ..apply([e(22, const PromptWaits('a', 'p4'))]);
+      expect([items().last, a.waits.single.item.id], ['p3', 'p4']);
     });
 
     test('an agent does not run after its run has ended', () {

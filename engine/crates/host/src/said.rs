@@ -50,6 +50,8 @@ pub struct Word {
     /// If another agent says it while this one works: the agents from the session's own to this
     /// one, for what it does once it has it (SI-23).
     pub chain: Option<Vec<AgentId>>,
+    /// The name its client gave it.
+    pub key: Option<String>,
 }
 
 /// How a run ended.
@@ -61,9 +63,19 @@ pub struct Ended {
     pub limit: Option<LimitStop>,
 }
 
-/// The events of something a person said.
+/// The events of something a person said, which waits to be heard: until the turn that is on is
+/// over, if `after`.
 /// `by`: the name of the agent that says it, if it is not a person.
-pub fn said(item: &ItemId, run: &RunId, agent: &AgentId, text: &str, by: &str) -> Vec<Say> {
+/// `key`: the name its client gave it.
+pub fn said(
+    item: &ItemId,
+    run: &RunId,
+    agent: &AgentId,
+    text: &str,
+    by: &str,
+    key: Option<&str>,
+    after: bool,
+) -> Vec<Say> {
     let item = item.clone();
     vec![
         Say::Event(Body::ItemStarted {
@@ -74,9 +86,11 @@ pub fn said(item: &ItemId, run: &RunId, agent: &AgentId, text: &str, by: &str) -
             name: by.to_owned(),
             args: None,
             args_cut: 0,
+            key: key.map(str::to_owned),
         }),
         Say::Text(item.clone(), text.to_owned()),
-        Say::End(item, Outcome::Completed, None),
+        Say::End(item.clone(), Outcome::Completed, None),
+        Say::Event(Body::PromptWaits { agent: agent.clone(), item, after }),
     ]
 }
 

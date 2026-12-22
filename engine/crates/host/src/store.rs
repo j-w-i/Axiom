@@ -6,7 +6,7 @@ use std::{
 };
 
 use axiom_journal::{Error, Journal, Reader, Result};
-use axiom_proto::{AgentId, Event, ItemId, RunId, SessionId, SessionInfo, limits};
+use axiom_proto::{AgentId, Body, Event, ItemId, RunId, SessionId, SessionInfo, limits};
 use tokio::sync::{mpsc, oneshot};
 
 /// An append waits with others and shares their commit.
@@ -157,8 +157,33 @@ impl Store {
         id: SessionId,
         agent: AgentId,
         items: Vec<ItemId>,
-    ) -> Result<Vec<ItemId>> {
+    ) -> Result<Vec<(u64, ItemId)>> {
         self.write(move |j| j.heard(&id, &agent, &items)).await
+    }
+    pub async fn unheard(
+        &self,
+        id: SessionId,
+        agent: AgentId,
+        items: Vec<(u64, ItemId, String)>,
+    ) -> Result<()> {
+        self.write(move |j| j.unheard(&id, &agent, &items)).await
+    }
+    pub async fn take_back(
+        &self,
+        id: SessionId,
+        agent: AgentId,
+        item: ItemId,
+    ) -> Result<Option<String>> {
+        self.write(move |j| j.take_back(&id, &agent, &item)).await
+    }
+    pub async fn last_with(
+        &self,
+        id: SessionId,
+        words: String,
+        among: u32,
+        most: u32,
+    ) -> Result<Vec<Body>> {
+        self.read_with(move |r| r.last_with(&id, &words, among, most)).await
     }
     pub async fn put_frames(
         &self,

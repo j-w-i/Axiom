@@ -166,7 +166,7 @@ impl T {
         text: &str,
     ) -> Result<Value, axiom_host::client::ClientError> {
         let (session, agent) = (self.s.clone(), a.clone());
-        self.c.call(Call::Prompt { session, agent, text: text.into(), key: None }).await
+        self.c.call(Call::Prompt { session, agent, text: text.into(), key: None, when: None }).await
     }
     /// What a person is asked meanwhile, they allow once: that its program may be started.
     async fn answer_all(&mut self, e: Body) -> Option<(Outcome, Option<String>)> {

@@ -13,12 +13,12 @@ use serde_json::{Value, json};
 use crate::common;
 use common::*;
 
-struct T {
-    f: Fixture,
-    c: Client,
-    s: SessionId,
+pub struct T {
+    pub f: Fixture,
+    pub c: Client,
+    pub s: SessionId,
     /// All that was said, so far.
-    log: Vec<Body>,
+    pub log: Vec<Body>,
     /// Its host gives agents its own tools, as the app's does.
     bridge: bool,
 }
@@ -26,7 +26,7 @@ struct T {
 const FAKE: &str = env!("CARGO_BIN_EXE_host-fake-agent");
 
 impl T {
-    async fn new(script: &[Value]) -> Self {
+    pub async fn new(script: &[Value]) -> Self {
         let f = fixture();
         for d in ["w", "home", "bin"] {
             std::fs::create_dir(f.dir.path().join(d)).unwrap();
@@ -53,11 +53,11 @@ impl T {
         f.serve_with(c);
         f.client().await
     }
-    async fn restart(&mut self) {
+    pub async fn restart(&mut self) {
         self.c.call(Call::Shutdown { force: true }).await.unwrap();
         self.restart_after_stop().await;
     }
-    async fn restart_after_stop(&mut self) {
+    pub async fn restart_after_stop(&mut self) {
         for _ in 0..1000 {
             if !self.f.paths.token().exists() {
                 break;
@@ -71,7 +71,7 @@ impl T {
                 .unwrap();
         self.c.call(Call::Follow { session: self.s.clone(), after }).await.unwrap();
     }
-    fn script(&self, all: &[Value]) {
+    pub fn script(&self, all: &[Value]) {
         let text: String = all.iter().map(|v| format!("{v}\n")).collect();
         std::fs::write(self.f.dir.path().join("bin/script.jsonl"), text).unwrap();
         let _ = std::fs::remove_file(self.f.dir.path().join("bin/heard.jsonl"));
@@ -79,7 +79,7 @@ impl T {
     fn at(&self, s: &str) -> String {
         std::fs::canonicalize(self.f.dir.path()).unwrap().join(s).to_str().unwrap().into()
     }
-    fn heard(&self) -> String {
+    pub fn heard(&self) -> String {
         std::fs::read_to_string(self.f.dir.path().join("bin/heard.jsonl")).unwrap_or_default()
     }
     fn add(&self, harness: &str, access: Access, trust: bool) -> Call {
@@ -100,16 +100,16 @@ impl T {
             apart: false,
         }
     }
-    async fn agent(&mut self, harness: &str, access: Access) -> AgentId {
+    pub async fn agent(&mut self, harness: &str, access: Access) -> AgentId {
         let call = self.add(harness, access, true);
         AgentId(self.c.call(call).await.unwrap()["agent"].as_str().unwrap().into())
     }
-    async fn prompt(&mut self, a: &AgentId, text: &str) -> Value {
+    pub async fn prompt(&mut self, a: &AgentId, text: &str) -> Value {
         let (session, agent) = (self.s.clone(), a.clone());
-        let call = Call::Prompt { session, agent, text: text.into(), key: None };
+        let call = Call::Prompt { session, agent, text: text.into(), key: None, when: None };
         self.c.call(call).await.unwrap()
     }
-    async fn until<R>(&mut self, mut f: impl FnMut(&Body) -> Option<R>) -> (R, Vec<Body>) {
+    pub async fn until<R>(&mut self, mut f: impl FnMut(&Body) -> Option<R>) -> (R, Vec<Body>) {
         let mut all = Vec::new();
         loop {
             let m = self.c.next_within(Duration::from_secs(30)).await.unwrap();
@@ -126,7 +126,7 @@ impl T {
             }
         }
     }
-    async fn ended(&mut self) -> (Outcome, Option<String>, Vec<Body>) {
+    pub async fn ended(&mut self) -> (Outcome, Option<String>, Vec<Body>) {
         let ((o, e), all) = self
             .until(|b| match b {
                 Body::RunEnded { outcome, error, .. } => Some((*outcome, error.clone())),
@@ -156,7 +156,7 @@ impl T {
         self.c.call(call).await.unwrap();
     }
     /// The question whether it may be started.
-    async fn allow_start(&mut self) -> (String, String) {
+    pub async fn allow_start(&mut self) -> (String, String) {
         let (id, digest, subject, scope) = self.question().await;
         self.answer(id, Answer::Once, digest).await;
         (subject, scope)
@@ -171,7 +171,7 @@ impl T {
     }
 }
 
-fn texts(all: &[Body], kind: ItemKind) -> Vec<String> {
+pub fn texts(all: &[Body], kind: ItemKind) -> Vec<String> {
     let of: Vec<&ItemId> = all
         .iter()
         .filter_map(|b| match b {
@@ -189,7 +189,7 @@ fn texts(all: &[Body], kind: ItemKind) -> Vec<String> {
 
 // Goose, by the Agent Client Protocol.
 
-fn acp(more: &[Value]) -> Vec<Value> {
+pub fn acp(more: &[Value]) -> Vec<Value> {
     let mut all = vec![
         json!({"hear": {"method": "initialize"}}),
         json!({"say": {"jsonrpc": "2.0", "id": 0, "result": {"protocolVersion": 1, "agentCapabilities": {}}}}),
@@ -199,13 +199,13 @@ fn acp(more: &[Value]) -> Vec<Value> {
     all.extend_from_slice(more);
     all
 }
-fn hear(text: &str) -> Value {
+pub fn hear(text: &str) -> Value {
     json!({"hear": {"method": "session/prompt", "params": {"prompt": [{"type": "text", "text": text}]}}})
 }
 fn say(u: Value) -> Value {
     json!({"say": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": u}}})
 }
-fn words(t: &str) -> Value {
+pub fn words(t: &str) -> Value {
     say(
         json!({"sessionUpdate": "agent_message_chunk", "messageId": t, "content": {"type": "text", "text": t}}),
     )
@@ -220,7 +220,7 @@ fn ask(id: u64, command: &str) -> Value {
 fn answered(id: u64, option: &str) -> Value {
     json!({"hear": {"id": id, "result": {"outcome": {"outcome": "selected", "optionId": option}}}})
 }
-fn end(id: u64, stop: &str) -> Value {
+pub fn end(id: u64, stop: &str) -> Value {
     json!({"say": {"jsonrpc": "2.0", "id": id, "result": {"stopReason": stop}}})
 }
 
@@ -402,7 +402,8 @@ async fn what_a_delegated_agent_may_not_be() {
     std::fs::copy(FAKE, t.f.dir.path().join("w/goose")).unwrap();
     std::os::unix::fs::symlink(t.at("w/goose"), t.f.dir.path().join("bin/goose")).unwrap();
     let (session, agent) = (t.s.clone(), a.clone());
-    let e = t.c.call(Call::Prompt { session, agent, text: "x".into(), key: None }).await;
+    let e =
+        t.c.call(Call::Prompt { session, agent, text: "x".into(), key: None, when: None }).await;
     assert!(e.unwrap_err().to_string().contains("inside what an agent may write"));
     // Nor one that lies where agents have their copies.
     let copies = t.f.dir.path().join("home/.axiom-work/s");
@@ -412,7 +413,8 @@ async fn what_a_delegated_agent_may_not_be() {
     std::os::unix::fs::symlink(t.at("home/.axiom-work/s/goose"), t.f.dir.path().join("bin/goose"))
         .unwrap();
     let (session, agent) = (t.s.clone(), a.clone());
-    let e = t.c.call(Call::Prompt { session, agent, text: "x".into(), key: None }).await;
+    let e =
+        t.c.call(Call::Prompt { session, agent, text: "x".into(), key: None, when: None }).await;
     assert!(e.unwrap_err().to_string().contains("inside what an agent may write"));
     // It keeps its harness.
     let execution = Execution { harness: "claude".into(), ..execution };
@@ -520,7 +522,7 @@ async fn a_session_of_the_loop_is_read_and_its_agents_are_not_spoken_to() {
     assert!(all.iter().any(|b| matches!(b, Body::AgentAdded { from: Some(_), plan: false, .. })));
     for a in ["a_loop", "a_branch"] {
         let (session, agent) = (t.s.clone(), AgentId(a.into()));
-        let said = Call::Prompt { session, agent, text: "go on".into(), key: None };
+        let said = Call::Prompt { session, agent, text: "go on".into(), key: None, when: None };
         let e = t.c.call(said).await.unwrap_err().to_string();
         assert!(e.contains("Axiom's own loop") && e.contains("cannot be spoken to"), "{a}: {e}");
         let set = Call::AgentSet {
@@ -695,7 +697,7 @@ async fn when_it_dies_that_is_said_and_it_begins_anew() {
 
 // Claude Code, which can be gone on with.
 
-fn claude(more: &[Value]) -> Vec<Value> {
+pub fn claude(more: &[Value]) -> Vec<Value> {
     let mut all = vec![
         json!({"hear": {"type": "control_request", "request": {"subtype": "initialize"}}, "as": "i"}),
         json!({"say": {"type": "control_response", "response": {"subtype": "success", "request_id": "$i/request_id", "response": {"commands": [], "models": []}}}}),
@@ -703,7 +705,7 @@ fn claude(more: &[Value]) -> Vec<Value> {
     all.extend_from_slice(more);
     all
 }
-fn turn(text: &str, reply: &str) -> Vec<Value> {
+pub fn turn(text: &str, reply: &str) -> Vec<Value> {
     vec![
         json!({"hear": {"type": "user", "message": {"role": "user", "content": text}}, "as": "p"}),
         json!({"say": {"type": "system", "subtype": "init", "uuid": "u1", "session_id": "$p/session_id", "claude_code_version": "2.1.330", "cwd": "/w", "tools": [], "model": "claude-opus-5-5", "permissionMode": "acceptEdits"}}),
@@ -987,7 +989,8 @@ async fn a_program_of_the_persons_own() {
     let all = list(t.c.call(Call::Harnesses {}).await.unwrap());
     assert!(all.iter().all(|h| h.id != id));
     let (session, agent) = (t.s.clone(), a);
-    let e = t.c.call(Call::Prompt { session, agent, text: "x".into(), key: None }).await;
+    let e =
+        t.c.call(Call::Prompt { session, agent, text: "x".into(), key: None, when: None }).await;
     assert!(e.unwrap_err().to_string().contains("was removed"));
 }
 
@@ -1189,7 +1192,8 @@ async fn what_was_set_up_otherwise_is_not_started() {
     drop(db);
     t.restart_after_stop().await;
     let (session, agent) = (t.s.clone(), a);
-    let e = t.c.call(Call::Prompt { session, agent, text: "go".into(), key: None }).await;
+    let e =
+        t.c.call(Call::Prompt { session, agent, text: "go".into(), key: None, when: None }).await;
     assert!(e.unwrap_err().to_string().contains("its own tools only"));
     assert!(!t.f.dir.path().join("bin/seen.json").exists());
 }
@@ -1452,57 +1456,57 @@ async fn pi_runs_an_accounts_model_by_its_rpc_and_only_works() {
 // own loop, which goes (decision 0023).
 
 /// Whatever it is told next is done with at once.
-fn any(stop: &str) -> Value {
+pub fn any(stop: &str) -> Value {
     json!({"until": {"method": "session/prompt"}, "as": "p",
         "say": {"jsonrpc": "2.0", "id": "$p/id", "result": {"stopReason": stop}}})
 }
 /// It works until it is stopped, and then it is.
-fn stopped(id: u64) -> [Value; 2] {
+pub fn stopped(id: u64) -> [Value; 2] {
     [json!({"until": {"method": "session/cancel"}}), end(id, "cancelled")]
 }
 /// It works on, until it is ended.
-fn on() -> Value {
+pub fn on() -> Value {
     json!({"until": {"method": "nothing that comes"}})
 }
 /// It answers the prompt `id` with an error.
-fn fails(id: u64, words: &str) -> Value {
+pub fn fails(id: u64, words: &str) -> Value {
     json!({"say": {"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": words}}})
 }
 
 impl T {
     /// What its program plays the next time it is started; what it heard before is kept.
-    fn then(&self, all: &[Value]) {
+    pub fn then(&self, all: &[Value]) {
         let text: String = all.iter().map(|v| format!("{v}\n")).collect();
         std::fs::write(self.f.dir.path().join("bin/script.jsonl"), text).unwrap();
     }
     /// How often each was told to its program, over all its starts.
-    fn told(&self, what: &[&str]) -> Vec<usize> {
+    pub fn told(&self, what: &[&str]) -> Vec<usize> {
         let heard = self.heard();
         what.iter().map(|w| heard.matches(w).count()).collect()
     }
-    async fn say_to(
+    pub async fn say_to(
         &mut self,
         a: &AgentId,
         text: &str,
         key: Option<&str>,
     ) -> Result<Value, axiom_host::client::ClientError> {
         let (session, agent, key) = (self.s.clone(), a.clone(), key.map(str::to_owned));
-        self.c.call(Call::Prompt { session, agent, text: text.into(), key }).await
+        self.c.call(Call::Prompt { session, agent, text: text.into(), key, when: None }).await
     }
-    async fn cancel(&mut self, v: &Value) {
+    pub async fn cancel(&mut self, v: &Value) {
         let run = RunId(v["run"].as_str().unwrap().into());
         self.c.call(Call::Cancel { session: self.s.clone(), run }).await.unwrap();
     }
     /// Until it says something.
-    async fn working(&mut self) {
+    pub async fn working(&mut self) {
         self.until(|b| matches!(b, Body::ItemStarted { kind: ItemKind::Prose, .. }).then_some(()))
             .await;
     }
-    async fn ended_with(&mut self, outcome: Outcome) {
+    pub async fn ended_with(&mut self, outcome: Outcome) {
         while self.ended().await.0 != outcome {}
     }
     /// Again until it is not refused because the agent is still at work.
-    async fn soon(&mut self, call: Call) -> Value {
+    pub async fn soon(&mut self, call: Call) -> Value {
         for _ in 0..200 {
             match self.c.call(call.clone()).await {
                 Err(e) if e.to_string().contains("at work") => {
@@ -2099,9 +2103,15 @@ async fn killed_host_with(stays: bool) {
         apart: false,
     };
     let agent = AgentId(c.call(call).await.unwrap()["agent"].as_str().unwrap().into());
-    c.call(Call::Prompt { session: session.clone(), agent, text: "go".into(), key: None })
-        .await
-        .unwrap();
+    c.call(Call::Prompt {
+        session: session.clone(),
+        agent,
+        text: "go".into(),
+        key: None,
+        when: None,
+    })
+    .await
+    .unwrap();
     // Its start is asked about.
     let (request, digest) = loop {
         let m = c.next_within(LONG).await.unwrap().expect("the question");

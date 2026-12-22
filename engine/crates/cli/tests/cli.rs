@@ -305,9 +305,15 @@ mod scripted {
         if started {
             c.call(Call::Follow { session: session.clone(), after: 0 }).await.unwrap();
             let (s, a) = (session.clone(), AgentId(agent.clone()));
-            c.call(Call::Prompt { session: s, agent: a, text: "hello".into(), key: None })
-                .await
-                .unwrap();
+            c.call(Call::Prompt {
+                session: s,
+                agent: a,
+                text: "hello".into(),
+                key: None,
+                when: None,
+            })
+            .await
+            .unwrap();
             loop {
                 let m =
                     tokio::time::timeout(Duration::from_secs(30), c.next()).await.unwrap().unwrap();

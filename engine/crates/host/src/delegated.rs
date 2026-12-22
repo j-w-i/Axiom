@@ -12,13 +12,14 @@ use std::{
 use axiom_harness::{
     Answer, By, Caps, ChoiceKind, Diff, Done, Error, Event, Events, Filled, Frame, Frames, Gone,
     Handle, Harness, KNOWN, Kind, Level, Lost, Name, Names, NotFound, Program, Progress, Prompts,
-    Question, Ready, Server, Settled, Site, Start, Stopped, Took, Trust, Why, find, find::take,
+    Question, Ready, Server, Settled, Site, Start, Steer, Stopped, Took, Trust, Why, find,
+    find::take,
 };
 use axiom_policy::{
     Access, Approval, Ask, Place, Reach, Unsandboxed, audit::Containment, rules::Decision,
 };
 use axiom_proto::{
-    AgentState, Answerable, Body, HarnessInfo, ItemId, ItemKind, Lane, LimitStop, ModelInfo,
+    AgentState, Answerable, Body, HarnessInfo, Hears, ItemId, ItemKind, Lane, LimitStop, ModelInfo,
     OriginalState, Outcome, Provenance, RequestId, RunId, Todo, TodoState, Usage, UsedOn, limits,
     now_ms,
 };
@@ -278,13 +279,15 @@ impl Worker {
         if !before.is_empty() {
             self.floor.say(before).await?;
         }
-        if let Some(Word { text, shown, .. }) = prompt {
+        if let Some(Word { text, shown, key, .. }) = prompt {
             let item = ItemId::new();
             let (by, show) = match &shown {
                 Some((by, show)) => (by.as_str(), show),
                 None => ("", &text),
             };
-            self.floor.say(said(&item, run, &self.floor.agent, show, by)).await?;
+            let agent = &self.floor.agent;
+            let _saying = self.slot.saying.lock().await;
+            self.floor.say(said(&item, run, agent, show, by, key.as_deref(), false)).await?;
             self.floor.sync().await?;
             self.floor.wait(&item, &text).await?;
             self.waits.push((item, text));
@@ -441,6 +444,7 @@ impl Worker {
             unheard: false,
             _grant: grant,
             ready: false,
+            steer: Steer::No,
             resumes: false,
             untold: self.setup.apart.is_some(),
             resume: self.setup.resume.clone(),
@@ -552,6 +556,8 @@ struct Attempt {
     containment: Containment,
     _grant: Option<Grant>,
     ready: bool,
+    /// What it does with what is said while it works, once it is ready.
+    steer: Steer,
     resumes: bool,
     /// It works in a copy and has not been told so: what it goes on with was not told it, or there
     /// is nothing to go on with.
@@ -595,6 +601,62 @@ struct Open {
     long: bool,
     prose: bool,
     diffs: Vec<Diff>,
+}
+
+/// What is said to it in one run, on its way from the inbox.
+struct Words {
+    /// To be told as soon as it can hear it.
+    now: Vec<(ItemId, String)>,
+    /// To be told when its turn is over. As many as may be said so (`server::prompt`).
+    later: Vec<(ItemId, String)>,
+    /// All there have been, by when they came: nothing is told twice.
+    came: HashMap<ItemId, usize>,
+    /// So many have come.
+    n: usize,
+}
+
+impl Words {
+    fn new(now: Vec<(ItemId, String)>) -> Self {
+        let came: HashMap<_, _> = now.iter().enumerate().map(|(n, w)| (w.0.clone(), n)).collect();
+        Self { n: now.len(), now, later: Vec::new(), came }
+    }
+
+    /// One has come, or is wanted now after all. The chain it brings, if it is to be told now.
+    fn put(&mut self, w: Word, after: bool) -> Option<Vec<axiom_proto::AgentId>> {
+        let item = w.item?;
+        if let Some(at) = self.later.iter().position(|l| l.0 == item) {
+            if !after {
+                self.now.push(self.later.remove(at));
+            }
+            return None;
+        }
+        if self.came.contains_key(&item) {
+            return None;
+        }
+        self.came.insert(item.clone(), self.n);
+        self.n += 1;
+        if after { &mut self.later } else { &mut self.now }.push((item, w.text));
+        w.chain.filter(|_| !after)
+    }
+
+    /// Those that wait for the end of the turn no longer are let go: a turn may be long, and what is
+    /// taken back in it is not held until it is over. One that is wanted now comes once more.
+    fn only(&mut self, waits: &HashSet<ItemId>) {
+        let Self { later, came, .. } = self;
+        later.retain(|(i, _)| {
+            let stays = waits.contains(i);
+            if !stays {
+                came.remove(i);
+            }
+            stays
+        });
+    }
+
+    /// The turn is over: all of them, in the order in which they came.
+    fn turned(&mut self) {
+        self.now.append(&mut self.later);
+        self.now.sort_by_key(|w| self.came.get(&w.0).copied());
+    }
 }
 
 /// Of one item's text, held to tell what is new when all of it is said again.
@@ -717,33 +779,41 @@ impl Attempt {
     async fn work(
         &mut self,
         inbox: &mut mpsc::Receiver<Word>,
-        mut words: Vec<(ItemId, String)>,
+        words: Vec<(ItemId, String)>,
         cancel: &mut watch::Receiver<bool>,
     ) -> Result<Done, Stop> {
-        let mut noted: HashSet<ItemId> = words.iter().map(|w| w.0.clone()).collect();
+        let mut words = Words::new(words);
+        let mut turned = false;
         self.opened(cancel).await?;
         let mut done =
             Done { outcome: Outcome::Completed, stop: String::new(), error: None, why: None };
-        while !words.is_empty() && done.outcome == Outcome::Completed && !*cancel.borrow() {
+        while !words.now.is_empty() && done.outcome == Outcome::Completed && !*cancel.borrow() {
             while let Ok(w) = inbox.try_recv() {
-                if let Some(item) = w.item
-                    && noted.insert(item.clone())
-                {
-                    self.asked_by(w.chain);
-                    words.push((item, w.text));
-                }
+                // What was to wait for the end of a turn has waited for it, once there was one.
+                let after = !turned && self.after(&w);
+                self.asked_by(words.put(w, after));
             }
-            match self.give(&mut words).await? {
+            match self.give(&mut words.now).await? {
                 Given::Taken(_) => {}
-                // All of it was taken back: there is nothing to wait for.
-                Given::Nothing => continue,
+                // All of it was taken back: there is no turn, and nothing waits for its end.
+                Given::Nothing => {
+                    words.turned();
+                    continue;
+                }
                 Given::NotNow => {
                     return Err(Stop::Failed(format!("{} takes nothing now", self.name)));
                 }
             }
-            done = self.until_done(inbox, &mut words, &mut noted, cancel).await?;
+            done = self.until_done(inbox, &mut words, cancel).await?;
+            words.turned();
+            turned = true;
         }
         Ok(done)
+    }
+
+    /// Whether it is to wait until the turn is over.
+    fn after(&self, w: &Word) -> bool {
+        w.item.as_ref().is_some_and(|i| self.slot.later().contains(i))
     }
 
     /// Until its session is there.
@@ -771,9 +841,13 @@ impl Attempt {
     /// was not answered, and nothing is done twice.
     async fn give(&mut self, words: &mut Vec<(ItemId, String)>) -> Result<Given, Stop> {
         let items: Vec<ItemId> = words.iter().map(|w| w.0.clone()).collect();
-        // What has been taken back meanwhile is not told.
+        // Whoever wants something back meanwhile waits until it is known whether it was heard.
+        let slot = self.slot.clone();
+        let _telling = slot.telling.lock().await;
+        // What has been taken back is not told.
         let waited = self.floor.heard(items).await?;
-        words.retain(|w| waited.contains(&w.0));
+        words.retain(|w| waited.iter().any(|(_, i)| *i == w.0));
+        slot.later().retain(|i| !words.iter().any(|w| w.0 == *i));
         if words.is_empty() {
             return Ok(Given::Nothing);
         }
@@ -800,9 +874,11 @@ impl Attempt {
                 Ok(Given::Taken(took == Took::Began))
             }
             Err(e) => {
-                for (item, text) in words.iter() {
-                    self.floor.wait(item, text).await?;
-                }
+                let again = |(n, i): (u64, ItemId)| {
+                    let text = words.iter().find(|w| w.0 == i)?.1.clone();
+                    Some((n, i, text))
+                };
+                self.floor.unheard(waited.into_iter().filter_map(again).collect()).await?;
                 match e {
                     axiom_harness::Refused::Busy | axiom_harness::Refused::NotReady => {
                         Ok(Given::NotNow)
@@ -863,8 +939,7 @@ impl Attempt {
     async fn until_done(
         &mut self,
         inbox: &mut mpsc::Receiver<Word>,
-        words: &mut Vec<(ItemId, String)>,
-        noted: &mut HashSet<ItemId>,
+        words: &mut Words,
         cancel: &mut watch::Receiver<bool>,
     ) -> Result<Done, Stop> {
         let mut stopping = false;
@@ -889,24 +964,26 @@ impl Attempt {
                     Some(Event::Done(d)) => return Ok(d),
                     Some(e) => self.tell(e).await?,
                 },
-                Some(w) = inbox.recv(), if !stopping && words.is_empty() => {
-                    let Some(item) = w.item else { continue };
-                    if !noted.insert(item.clone()) {
+                Some(w) = inbox.recv(), if !stopping && words.now.is_empty() => {
+                    let after = self.after(&w);
+                    words.only(&self.slot.later());
+                    self.asked_by(words.put(w, after));
+                    // One that takes one thing at a time is not even asked: it is told what waits
+                    // after this turn, and until then it can be taken back.
+                    if words.now.is_empty() || self.steer == Steer::No {
                         continue;
                     }
-                    self.asked_by(w.chain);
-                    words.push((item, w.text));
                     // What it cannot hear now it is told after this turn. If it began a turn of its
                     // own, the one it was given in had ended: that end, told now or still to come,
                     // is not the end of this one.
-                    if let Given::Taken(true) = self.give(words).await?
+                    if let Given::Taken(true) = self.give(&mut words.now).await?
                         && self.early.take().is_none()
                     {
                         behind += 1;
                     }
                 }
                 // Who joins while it works is told it now, as Axiom's word.
-                () = joined(&mut self.roster), if !stopping && words.is_empty() => {
+                () = joined(&mut self.roster), if !stopping && words.now.is_empty() => {
                     let Some((text, met)) = self.others(true).await else { continue };
                     // One that takes one thing at a time is told with what it is given next.
                     let Ok(took) = self.say(&text, By::Person).await? else { continue };
@@ -1158,6 +1235,8 @@ impl Attempt {
     async fn is_ready(&mut self, r: Ready) -> Result<(), Stop> {
         self.ready = true;
         self.resumes = r.caps.resume;
+        self.steer = r.caps.steer;
+        self.hears().await?;
         // What it goes on with was told it.
         if self.resume.as_deref() == Some(r.session.as_str()) {
             self.untold = false;
@@ -1179,6 +1258,21 @@ impl Attempt {
         Ok(())
     }
 
+    /// Says once what it does with what is said while it works.
+    async fn hears(&self) -> Result<(), Stop> {
+        let how = match self.steer {
+            Steer::Yes => Hears::Now,
+            Steer::No => Hears::After,
+            Steer::AgentDecides => Hears::Decides,
+        };
+        let known = |h: &mut Option<Hears>| h.replace(how) == Some(how);
+        if known(&mut self.slot.hears.lock().unwrap_or_else(PoisonError::into_inner)) {
+            return Ok(());
+        }
+        let agent = self.floor.agent.clone();
+        Ok(self.floor.say(vec![Say::Event(Body::AgentHears { agent, how })]).await?)
+    }
+
     async fn begin_item(
         &mut self,
         item: &ItemId,
@@ -1190,7 +1284,7 @@ impl Attempt {
         // Outside a run nothing is shown: there is nothing it would be part of.
         let Some(run) = self.run.clone() else { return Ok(()) };
         let (item, agent) = (item.clone(), self.floor.agent.clone());
-        let body = Body::ItemStarted { item, run, agent, kind, name, args, args_cut };
+        let body = Body::ItemStarted { item, run, agent, kind, name, args, args_cut, key: None };
         Ok(self.floor.say(vec![Say::Event(body)]).await?)
     }
 
@@ -1381,6 +1475,7 @@ impl Floor {
             name: String::new(),
             args: None,
             args_cut: 0,
+            key: None,
         };
         let mut say = vec![Say::Event(body)];
         say.extend(noted(item, text));
@@ -1540,4 +1635,43 @@ fn result(diffs: &[Diff], error: Option<&str>) -> Option<Value> {
         out.insert("diff".into(), json!(text));
     }
     (!out.is_empty()).then_some(Value::Object(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word(n: usize) -> Word {
+        let text = format!("w{n}");
+        Word { text, item: Some(ItemId(n.to_string())), shown: None, chain: None, key: None }
+    }
+
+    #[test]
+    fn what_is_taken_back_in_a_turn_is_not_held_until_it_is_over() {
+        let mut w = Words::new(vec![(ItemId("first".into()), "first".into())]);
+        w.now.clear();
+        let mut waits = HashSet::new();
+        for n in 0..100 {
+            w.only(&waits);
+            // Every tenth stays.
+            waits.retain(|i: &ItemId| i.0.ends_with('0'));
+            waits.insert(ItemId(n.to_string()));
+            w.put(word(n), true);
+        }
+        assert!(w.later.len() <= 12 && w.came.len() <= 13, "{}", w.later.len());
+        // Wanted now after all: it comes again, whether it was let go meanwhile or not.
+        waits.remove(&ItemId("90".into()));
+        w.put(word(80), false);
+        w.only(&waits);
+        w.put(word(90), false);
+        let texts = |w: &Words| w.now.iter().map(|w| w.1.clone()).collect::<Vec<_>>();
+        assert_eq!(texts(&w), ["w80", "w90"]);
+        w.now.clear();
+        w.put(word(100), true);
+        w.turned();
+        assert_eq!(
+            texts(&w),
+            ["w0", "w10", "w20", "w30", "w40", "w50", "w60", "w70", "w99", "w100"]
+        );
+    }
 }

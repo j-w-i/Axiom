@@ -21,6 +21,7 @@ fn started(seq: u64, i: &str) -> Event {
             name: String::new(),
             args: None,
             args_cut: 0,
+            key: None,
         },
     )
 }
@@ -614,14 +615,14 @@ fn what_was_said_waits_until_it_is_heard() {
     let texts =
         |a: &AgentId| r.pending(&s, a).unwrap().into_iter().map(|(_, t)| t).collect::<Vec<_>>();
     assert_eq!(texts(&a), ["one", "two", "three"]);
-    assert_eq!(j.heard(&s, &a, &[i("i2")]).unwrap(), [i("i2")]);
+    assert_eq!(j.heard(&s, &a, &[i("i2")]).unwrap(), [(2, i("i2"))]);
     assert_eq!(texts(&a), ["one", "three"]);
     j.put_pending(&s, &a, &i("i4"), "four").unwrap();
     assert_eq!(texts(&a), ["one", "three", "four"]);
     assert_eq!(texts(&b), ["other"]);
     assert_eq!(
         j.heard(&s, &a, &[i("i1"), i("nobody"), i("i4")]).unwrap(),
-        [i("i1"), i("i4")],
+        [(1, i("i1")), (4, i("i4"))],
         "those that waited"
     );
     assert_eq!((texts(&a), texts(&b)), (vec!["three".to_string()], vec!["other".to_string()]));
@@ -650,12 +651,76 @@ fn what_waits_is_taken_back_or_heard_and_never_both() {
     assert_eq!(j.take_back(&s, &a, &i("i1")).unwrap(), None, "once");
     // Taken back, it is not heard.
     let r = Reader::open(&p).unwrap();
-    assert_eq!(j.heard(&s, &a, &[i("i1"), i("i2")]).unwrap(), [i("i2")]);
+    assert_eq!(j.heard(&s, &a, &[i("i1"), i("i2")]).unwrap(), [(2, i("i2"))]);
     // Heard, it is not taken back.
     assert_eq!(j.take_back(&s, &a, &i("i2")).unwrap(), None);
-    assert_eq!(j.heard(&s, &a, &[i("i3")]).unwrap(), [i("i3")]);
+    assert_eq!(j.heard(&s, &a, &[i("i3")]).unwrap(), [(3, i("i3"))]);
     assert_eq!(j.take_back(&s, &a, &i("i3")).unwrap(), None);
     assert!(r.pending(&s, &a).unwrap().is_empty());
+}
+
+/// What a program did not take after all waits where it stood, whatever was said in between.
+#[test]
+fn what_was_not_heard_after_all_keeps_its_place() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("j");
+    let mut j = Journal::open(&p).unwrap();
+    let s = SessionId::new();
+    j.create(&s, "t", None, 1).unwrap();
+    let a = AgentId("a".into());
+    let i = |n: &str| ItemId(n.into());
+    let r = Reader::open(&p).unwrap();
+    let texts = || r.pending(&s, &a).unwrap().into_iter().map(|(_, t)| t).collect::<Vec<_>>();
+    // All that waited is heard, so that the numbers begin anew.
+    for before in [vec![("i1", "one")], vec![("i1", "one"), ("i2", "two")]] {
+        for (x, t) in &before {
+            j.put_pending(&s, &a, &i(x), t).unwrap();
+        }
+        let items: Vec<ItemId> = before.iter().map(|(x, _)| i(x)).collect();
+        let heard = j.heard(&s, &a, &items).unwrap();
+        for (x, t) in [("n1", "new"), ("n2", "newer")] {
+            j.put_pending(&s, &a, &i(x), t).unwrap();
+        }
+        let again: Vec<(u64, ItemId, String)> = heard
+            .into_iter()
+            .zip(&before)
+            .map(|((n, item), (_, t))| (n, item, (*t).to_owned()))
+            .collect();
+        j.unheard(&s, &a, &again).unwrap();
+        let mut want: Vec<&str> = before.iter().map(|b| b.1).collect();
+        want.extend(["new", "newer"]);
+        assert_eq!(texts(), want);
+        let all: Vec<ItemId> =
+            r.pending(&s, &a).unwrap().into_iter().map(|(item, _)| item).collect();
+        assert_eq!(j.heard(&s, &a, &all).unwrap().len(), want.len());
+    }
+    // Between others, where nobody took its place.
+    for (x, t) in [("i1", "one"), ("i2", "two"), ("i3", "three")] {
+        j.put_pending(&s, &a, &i(x), t).unwrap();
+    }
+    let two = j.heard(&s, &a, &[i("i2")]).unwrap().remove(0);
+    j.unheard(&s, &a, &[(two.0, two.1, "two".into())]).unwrap();
+    assert_eq!(texts(), ["one", "two", "three"]);
+}
+
+#[test]
+fn the_last_events_with_some_words_are_found() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("j");
+    let mut j = Journal::open(&p).unwrap();
+    let s = SessionId::new();
+    j.create(&s, "t", None, 1).unwrap();
+    let title =
+        |seq, t: &str| Event { seq, at: seq, body: Body::SessionTitled { title: t.into() } };
+    j.append(&s, &[title(2, "red 100%"), title(3, "blue"), title(4, "red_")]).unwrap();
+    let r = Reader::open(&p).unwrap();
+    let found = |words: &str, among| r.last_with(&s, words, among, 1000).unwrap();
+    let is = |t: &str| Body::SessionTitled { title: t.into() };
+    assert_eq!(found("red", 10), [is("red_"), is("red 100%")], "the last first");
+    assert_eq!(found("red", 2), [is("red_")], "of the last two");
+    assert_eq!(found("100%", 10), [is("red 100%")], "as they are, not as a pattern");
+    assert!(r.last_with(&SessionId::new(), "red", 10, 1000).unwrap().is_empty());
+    assert!(r.last_with(&s, "red", 10, 20).unwrap().is_empty(), "too long");
 }
 
 #[test]

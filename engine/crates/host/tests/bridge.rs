@@ -199,8 +199,13 @@ fn script() -> Vec<Value> {
 async fn started() -> (T, AgentId, RunId) {
     let mut t = T::new(&script()).await;
     let lead = t.add("Lead", "goose", Access::Ask).await;
-    let call =
-        Call::Prompt { session: t.s.clone(), agent: lead.clone(), text: "go".into(), key: None };
+    let call = Call::Prompt {
+        session: t.s.clone(),
+        agent: lead.clone(),
+        text: "go".into(),
+        key: None,
+        when: None,
+    };
     let run = RunId(t.c.call(call).await.unwrap()["run"].as_str().unwrap().into());
     let (id, digest, _) = t.question().await;
     t.answer(id, Answer::Once, digest).await;
@@ -429,7 +434,8 @@ async fn a_program_keeps_its_own_tools() {
     }
     let v = t.c.call(good).await.unwrap();
     let a = AgentId(v["agent"].as_str().unwrap().into());
-    let call = Call::Prompt { session: t.s.clone(), agent: a, text: "go".into(), key: None };
+    let call =
+        Call::Prompt { session: t.s.clone(), agent: a, text: "go".into(), key: None, when: None };
     t.c.call(call).await.unwrap();
     let (id, digest, subject) = t.question().await;
     assert!(subject.contains("--allowedTools mcp__axiom__agent,mcp__axiom__browser"), "{subject}");
@@ -490,6 +496,7 @@ async fn a_programs_own_server_is_what_its_browser_reaches() {
             agent: lead.clone(),
             text: "go".into(),
             key: None,
+            when: None,
         };
         t.c.call(call).await.unwrap();
         let (id, digest, _) = t.question().await;

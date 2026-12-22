@@ -11,6 +11,7 @@ mod host;
 mod import;
 mod live;
 mod peers;
+mod prompts;
 mod quota;
 mod schedules;
 mod terminals;

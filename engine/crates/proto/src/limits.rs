@@ -240,7 +240,11 @@ impl Body {
             Body::RequestOpened { .. }
             | Body::AgentState { .. }
             | Body::AgentContext { .. }
-            | Body::RunStarted { .. } => {}
+            | Body::RunStarted { .. }
+            | Body::PromptWaits { .. }
+            | Body::PromptHeard { .. }
+            | Body::PromptTaken { .. }
+            | Body::AgentHears { .. } => {}
         }
     }
 }
@@ -343,6 +347,7 @@ mod tests {
                 name: nul(),
                 args: wide(),
                 args_cut: 0,
+                key: None,
             },
             Body::ItemDelta { item: i.clone(), text: nul() },
             Body::ItemEnded {
@@ -446,6 +451,7 @@ mod tests {
                 name: "t".into(),
                 args: Some(args),
                 args_cut: 0,
+                key: None,
             };
             b.fit();
             let Body::ItemStarted { args, args_cut, .. } = &b else { panic!() };

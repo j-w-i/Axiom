@@ -28,6 +28,7 @@ mod outbox;
 pub mod paths;
 mod peers;
 pub mod programs;
+mod prompts;
 mod quota;
 mod replay;
 mod said;

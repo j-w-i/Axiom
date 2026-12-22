@@ -9,12 +9,14 @@ use serde_json::Value;
 mod filled;
 mod import;
 pub mod limits;
+mod prompts;
 mod quota;
 mod schedules;
 pub mod script;
 
 pub use filled::{Filled, PROMPT};
 pub use import::*;
+pub use prompts::{Hears, Moment};
 pub use quota::{AccountLimits, LimitStop, PlanWindow, WindowKind};
 pub use schedules::*;
 
@@ -372,6 +374,9 @@ pub enum Body {
         /// How long they were, if they were too long to keep: then `args` is absent.
         #[serde(default, skip_serializing_if = "none")]
         args_cut: u64,
+        /// Of what a person said: the name their client gave it ([`Call::Prompt`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
     },
     /// Text appended to an item. Coalesced: one per item per flush.
     #[serde(rename = "item.delta")]
@@ -463,6 +468,24 @@ pub enum Body {
     /// Where the beginning of the session is from (decision 0026).
     #[serde(rename = "session.brought")]
     SessionBrought(Box<BroughtIn>),
+    /// Something said to an agent waits to be heard by it. Said again if it changes.
+    #[serde(rename = "prompt.waits")]
+    PromptWaits {
+        agent: AgentId,
+        item: ItemId,
+        /// Until the turn it is in is over ([`Moment::After`]).
+        #[serde(default, skip_serializing_if = "not")]
+        after: bool,
+    },
+    /// It is told these now: they wait no longer.
+    #[serde(rename = "prompt.heard")]
+    PromptHeard { agent: AgentId, items: Vec<ItemId> },
+    /// A person has taken it back, and the agent has heard nothing of it.
+    #[serde(rename = "prompt.taken")]
+    PromptTaken { agent: AgentId, item: ItemId },
+    /// What an agent's program does with what is said to it while it works, as it has said itself.
+    #[serde(rename = "agent.hears")]
+    AgentHears { agent: AgentId, how: Hears },
     /// Something newer than this build.
     #[serde(untagged)]
     Unknown(Value),
@@ -1397,7 +1420,18 @@ pub enum Call {
         /// The client's own name for it. Said twice with the same, it is said once.
         #[serde(default)]
         key: Option<String>,
+        /// Absent: now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        when: Option<Moment>,
     },
+    /// Takes back what a person said and the agent has not heard. Answers with its `text`, or with
+    /// [`ErrorCode::Heard`].
+    #[serde(rename = "prompt.take")]
+    PromptTake { session: SessionId, agent: AgentId, item: ItemId },
+    /// Says what waits as soon as the agent can hear it; to one that is not at work, at once, with
+    /// all else that waits for it. Answers with the run.
+    #[serde(rename = "prompt.now")]
+    PromptNow { session: SessionId, agent: AgentId, item: ItemId },
     /// A person's answer.
     #[serde(rename = "request.answer")]
     Answer {
@@ -1874,6 +1908,8 @@ pub enum ErrorCode {
     BadRequest,
     NotFound,
     Busy,
+    /// The agent has heard it already.
+    Heard,
     Internal,
     #[serde(other)]
     Unknown,
@@ -1902,6 +1938,10 @@ pub const KNOWN: &[&str] = &[
     "agent.context",
     "todo",
     "session.brought",
+    "prompt.waits",
+    "prompt.heard",
+    "prompt.taken",
+    "agent.hears",
 ];
 
 impl Body {

@@ -53,7 +53,7 @@ async fn claude_code_works_once() {
     let agent = AgentId(c.call(lead).await.unwrap()["agent"].as_str().unwrap().into());
     // There to be listed; never spoken to, so never started.
     c.call(other).await.unwrap();
-    let call = Call::Prompt { session: s.clone(), agent, text: SAYS.into(), key: None };
+    let call = Call::Prompt { session: s.clone(), agent, text: SAYS.into(), key: None, when: None };
     c.call(call).await.unwrap();
     let began = Instant::now();
     let (mut starts, mut ended) = (0, None);
