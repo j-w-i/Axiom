@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart';
@@ -879,7 +880,8 @@ class UndoLine extends StatelessWidget {
               AxButton(
                 label: 'Undo',
                 shortcut: Command.undo.keys,
-                size: 28,
+                // Its word is not cut, however large it is.
+                size: math.max(28, MediaQuery.textScalerOf(context).scale(13) * 1.5),
                 onPressed: () => unawaited(desk.undo()),
               ),
             ],

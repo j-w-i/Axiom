@@ -654,6 +654,39 @@ void main() {
     s.dispose();
   });
 
+  testWidgets('at 200 %, in the smallest window, nothing overflows', (t) async {
+    final s = some()..current = opened('c', 'Write the guide');
+    s.rows['a']!.addAll({'pinned': true, 'place': '1'});
+    s.rows['d']!.addAll({'snoozed_at': 1});
+    s
+      ..show()
+      ..needs = [waits('a', Need.failed)];
+    await mount(t, Shell(s), size: const Size(760, 520), textScale: 2);
+    await t.pump();
+    await t.tap(find.bySemanticsLabel('Sessions'));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    await snap(t, 'sessions-200-list');
+    await t.scrollUntilVisible(row('Queue'), 60, scrollable: find.byType(Scrollable).first);
+    await choose(t, 'Queue', 'Set aside');
+    expect(t.takeException(), isNull);
+    final undo = find.text('Undo'), key = find.ancestor(of: undo, matching: find.byType(AxButton));
+    expect(t.getSize(undo).height, lessThan(t.getSize(key).height), reason: 'the word is whole');
+    await t.scrollUntilVisible(
+      find.bySemanticsLabel('Snoozed, 1'),
+      60,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await t.tap(find.bySemanticsLabel('Snoozed, 1'));
+    await t.pumpAndSettle();
+    await t.scrollUntilVisible(row('Token'), 60, scrollable: find.byType(Scrollable).first);
+    await t.tap(row('Token'), buttons: kSecondaryButton);
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    await snap(t, 'sessions-200-menu');
+    s.dispose();
+  });
+
   test('a time to come is said as short as it can be', () {
     final now = DateTime(2026, 12, 21, 14, 20);
     expect(whenOf(DateTime(2026, 12, 21, 17, 5), now), '17:05');
