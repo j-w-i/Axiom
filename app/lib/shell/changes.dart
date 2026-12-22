@@ -20,6 +20,7 @@ import '../ui/surface.dart';
 import '../ui/tokens.dart';
 import 'branches.dart';
 import 'drafts.dart';
+import 'find_in_diff.dart';
 import 'remarks.dart';
 import 'start.dart';
 import 'texts.dart';
@@ -160,7 +161,30 @@ class ChangesView extends StatefulWidget {
   State<ChangesView> createState() => _ChangesViewState();
 }
 
-class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
+class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView>, _Finds<ChangesView> {
+  @override
+  late final find = FindInDiff(
+    isOpen: (p) => !_now.folded && _now.opened.contains(p),
+    setOpen: (p, {required open}) {
+      if (open && _now.folded) _now.fold();
+      if (_now.opened.contains(p) != open) _now.toggle(p);
+    },
+    at: (p) => (_scroll, _now.files.indexWhere((f) => f.$1.path == p) * _Remarks._rowHeight),
+  );
+
+  Object? _searched;
+
+  /// What is searched is what is shown.
+  void _search(DiffShape shape) {
+    final now = (_now.files, shape.space);
+    if (now == _searched) return;
+    _searched = now;
+    final whole = _now.all?.whole ?? true;
+    scheduleMicrotask(() {
+      if (mounted) find.take([for (final f in now.$1) f.$2], whole: whole, space: now.$2);
+    });
+  }
+
   @override
   (String, Draft) get told => (widget.agent, widget.draft);
 
@@ -388,7 +412,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([widget.changes, _remarks]),
+    listenable: Listenable.merge([widget.changes, _remarks, find]),
     builder: (context, _) => _build(context),
   );
 
@@ -642,6 +666,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
 
   Widget _build(BuildContext context) {
     final now = widget.changes;
+    _search(diffShape(context));
     _review(_scroll, (path) => now.files.indexWhere((f) => f.$1.path == path), (path) {
       if (now.folded) now.fold();
       if (!now.opened.contains(path)) now.toggle(path);
@@ -673,7 +698,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
                 files.fold(0, (n, f) => n + f.$2.removed),
               ),
             const SizedBox(width: 2),
-            if (n > 0) DiffMenu(onClose: now.opened.isEmpty ? null : now.closeAll),
+            if (n > 0) ...[findKey, DiffMenu(onClose: now.opened.isEmpty ? null : now.closeAll)],
             AxButton.icon(
               AxIcon.refresh,
               label: 'Refresh',
@@ -716,20 +741,25 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
       if (widget.tail.isNotEmpty) const SizedBox(height: 10),
       ...widget.tail,
     ];
-    return ListView.builder(
-      controller: _scroll,
-      padding: const EdgeInsets.fromLTRB(8, 0, AxSpace.edge, AxSpace.edge),
-      itemCount: head.length + shown + more + tail.length,
-      itemBuilder: (context, i) => i < head.length
-          ? head[i]
-          : i < head.length + shown
-          ? _file(files[i - head.length], i - head.length, n)
-          : i < head.length + shown + more
-          ? Padding(
-              padding: const EdgeInsets.fromLTRB(AxSpace.card, 10, AxSpace.card, 0),
-              child: Text('There is more than can be shown here.', style: t.type.label.ink(c.ink3)),
-            )
-          : tail[i - head.length - shown - more],
+    return finding(
+      ListView.builder(
+        controller: _scroll,
+        padding: const EdgeInsets.fromLTRB(8, 0, AxSpace.edge, AxSpace.edge),
+        itemCount: head.length + shown + more + tail.length,
+        itemBuilder: (context, i) => i < head.length
+            ? head[i]
+            : i < head.length + shown
+            ? _file(files[i - head.length], i - head.length, n)
+            : i < head.length + shown + more
+            ? Padding(
+                padding: const EdgeInsets.fromLTRB(AxSpace.card, 10, AxSpace.card, 0),
+                child: Text(
+                  'There is more than can be shown here.',
+                  style: t.type.label.ink(c.ink3),
+                ),
+              )
+            : tail[i - head.length - shown - more],
+      ),
     );
   }
 
@@ -740,6 +770,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
       f.$1,
       f.$2,
       remarks: this,
+      find: find,
       last: i == n - 1,
       open: widget.changes.opened.contains(f.$1.path),
       onOpen: () => widget.changes.toggle(f.$1.path),
@@ -771,6 +802,7 @@ class _FileRow extends StatelessWidget {
     required this.open,
     required this.onOpen,
     required this.remarks,
+    required this.find,
     this.leading,
     this.notes = const [],
     this.tag,
@@ -789,6 +821,7 @@ class _FileRow extends StatelessWidget {
   /// Nothing can be done with it.
   final bool shut;
   final _Remarks remarks;
+  final FindInDiff find;
 
   final Changed file;
   final FileDiff diff;
@@ -884,6 +917,8 @@ class _FileRow extends StatelessWidget {
                   lines,
                   shape: shape,
                   name: name,
+                  lit: find.lit?.$1 == file.path ? find.lit!.$2 : null,
+                  litKey: find.place,
                   onRange: (side, l) => remarks.begin(file.path, file.digest, side, l),
                   notes: remarks.notes(file.path, shape.space ? lines : withoutSpace(lines)),
                 ),
@@ -906,6 +941,48 @@ class _FileRow extends StatelessWidget {
 }
 
 String _upper(String s) => s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
+
+/// Finding in the changes that are shown, with the key for finding while the panel has the keyboard.
+mixin _Finds<W extends StatefulWidget> on State<W> {
+  FindInDiff get find;
+  bool _within = false;
+
+  Widget finding(Widget list) => Focus(
+    focusNode: find.home,
+    includeSemantics: false,
+    onFocusChange: (v) => setState(() => _within = v),
+    child: OnCommand(
+      Command.findHere,
+      _within ? find.begin : null,
+      child: ListenableBuilder(
+        listenable: find,
+        builder: (context, list) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (find.open) FindInDiffBar(find),
+            Expanded(child: list!),
+          ],
+        ),
+        child: list,
+      ),
+    ),
+  );
+
+  Widget get findKey => AxButton.icon(
+    AxIcon.search,
+    label: 'Find in the changes',
+    shortcut: Command.findHere.keys,
+    tone: AxTone.quiet,
+    size: 26,
+    onPressed: find.open ? find.close : find.begin,
+  );
+
+  @override
+  void dispose() {
+    find.dispose();
+    super.dispose();
+  }
+}
 
 /// What a person says about lines of a file, where the lines are. It is kept with what is being said
 /// to the agent, so that it is there again when the panel has shown something else.
@@ -994,7 +1071,29 @@ class CopyView extends StatefulWidget {
   State<CopyView> createState() => _CopyViewState();
 }
 
-class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
+class _CopyViewState extends State<CopyView> with _Remarks<CopyView>, _Finds<CopyView> {
+  @override
+  late final find = FindInDiff(
+    isOpen: (p) => !_shut.contains(p),
+    setOpen: (p, {required open}) => setState(() => open ? _shut.remove(p) : _shut.add(p)),
+    at: (p) => (_scroll, (_all?.files.indexWhere((f) => f.path == p) ?? 0) * _Remarks._rowHeight),
+  );
+
+  Object? _searched;
+  void _search(DiffShape shape) {
+    final now = (_all, _diffs, shape.space);
+    if (now == _searched || _all == null) return;
+    _searched = now;
+    scheduleMicrotask(() {
+      if (!mounted) return;
+      find.take(
+        [for (final f in now.$1!.files) now.$2[f.path] ?? FileDiff(f.path)],
+        whole: now.$1!.whole,
+        space: now.$3,
+      );
+    });
+  }
+
   @override
   (String, Draft) get told => (widget.agent.name, widget.draft);
 
@@ -1188,8 +1287,8 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
       children: [
         Expanded(
           child: ListenableBuilder(
-            listenable: _remarks,
-            builder: (context, _) => _list(context, all, files, words, only),
+            listenable: Listenable.merge([_remarks, find]),
+            builder: (context, _) => finding(_list(context, all, files, words, only)),
           ),
         ),
         if (files.isNotEmpty && _atWork)
@@ -1255,6 +1354,7 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
   ) {
     final t = Ax.of(context), c = t.colors;
     final quiet = _busy || _atWork;
+    _search(diffShape(context));
     _review(_scroll, (path) => files.indexWhere((f) => f.path == path), (path) {
       if (_shut.contains(path)) setState(() => _shut.remove(path));
     });
@@ -1267,12 +1367,14 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (files.isNotEmpty)
+            if (files.isNotEmpty) ...[
+              findKey,
               DiffMenu(
                 onClose: files.every((f) => _shut.contains(f.path))
                     ? null
                     : () => setState(() => _shut.addAll(files.map((f) => f.path))),
               ),
+            ],
             AxButton.icon(
               AxIcon.refresh,
               label: 'Refresh',
@@ -1409,6 +1511,7 @@ class _CopyViewState extends State<CopyView> with _Remarks<CopyView> {
       f,
       _diffs[f.path] ?? FileDiff(f.path),
       remarks: this,
+      find: find,
       last: last,
       open: !_shut.contains(f.path),
       onOpen: () => setState(() {

@@ -375,7 +375,7 @@ class _DiffLinesState extends State<DiffLines> {
         child: line,
       );
     }
-    return l == widget.lit && side != DiffSide.was
+    return l == widget.lit && (side != DiffSide.was || l.kind == DiffKind.remove)
         ? KeyedSubtree(key: widget.litKey, child: line)
         : line;
   }

@@ -8,6 +8,7 @@ import 'package:axiom/patterns/transcript_parts.dart';
 import 'package:axiom/shell/branches.dart';
 import 'package:axiom/shell/changes.dart';
 import 'package:axiom/shell/drafts.dart';
+import 'package:axiom/shell/find_in_diff.dart';
 import 'package:axiom/shell/folder.dart';
 import 'package:axiom/shell/remarks.dart';
 import 'package:axiom/shell/shell.dart';
@@ -445,6 +446,106 @@ void main() {
       r.begin('a', const []);
       expect([r.all.length, r.all.first.path], [50, 'a']);
       expect(r.all[1].lines.first.number, lessThan(r.all[2].lines.first.number));
+    });
+  });
+
+  group('finding in the changes', () {
+    String diff(String path, String body) => '--- $path\n+++ $path\n$body';
+    Changes many({bool whole = true, String word = 'needle'}) => Changes(
+      repository: true,
+      branch: 'main',
+      whole: whole,
+      files: [for (var i = 0; i < 40; i++) Changed('lib/f$i.dart', 'changed', digest: 'd$i')],
+      diff: [
+        for (var i = 0; i < 40; i++)
+          i == 33
+              ? diff('lib/f33.dart', '@@ -7,2 +7,2 @@\n a\n-old Needle\n+new\n')
+              : i == 35
+              ? diff('lib/f35.dart', '@@ -1 +1,2 @@\n x\n+a $word here\n')
+              : diff('lib/f$i.dart', '@@ -1 +1 @@\n-x\n+y\n'),
+      ].join(),
+    );
+    Future<void> hold(WidgetTester t, LogicalKeyboardKey k) async {
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(k);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await settled(t);
+    }
+
+    testWidgets('goes through all files, opens what it finds, and closes it again', (t) async {
+      final s = await changed(t, many());
+      final refresh = find.bySemanticsLabel('Refresh');
+      // Its key is the conversation's, unless the panel has the keyboard.
+      await hold(t, LogicalKeyboardKey.keyF);
+      expect(field('Find in the conversation'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settled(t);
+      Focus.of(t.element(find.descendant(of: refresh, matching: find.byType(CustomPaint)).first))
+          .requestFocus();
+      await settled(t);
+      final before = FocusManager.instance.primaryFocus;
+      await hold(t, LogicalKeyboardKey.keyF);
+      expect(field('Find in the conversation'), findsNothing);
+      await t.enterText(field('Find in the changes'), 'needle');
+      await settled(t);
+      await settled(t);
+      expect(find.text('1 of 2 in 2 files'), findsOneWidget);
+      // A removed line, in a file that was closed and far down.
+      expect(find.textContaining('old Needle', findRichText: true).hitTestable(), findsOneWidget);
+      await snap(t, 'find-in-diff');
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await settled(t);
+      await settled(t);
+      expect(find.text('2 of 2 in 2 files'), findsOneWidget);
+      expect(
+        find.textContaining('a needle here', findRichText: true).hitTestable(),
+        findsOneWidget,
+      );
+      // Looked at again, what is shown is shown still.
+      s.now = many(word: 'needle, needle');
+      final view = t.widget<ChangesView>(find.byType(ChangesView));
+      await view.changes.look();
+      await settled(t);
+      expect(find.text('2 in 2 files'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settled(t);
+      expect(field('Find in the changes'), findsNothing);
+      expect(view.changes.opened, isEmpty, reason: 'nobody else had opened them');
+      // What had the keyboard has it again, or, out of sight by now, what it was in.
+      final now = FocusManager.instance.primaryFocus!;
+      expect(now == before || now.debugLabel == 'the changes', isTrue, reason: '$now');
+      await hold(t, LogicalKeyboardKey.keyF);
+      expect(field('Find in the changes'), findsOneWidget);
+    });
+
+    testWidgets('says what was not searched', (t) async {
+      await changed(
+        t,
+        Changes(
+          repository: true,
+          files: const [Changed('big.txt', 'changed', digest: 'd')],
+          diff: diff('big.txt', '@@ -0,0 +1,700 @@\n${'+needle\n' * 700}'),
+        ),
+      );
+      await press(t, find.bySemanticsLabel('Find in the changes'));
+      await t.enterText(field('Find in the changes'), 'needle');
+      await settled(t);
+      expect(find.text('1 of 600 in 1 file'), findsOneWidget);
+      expect(find.text('Not all was searched: 100 more lines are not shown here.'), findsOneWidget);
+      await t.enterText(field('Find in the changes'), 'nowhere');
+      await settled(t);
+      expect(find.text('No results'), findsOneWidget);
+    });
+
+    test('is by the words as they are, a thousand at most', () {
+      DiffLine l(String s) => DiffLine(DiffKind.add, 1, s);
+      final files = [
+        [l('a.*b'), l('axxb')],
+        [l('A.*B c')],
+      ];
+      expect(placesInDiff(files, 'a.*b'), [(0, 0), (1, 0)]);
+      expect(placesInDiff(files, '  '), isEmpty);
+      expect(placesInDiff([List.filled(5000, l('x'))], 'x').length, mostInDiff);
     });
   });
 
