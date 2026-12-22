@@ -233,6 +233,7 @@ async fn new_agent(
         trust: mine.trust,
         resume: None,
         began: false,
+        brought: None,
         apart: None,
         from: None,
         plan: false,

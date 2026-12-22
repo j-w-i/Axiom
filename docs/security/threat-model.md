@@ -240,6 +240,15 @@ lost, not as kept:
 
 Sessions of the loop stay readable, and their agents cannot be spoken to.
 
+## 7b. What decision 0026 opens
+
+The host reads files that Claude Code and Codex wrote (`import.look`, `import.bring`), which it never did before. Only on
+a person's word for one folder and one program, on record first (SI-23); by handle below the program's folder, no link
+out, plain files only (SI-9); a file is of the folder it says itself, not of the folder it lies in (T37). What is brought
+in is text from elsewhere: labelled in the commit that brings it (`session.brought`), no approval, no usage, and told to no
+model by Axiom (SI-17, SI-2). What tools were given and gave is not kept; what its person gave the program as secret, and
+the shapes of well-known keys, are taken out (T44). **Accepted:** a key without a known shape is kept, as the list says.
+
 ## 8. Out of scope and accepted
 
 Same-user malware already running; kernel and hypervisor 0-days (shared-kernel sandboxes; a VM backend is the answer for

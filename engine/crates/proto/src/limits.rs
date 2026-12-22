@@ -228,6 +228,10 @@ impl Body {
                 }
                 clip_opt(text, PLAN);
             }
+            Body::SessionBrought(b) => {
+                clip(&mut b.program, NAME);
+                clip(&mut b.id, NAME);
+            }
             Body::RequestOpened { .. } | Body::AgentState { .. } | Body::RunStarted { .. } => {}
         }
     }
@@ -380,6 +384,20 @@ mod tests {
                 steps: vec![Todo { text: long(), state: TodoState::Doing }; 5000],
                 text: some(),
             },
+            Body::SessionBrought(Box::new(BroughtIn {
+                agent: AgentId(id("a")),
+                program: nul(),
+                id: nul(),
+                at: u64::MAX,
+                until: u64::MAX,
+                left: LeftOut {
+                    messages: u64::MAX,
+                    lines: u64::MAX,
+                    secrets: u64::MAX,
+                    beginning: true,
+                    end: true,
+                },
+            })),
             Body::Unknown(json!({ "type": nul(), "x": nul() })),
         ]
     }

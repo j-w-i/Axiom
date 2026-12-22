@@ -28,6 +28,7 @@ class StartPage extends StatefulWidget {
     this.draft, {
     required this.onStarted,
     required this.onAccounts,
+    this.onBring,
     this.onCancel,
     super.key,
   });
@@ -37,6 +38,9 @@ class StartPage extends StatefulWidget {
   final StartDraft draft;
   final ValueChanged<String> onStarted;
   final VoidCallback onAccounts;
+
+  /// Shows where earlier conversations are brought in, of the folder that is chosen.
+  final VoidCallback? onBring;
   @override
   State<StartPage> createState() => _StartPageState();
 }
@@ -224,6 +228,13 @@ class _StartPageState extends State<StartPage> {
                   onChanged: (v) => d.change(() => d.apart = v),
                 ),
               if (!own || d.needsTrust) _SettingsKey(d),
+              if (widget.onBring case final f? when !adds)
+                AxButton(
+                  label: 'Bring in earlier conversations',
+                  icon: AxIcon.chat,
+                  tone: AxTone.quiet,
+                  onPressed: f,
+                ),
             ],
           ),
         ),

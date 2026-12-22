@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
 import 'deed.dart';
+import 'earlier.dart';
 import 'link.dart';
 import 'proto.dart';
 import 'schedule.dart';
@@ -372,6 +373,50 @@ class HostStore extends ChangeNotifier {
   Future<void> removeSchedule(String id) async {
     await _live.call('schedule.remove', {'id': id});
     await loadSchedules();
+  }
+
+  /// What a program of the person's own has of earlier conversations of a folder (decision 0026). Its
+  /// files are read for it: only when its person says so.
+  Future<Looked> earlier(String folder, String program, {String? account}) async => Looked.decode(
+    (await _live.call('import.look', {
+          'folder': folder,
+          'program': program,
+          'account': ?account,
+        }, _long))!
+        as Json,
+  );
+
+  /// Brings [ids] of them in, each as a session of the folder.
+  Future<List<Brought>> bring(
+    String folder,
+    String program,
+    List<String> ids, {
+    required Access access,
+    String? account,
+    bool trust = false,
+  }) async {
+    final out = <Brought>[];
+    // As many at a time as the host takes.
+    for (var i = 0; i < ids.length; i += 20) {
+      final r = await _live.call('import.bring', {
+        'folder': folder,
+        'program': program,
+        'account': ?account,
+        'ids': ids.sublist(i, (i + 20).clamp(0, ids.length)),
+        'access': access.name,
+        'trust': trust,
+      }, _long);
+      out.addAll([for (final j in r! as List<Object?>) Brought.decode(j! as Json)]);
+    }
+    // They are here: a list that fails to come does not change that.
+    await refresh().catchError((Object _) {});
+    return out;
+  }
+
+  /// How the program's own file of a session that was brought in stands; null once it goes on here.
+  Future<Original?> original(String session) async {
+    final r = await _live.call('import.original', {'session': session});
+    return r == null ? null : Original.decode(r as Json);
   }
 
   /// What the host can run agents with beside itself; found without running any of it.

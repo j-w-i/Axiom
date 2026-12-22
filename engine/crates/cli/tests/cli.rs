@@ -480,3 +480,44 @@ mod scripted {
         assert!(list().is_empty());
     }
 }
+
+/// Listed, chosen by name, and here once. The home is this test's own.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn earlier_conversations_are_listed_and_brought_in() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let at = std::fs::canonicalize(dir.path()).unwrap();
+    let folder = at.join("w").to_str().unwrap().to_owned();
+    let name: String =
+        folder.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let kept = at.join("home/.claude/projects").join(name);
+    for d in [&at.join("w"), &at.join("bin"), &kept] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::copy(env!("CARGO_BIN_EXE_cli-fake-agent"), at.join("bin/claude")).unwrap();
+    let said = serde_json::json!({"type": "user", "cwd": folder, "message": {"content": "Mend it"},
+        "timestamp": "2026-11-02T10:00:00Z"});
+    std::fs::write(kept.join("c1.jsonl"), said.to_string()).unwrap();
+    let paths = Paths::new(at.join("d"));
+    let mut c = Config::new(paths.clone());
+    c.home = Some(at.join("home"));
+    c.programs = Some(vec![at.join("bin")]);
+    tokio::spawn(Host::start(c).unwrap().serve());
+    let f = Fixture { dir, paths };
+    f.client().await;
+    let o = f.run(&["bring", &folder]);
+    let out = clean(&o.stdout);
+    assert!(out.starts_with("Claude Code: these can hold secrets you pasted\n  c1  2026-11-02"));
+    assert!(out.contains("Mend it") && out.contains("Codex: no conversations"), "{out}");
+    let bring = ["bring", &folder, "claude", "work", "c1"];
+    let o = f.run(&bring);
+    assert_eq!(o.status.code(), Some(0), "{}", clean(&o.stderr));
+    assert!(clean(&o.stdout).starts_with("c1  is here: s_b"));
+    assert!(clean(&f.run(&bring).stdout).starts_with("c1  was here already: s_b"));
+    let o = f.run(&["--json", "bring", &folder, "claude"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(v["claude"]["conversations"][0]["session"].as_str().unwrap().starts_with("s_b"));
+    let o = f.run(&["bring", &folder, "claude", "work", "c2"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(clean(&o.stdout).contains("not there"));
+}

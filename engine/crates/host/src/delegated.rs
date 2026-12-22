@@ -18,8 +18,8 @@ use axiom_policy::{
     Access, Approval, Ask, Place, Reach, Unsandboxed, audit::Containment, rules::Decision,
 };
 use axiom_proto::{
-    AgentState, Answerable, Body, HarnessInfo, ItemId, ItemKind, Lane, ModelInfo, Outcome,
-    Provenance, RequestId, RunId, Todo, TodoState, Usage, UsedOn, limits,
+    AgentState, Answerable, Body, HarnessInfo, ItemId, ItemKind, Lane, ModelInfo, OriginalState,
+    Outcome, Provenance, RequestId, RunId, Todo, TodoState, Usage, UsedOn, limits,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -31,6 +31,7 @@ use crate::{
     agents::{Floor, Grant, Setup, Slot},
     copies,
     desk::Desk,
+    import,
     programs::How,
     said::{Deed, Ended, FROM_AGENT, FROM_AXIOM, Refused, Say, Word, said},
 };
@@ -445,6 +446,11 @@ impl Worker {
             limit: None,
             early: None,
         };
+        let (agents, setup) = (self.floor.agents.clone(), self.setup.clone());
+        let stands = tokio::task::spawn_blocking(move || import::stands(&agents, &setup)).await;
+        if let Ok(Some(OriginalState::Changed)) = stands {
+            self.floor.notice(run, &import::moved_on(&self.known.name)).await?;
+        }
         if self.setup.began && self.setup.resume.is_none() {
             let words = format!(
                 "{} cannot go on with what was said before: it begins anew.",
@@ -628,6 +634,7 @@ impl Attempt {
         let r = self.work(&mut inbox, words, &mut cancel).await;
         self.asked.abort_all();
         while self.asked.join_next().await.is_some() {}
+        let mut errors = None;
         let (outcome, error, gone) = match r {
             Ok(d) => (d.outcome, d.error, false),
             // Whether it still works on it is not known: it is ended.
@@ -644,7 +651,8 @@ impl Attempt {
                     Why::Asked => Outcome::Interrupted,
                     _ => Outcome::Failed,
                 };
-                (outcome, if stopped { None } else { g.words.clone() }, true)
+                errors = Some(g.stderr);
+                (outcome, if stopped { None } else { g.words }, true)
             }
         };
         // Stopped by a person is stopped, whatever it calls it.
@@ -657,6 +665,20 @@ impl Attempt {
             (outcome == Outcome::Failed)
                 .then(|| format!("{} stopped and did not say why", self.name))
         });
+        // Asked for again, it would fail again: what is said next begins anew, and says so.
+        let forgot = self.resume.is_some()
+            && error.iter().chain(&errors).any(|w| import::lost(w))
+            && outcome == Outcome::Failed;
+        let (error, gone) = if forgot {
+            self.floor.resume(None).await;
+            let words = format!(
+                "{} does not have this conversation any more. What you say next begins anew.",
+                self.name
+            );
+            (Some(words), true)
+        } else {
+            (error, gone)
+        };
         let mut say = self.close(outcome);
         say.extend(ended(&self.floor, &run, outcome, error.clone()));
         if self.floor.say(say).await.is_ok() {

@@ -128,6 +128,14 @@ fn main() -> Result<(), serde_json::Error> {
             ],
             text: Some("# P".into()),
         },
+        Body::SessionBrought(Box::new(BroughtIn {
+            agent: AgentId("a_1".into()),
+            program: "claude".into(),
+            id: "0b1f3c1e-1111-4222-8333-944455556666".into(),
+            at: 2000,
+            until: 40,
+            left: LeftOut { messages: 12, lines: 1, secrets: 2, beginning: true, end: true },
+        })),
     ];
     let cut = vec![
         Event {
@@ -506,6 +514,54 @@ fn main() -> Result<(), serde_json::Error> {
                     path: ".envrc".into(),
                     why: "it is protected: a shell runs what is written there".into(),
                 }],
+            })?,
+        },
+        Message::Ok {
+            id: 26,
+            result: serde_json::to_value(Looked {
+                conversations: vec![
+                    Conversation {
+                        id: "0b1f3c1e-1111-4222-8333-944455556666".into(),
+                        title: "Mend the parser".into(),
+                        at: 1_766_000_000_000,
+                        bytes: 48_213,
+                        session: Some(SessionId("s_2".into())),
+                    },
+                    Conversation {
+                        id: "7c2e".into(),
+                        title: String::new(),
+                        at: 1_765_000_000_000,
+                        bytes: 900,
+                        session: None,
+                    },
+                ],
+                whole: false,
+                packed: 3,
+            })?,
+        },
+        Message::Ok {
+            id: 27,
+            result: serde_json::to_value([
+                Brought {
+                    id: "0b1f".into(),
+                    session: Some(SessionId("s_2".into())),
+                    before: true,
+                    why: None,
+                },
+                Brought {
+                    id: "7c2e".into(),
+                    session: None,
+                    before: false,
+                    why: Some("it is not there any more".into()),
+                },
+            ])?,
+        },
+        Message::Ok {
+            id: 28,
+            result: serde_json::to_value(Original {
+                agent: AgentId("a_1".into()),
+                program: "claude".into(),
+                state: OriginalState::Changed,
             })?,
         },
         Message::Open { open: "/w".into() },

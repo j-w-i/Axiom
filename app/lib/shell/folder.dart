@@ -1417,13 +1417,16 @@ class PanelPress extends StatelessWidget {
   }
 }
 
-enum _Of { rename, pin, start, forgetStart, commands, forget }
+enum _Of { rename, pin, start, forgetStart, commands, bring, forget }
 
 /// What is kept of a folder, from its heading in the list: its name, a pin, how sessions there
 /// begin, and forgetting all of it. Its sessions are not touched.
 class FolderMenu extends StatefulWidget {
-  const FolderMenu(this.store, this.path, {required this.name, super.key});
+  const FolderMenu(this.store, this.path, {required this.name, this.onBring, super.key});
   final HostStore store;
+
+  /// Shows where earlier conversations of the folder are brought in.
+  final VoidCallback? onBring;
   final String path, name;
   @override
   State<FolderMenu> createState() => _FolderMenuState();
@@ -1627,6 +1630,8 @@ class _FolderMenuState extends State<FolderMenu> {
                       ? 'Each runs in a terminal'
                       : kept.commands.map((c) => c.name).join(', '),
                 ),
+                if (widget.onBring != null)
+                  const AxMenuItem(_Of.bring, 'Bring in earlier conversations…'),
                 if (kept.id.isNotEmpty)
                   const AxMenuItem(_Of.forget, 'Forget this folder\'s settings'),
               ],
@@ -1643,6 +1648,9 @@ class _FolderMenuState extends State<FolderMenu> {
                     }
                   case _Of.commands:
                     setState(() => _commanding = true);
+                  case _Of.bring:
+                    close();
+                    widget.onBring?.call();
                   case _Of.forgetStart:
                     unawaited(_set(kept.copyWith(clearStart: true), close));
                   case _Of.forget:

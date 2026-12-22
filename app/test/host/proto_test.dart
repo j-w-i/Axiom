@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:axiom/host/earlier.dart';
 import 'package:axiom/host/link.dart';
 import 'package:axiom/host/proto.dart';
 import 'package:axiom/host/schedule.dart';
@@ -68,6 +69,16 @@ void main() {
     expect(
       [for (final s in todo.steps) (s.text, s.state)],
       [('Look', TodoState.done), ('Do', TodoState.doing), ('Say', TodoState.todo)],
+    );
+    final brought = (b[SessionBrought]! as SessionBrought).from;
+    expect(
+      [brought.agent, brought.program, brought.at, brought.until],
+      ['a_1', 'claude', 2000, 40],
+    );
+    final left = brought.left;
+    expect(
+      [left.messages, left.lines, left.secrets, left.beginning, left.end],
+      [12, 1, 2, true, true],
     );
     expect((messages[1] as Resync).last, 9);
     final s = SessionInfo.decode(
@@ -449,5 +460,23 @@ void main() {
         ]);
       expect([m.seq, m.unknown], [5, 2]);
     });
+  });
+
+  test('earlier conversations arrive', () {
+    Object? result(int id) => messages.whereType<Answered>().firstWhere((m) => m.id == id).result;
+    final l = Looked.decode(result(26)! as Json);
+    expect([l.whole, l.packed, l.conversations.length], [false, 3, 2]);
+    final c = l.conversations.first;
+    expect([c.title, c.at, c.bytes, c.session], ['Mend the parser', 1766000000000, 48213, 's_2']);
+    expect([l.conversations.last.title, l.conversations.last.session], ['', null]);
+    final b = [for (final j in result(27)! as List<Object?>) Brought.decode(j! as Json)];
+    expect([b[0].id, b[0].session, b[0].before, b[0].why], ['0b1f', 's_2', true, null]);
+    expect([b[1].session, b[1].before, b[1].why], [null, false, 'it is not there any more']);
+    final o = Original.decode(result(28)! as Json);
+    expect([o.agent, o.program, o.state], ['a_1', 'claude', OriginalState.changed]);
+    expect(
+      Original.decode(const {'agent': 'a', 'program': 'p', 'state': 'of tomorrow'}).state,
+      OriginalState.unknown,
+    );
   });
 }

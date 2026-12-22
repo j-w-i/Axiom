@@ -58,6 +58,10 @@ pub struct Setup {
     /// Of a delegated agent: its program has run.
     #[serde(default)]
     pub began: bool,
+    /// Of one that was brought in (decision 0026), until it is gone on with here: what it was read
+    /// from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brought: Option<Earlier>,
     /// It works in a copy of the folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apart: Option<Apart>,
@@ -82,6 +86,17 @@ pub struct Setup {
 pub struct Origin {
     pub agent: AgentId,
     pub turns: u64,
+}
+
+/// The program's own file of a conversation, below the folder it keeps them in, and how it stood when
+/// it was read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Earlier {
+    pub file: String,
+    pub size: u64,
+    /// Milliseconds.
+    pub changed: u64,
 }
 
 /// Of which folder, and whether there is one yet: then that is its workspace.
@@ -536,6 +551,7 @@ impl Agents {
             trust,
             resume,
             began,
+            brought: s.brought,
             apart,
             from,
             plan,
@@ -564,6 +580,7 @@ impl Agents {
             trust: false,
             resume: None,
             began: false,
+            brought: None,
             apart: None,
             from: None,
             plan: false,
@@ -571,6 +588,24 @@ impl Agents {
             parent: None,
         };
         self.site(&s, who, true)
+    }
+
+    /// Where a program keeps what is its own, of one account of it: where it says it does if nobody
+    /// tells it otherwise, which Axiom never does for the person's first (decision 0026). None: it is
+    /// not there.
+    pub fn keeps(&self, harness: &str, account: Option<&str>) -> Result<Option<Place>, WireError> {
+        let at = match (account, harness) {
+            (Some(a), _) => self.connections.account(a, harness)?,
+            (None, "claude" | "codex") => {
+                let home = self.home.as_deref().ok_or_else(|| bad("there is no home folder"))?;
+                home.join(format!(".{harness}"))
+            }
+            (None, _) => return Ok(None),
+        };
+        if !at.is_dir() {
+            return Ok(None);
+        }
+        real(&at).map(Some)
     }
 
     /// What agents' programs run now, in every session this host has open (W-38).
@@ -967,7 +1002,12 @@ impl Floor {
     }
     /// Keeps what a delegated agent is to be gone on with. If that fails it begins anew, some day.
     pub async fn resume(&self, with: Option<String>) {
-        self.keep(|s| s.resume = with).await;
+        self.keep(|s| {
+            s.resume = with;
+            // From here on it is written to from here.
+            s.brought = None;
+        })
+        .await;
     }
     pub async fn began(&self) {
         self.keep(|s| s.began = true).await;

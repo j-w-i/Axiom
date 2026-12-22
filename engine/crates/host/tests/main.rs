@@ -8,6 +8,7 @@ mod copies;
 mod delegated;
 mod files;
 mod host;
+mod import;
 mod live;
 mod peers;
 mod schedules;

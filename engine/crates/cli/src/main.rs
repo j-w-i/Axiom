@@ -15,6 +15,7 @@ use axiom_proto::{
 use plain::{block, json, line};
 use serde_json::Value;
 
+mod bring;
 mod plain;
 mod schedule;
 
@@ -50,6 +51,10 @@ const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for eac
                                                 asks first, and needs a host that runs
   axiom schedule on|off|run|remove SCHEDULE
   axiom open FOLDER                             in the window, ready for a new session
+  axiom bring FOLDER [claude|codex] [--account CONNECTION]
+                                                earlier conversations the program has of it
+  axiom bring FOLDER claude|codex [--account CONNECTION] read|ask|work [--trust] ID...
+                                                brings those in, each as a session
   axiom answer SESSION REQUEST DIGEST once|session|deny
   axiom cancel SESSION RUN
   axiom audit [AFTER]
@@ -136,6 +141,10 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
     if wait {
         args.remove(1);
     }
+    if let ["bring", rest @ ..] = &args[..] {
+        let what = bring::read(rest)?;
+        return bring::run(&mut connect().await?, what, compact).await;
+    }
     let call = match args[..] {
         ["status"] => Call::Status {},
         ["limits"] => Call::Limits {},
@@ -219,14 +228,7 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
         ["stop", "--force"] => Call::Shutdown { force: true },
         _ => return Err(USAGE.into()),
     };
-    let paths = Paths::discover().ok_or("no data directory: set AXIOM_DATA")?;
-    let no =
-        |e: &dyn std::error::Error| format!("no host answers in {} ({e})", paths.data.display());
-    let client = Client::connect(&paths, concat!("axiom-cli/", env!("CARGO_PKG_VERSION")));
-    let mut c = tokio::time::timeout(ANSWER_WITHIN, client)
-        .await
-        .map_err(|e| no(&e))?
-        .map_err(|e| no(&e))?;
+    let mut c = connect().await?;
     if let Call::SessionList { .. } = call {
         return print(&Value::Array(sessions(&mut c).await?), compact);
     }
@@ -266,6 +268,18 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
             _ => {}
         }
     }
+}
+
+async fn connect() -> Result<Client, Error> {
+    let paths = Paths::discover().ok_or("no data directory: set AXIOM_DATA")?;
+    let no =
+        |e: &dyn std::error::Error| format!("no host answers in {} ({e})", paths.data.display());
+    let client = Client::connect(&paths, concat!("axiom-cli/", env!("CARGO_PKG_VERSION")));
+    let c = tokio::time::timeout(ANSWER_WITHIN, client)
+        .await
+        .map_err(|e| no(&e))?
+        .map_err(|e| no(&e))?;
+    Ok(c)
 }
 
 /// All of them, a page at a time.
@@ -530,6 +544,10 @@ fn event(out: &mut impl Write, shown: &mut HashMap<String, String>, e: Event) ->
             writeln!(out, "+ {} {}", line(&agent.0), line(&name))?;
         }
         Body::RunStarted { run, .. } => writeln!(out, "-- run {}", line(&run.0))?,
+        Body::SessionBrought(from) => {
+            let (program, id) = (line(&from.program), line(&from.id));
+            writeln!(out, "-- up to event {} from {program}, conversation {id}", from.until)?;
+        }
         _ => {}
     }
     Ok(())
@@ -571,6 +589,22 @@ mod tests {
         // What was shown and is not so any more stays, and the truth follows.
         let cut = screen(vec![delta("né\n[more is not kept]"), end("né\n[9 more bytes]")]);
         assert_eq!(cut, "né\n[more is not kept]\n[9 more bytes]\n");
+    }
+
+    #[test]
+    fn what_was_said_elsewhere_is_told_from_where() {
+        let from = axiom_proto::BroughtIn {
+            agent: AgentId::new(),
+            program: "claude".into(),
+            id: "c1".into(),
+            at: 1,
+            until: 9,
+            left: axiom_proto::LeftOut::default(),
+        };
+        assert_eq!(
+            screen(vec![Body::SessionBrought(Box::new(from))]),
+            "-- up to event 9 from claude, conversation c1\n"
+        );
     }
 
     #[test]

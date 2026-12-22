@@ -6,7 +6,7 @@ use axiom_journal::FRAMES;
 use axiom_proto::{Limit, Unit, limits as wire};
 use axiom_tools::copy;
 
-use crate::{agents, connections, delegated, peers, schedules, server};
+use crate::{agents, connections, delegated, import, peers, schedules, server, transcripts};
 
 /// Of an installed program that is an agent.
 pub fn program() -> axiom_harness::Limits {
@@ -36,7 +36,7 @@ pub fn kept() -> Vec<Limit> {
     let bytes = |of: &str, what: &str, most: u64| one(of, what, most, Unit::Bytes);
     let time = |of: &str, what: &str, most: Duration| one(of, what, most.as_secs(), Unit::Seconds);
     let none = |l: Limit, there: bool| Limit { most: l.most.filter(|_| there), ..l };
-    let (p, a, s, f, h, t, c) = (
+    let (p, a, s, f, h, t, c, e) = (
         "An installed program's agent",
         "Agents together",
         "What is said and kept",
@@ -44,6 +44,7 @@ pub fn kept() -> Vec<Limit> {
         "The host",
         "Short texts",
         "Schedules",
+        "Earlier conversations brought in",
     );
     vec![
         none(
@@ -85,6 +86,12 @@ pub fn kept() -> Vec<Limit> {
         n(c, "Schedules", schedules::MOST),
         n(c, "The last starts of one that are kept", schedules::PAST),
         time(c, "How late one is still started after the host was away", schedules::LATE),
+        n(e, "A program's files that are looked through for a list", transcripts::FILES),
+        time(e, "How long that may take", transcripts::LOOKING),
+        n(e, "Conversations brought in at once", import::AT_ONCE),
+        bytes(e, "Read of one conversation's file", transcripts::FILE),
+        n(e, "Messages kept of one, beside the first", transcripts::MESSAGES),
+        bytes(e, "Text kept of one", transcripts::TEXT as u64),
     ]
 }
 
@@ -123,6 +130,12 @@ mod tests {
             ("Schedules", schedules::MOST as u64),
             ("last starts of one", schedules::PAST as u64),
             ("How late", schedules::LATE.as_secs()),
+            ("looked through for a list", transcripts::FILES as u64),
+            ("How long that may take", transcripts::LOOKING.as_secs()),
+            ("brought in at once", import::AT_ONCE as u64),
+            ("Read of one conversation's file", transcripts::FILE),
+            ("Messages kept of one", transcripts::MESSAGES as u64),
+            ("Text kept of one", transcripts::TEXT as u64),
         ] {
             let of: Vec<_> = all.iter().filter(|l| l.what.contains(what)).collect();
             assert_eq!(of.iter().map(|l| l.most).collect::<Vec<_>>(), [Some(most)], "{what}");

@@ -101,6 +101,16 @@ impl Store {
     ) -> Result<()> {
         self.write(move |j| j.create(&id, &title, workspace.as_deref(), at).map(drop)).await
     }
+    /// A session with all of what was said in it, at once. False: there is one of that name.
+    pub async fn bring(
+        &self,
+        id: SessionId,
+        events: Vec<Event>,
+        agent: AgentId,
+        setup: String,
+    ) -> Result<bool> {
+        self.write(move |j| j.bring(&id, &events, &agent, &setup)).await
+    }
     /// Where a session's history ends, after ending what its last writer left open. The caller
     /// knows that it has no writer now.
     pub async fn open(&self, id: SessionId, at: u64) -> Result<Option<u64>> {

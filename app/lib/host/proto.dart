@@ -2,6 +2,8 @@
 /// decodes what it writes, so the two cannot drift apart unnoticed.
 library;
 
+import 'earlier.dart';
+
 const int protocol = 1;
 
 T _enum<T extends Enum>(List<T> all, Object? v, T other) =>
@@ -1130,6 +1132,7 @@ sealed class Body {
           run: j['run'] as String?,
           text: j['text'] as String?,
         ),
+        'session.brought' => SessionBrought(BroughtIn.decode(j)),
         _ => UnknownBody('$type'),
       };
     } on TypeError {
@@ -1152,6 +1155,7 @@ sealed class Body {
     'request.closed',
     'usage',
     'todo',
+    'session.brought',
   };
 }
 
@@ -1335,6 +1339,12 @@ class TodoSaid extends Body {
 
   /// Markdown.
   final String? text;
+}
+
+/// The beginning of the session is from elsewhere (decision 0026).
+class SessionBrought extends Body {
+  const SessionBrought(this.from);
+  final BroughtIn from;
 }
 
 class UnknownBody extends Body {

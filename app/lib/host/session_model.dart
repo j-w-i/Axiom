@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../transcript/markdown.dart';
 import '../transcript/safe_text.dart';
+import 'earlier.dart';
 import 'proto.dart';
 
 /// One item of a transcript. Notifies when its own text or state changes, and only then.
@@ -16,6 +17,9 @@ class ItemModel extends ChangeNotifier {
   /// Bytes that were too many for the host to keep.
   final int argsCut;
   int resultCut = 0;
+
+  /// It was said elsewhere, before the session was here (decision 0026).
+  bool elsewhere = false;
 
   /// The events that began and ended it: what stands before what.
   int beganSeq = 0, endedSeq = 0;
@@ -177,6 +181,32 @@ class SessionModel extends ChangeNotifier {
   final Map<String, String> _runs = {};
   final Map<String, RequestModel> requests = {};
 
+  /// Where its beginning is from, if that is elsewhere (decision 0026).
+  BroughtIn? brought;
+
+  /// All of what was brought in is here, and what follows was said here.
+  bool _home = false;
+
+  /// Says where what stands above it was said.
+  void _marks(BroughtIn from) {
+    _home = true;
+    final a = agents[from.agent];
+    if (a == null) return;
+    a.items.add(
+      ItemModel('${a.id} brought', a.id, '', ItemKind.notice, '', null)
+        ..outcome = Outcome.completed
+        .._ended =
+            'Up to here from ${_programs[from.program] ?? oneLine(from.program, 40)}. What tools '
+            'were given and gave, thinking and pictures were not brought in.${from.left.words}',
+    );
+    a.last = a.items.last;
+  }
+
+  static const _programs = {'claude': 'Claude Code', 'codex': 'Codex'};
+
+  /// Something was said to the agent since it was brought in.
+  bool get goesOn => _home && (agents[brought?.agent]?.items.last.run.isNotEmpty ?? false);
+
   void apply(List<Event> events) {
     final items = <ItemModel>{}, touched = <AgentModel>{};
     var self = !loaded;
@@ -186,6 +216,11 @@ class SessionModel extends ChangeNotifier {
       if (e.seq <= seq) continue;
       seq = e.seq;
       self = _one(e, items, touched) || self;
+      if (brought case final b? when !_home && e.seq >= b.until) {
+        _marks(b);
+        touched.addAll([?agents[b.agent]]);
+        self = true;
+      }
     }
     for (final i in items) {
       i._changed();
@@ -283,7 +318,9 @@ class SessionModel extends ChangeNotifier {
           unknown++;
           return false;
         }
-        final i = ItemModel(item, agent, run, kind, name, args, argsCut: argsCut)..beganSeq = e.seq;
+        final i = ItemModel(item, agent, run, kind, name, args, argsCut: argsCut)
+          ..beganSeq = e.seq
+          ..elsewhere = brought != null && !_home;
         _open[item] = i;
         a.items.add(i);
         a.last = i;
@@ -322,6 +359,9 @@ class SessionModel extends ChangeNotifier {
             ..stepsText = text;
           touched.add(a);
         }
+      case SessionBrought(:final from):
+        brought = from;
+        return true;
       case UnknownBody():
         unknown++;
     }

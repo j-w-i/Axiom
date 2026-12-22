@@ -147,7 +147,7 @@ pub(crate) fn only(
 
 /// Takes secrets out of what a program says.
 #[derive(Clone, Default)]
-pub(crate) struct Hide(Vec<Vec<u8>>);
+pub struct Hide(Vec<Vec<u8>>);
 
 impl Hide {
     pub fn of<'a>(vars: impl IntoIterator<Item = &'a Var>) -> Self {

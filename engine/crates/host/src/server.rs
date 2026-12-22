@@ -27,7 +27,9 @@ use crate::{
     connections::{Connections, MemoryVault, Vault},
     copies,
     faults::{Access, Faults},
-    files, log,
+    files,
+    import::{self, Of},
+    log,
     net::{self, Boxed, Listener},
     outbox::{Follower, Outbox},
     paths::{Lock, Paths, Same, private_dir, private_file},
@@ -1131,6 +1133,9 @@ fn slow(c: &Call) -> bool {
             | Call::BrowserPoint { .. }
             | Call::BrowserClose { .. }
             | Call::BrowserSize { .. }
+            | Call::ImportLook { .. }
+            | Call::ImportBring { .. }
+            | Call::ImportOriginal { .. }
     )
 }
 
@@ -1326,6 +1331,7 @@ async fn to_be(st: &Arc<State>, workspace: String, new: agents::New) -> Result<S
             trust,
             resume: None,
             began: false,
+            brought: None,
             apart,
             from: None,
             plan: false,
@@ -1981,6 +1987,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             if execution.as_ref().is_some_and(|e| e.connection != setup.execution.connection) {
                 // What was said is kept with the account it was said on.
                 setup.resume = None;
+                setup.brought = None;
             }
             setup.execution = execution.unwrap_or(setup.execution);
             setup.access = access.unwrap_or(setup.access);
@@ -2431,6 +2438,19 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                 .collect::<Result<_, _>>()
                 .map_err(|e| internal(e.to_string()))?;
             Ok(Value::Array(all))
+        }
+        Call::ImportLook { folder, program, account } => {
+            value(import::look(&st.agents, &st.store, Of { folder, program, account }).await?)
+        }
+        Call::ImportBring { folder, program, account, ids, access, trust } => {
+            to_its_end(st, move |st| async move {
+                let of = Of { folder, program, account };
+                value(import::bring(&st.agents, &st.store, of, ids, access, trust).await?)
+            })
+            .await
+        }
+        Call::ImportOriginal { session } => {
+            value(import::original(&st.agents, &st.store, session).await?)
         }
         Call::Cancel { session, run } => match st.runs().live.get(&run) {
             Some((s, c)) if *s == session => {
