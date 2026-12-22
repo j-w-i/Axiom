@@ -510,6 +510,17 @@ pub struct Begun {
     pub end: Later<Option<(Outcome, Option<String>)>>,
 }
 
+/// Why nothing was begun, and what there is of it already.
+pub struct Unbegun {
+    pub session: Option<SessionId>,
+    pub why: WireError,
+}
+impl From<WireError> for Unbegun {
+    fn from(why: WireError) -> Self {
+        Self { session: None, why }
+    }
+}
+
 /// Who begins a session, as a person would.
 pub trait Begins: Send + Sync + 'static {
     /// Whether its agent could be set up so now; as it will be kept.
@@ -520,19 +531,20 @@ pub trait Begins: Send + Sync + 'static {
         what: Schedule,
         title: String,
         why: String,
-    ) -> Later<Result<Begun, WireError>>;
+    ) -> Later<Result<Begun, Unbegun>>;
     /// Nothing is begun any more.
     fn closing(&self) -> bool;
 }
 
 /// Begins what has been written down as begun, and says there what comes of it.
 async fn begin(all: Arc<Schedules>, b: Arc<dyn Begins>, d: Due) -> Result<SessionId, WireError> {
-    let refused = |e: WireError, stop: bool| {
+    let refused = |Unbegun { session, why: e }: Unbegun, stop: bool| {
         // It will be said to have been cut short.
         if !b.closing() {
             all.note(&d, |k| {
                 if let Some(t) = Schedules::turn_of(k, &d) {
                     (t.came, t.words) = (Came::Refused, Some(cut(e.message.clone())));
+                    t.session = session;
                 }
                 k.went_wrong();
                 if stop {
@@ -543,7 +555,7 @@ async fn begin(all: Arc<Schedules>, b: Arc<dyn Begins>, d: Due) -> Result<Sessio
         e
     };
     if !identity(Path::new(&d.what.workspace)).is_ok_and(|i| i == d.is) {
-        return Err(refused(bad(MOVED), true));
+        return Err(refused(bad(MOVED).into(), true));
     }
     let zone = all.clock.zone();
     let time = i64::try_from(d.at).ok().and_then(|t| Timestamp::from_millisecond(t).ok());

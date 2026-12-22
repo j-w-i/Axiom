@@ -66,7 +66,7 @@ pub struct Turn {
     /// When the host turned to it: later than `at` if it was away.
     pub began: u64,
     pub came: Came,
-    /// Where it can be read; absent if nothing was started.
+    /// Where it can be read. One that was refused has it if there was a session of it already.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

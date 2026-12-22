@@ -1646,25 +1646,33 @@ impl schedules::Begins for State {
         what: Schedule,
         title: String,
         why: String,
-    ) -> schedules::Later<Result<schedules::Begun, WireError>> {
+    ) -> schedules::Later<Result<schedules::Begun, schedules::Unbegun>> {
         Box::pin(async move {
             // Before there is a session of it.
             let what = self.clone().check(what).await?;
             if self.runs().closing {
-                return Err(stopping());
+                return Err(stopping().into());
             }
             let session = SessionId::new();
             self.store
                 .create(session.clone(), title, Some(what.workspace.clone()), now_ms())
                 .await
                 .map_err(|e| internal(e.to_string()))?;
-            let agent = add(&self, &session, lead(&what)).await?;
-            let rules = vec!["a schedule its person set".into()];
-            on_record(&self, &session, &what.workspace, "schedule", why, rules).await?;
-            let slot = self.agents.slot(&session, &agent);
-            let mut last = slot.last.subscribe();
-            let v = prompt(&self, session.clone(), agent.clone(), what.text, None, None).await?;
-            let run = RunId(v["run"].as_str().unwrap_or_default().to_owned());
+            let begun = async {
+                let agent = add(&self, &session, lead(&what)).await?;
+                let rules = vec!["a schedule its person set".into()];
+                on_record(&self, &session, &what.workspace, "schedule", why, rules).await?;
+                let slot = self.agents.slot(&session, &agent);
+                let last = slot.last.subscribe();
+                let (s, a) = (session.clone(), agent.clone());
+                let v = prompt(&self, s, a, what.text, None, None).await?;
+                Ok((agent, slot, last, RunId(v["run"].as_str().unwrap_or_default().to_owned())))
+            };
+            let (agent, slot, mut last, run) = match begun.await {
+                Ok(b) => b,
+                // It stays, as one does that a person begins.
+                Err(why) => return Err(schedules::Unbegun { session: Some(session), why }),
+            };
             let st = self.clone();
             let end = async move {
                 let _held = slot;

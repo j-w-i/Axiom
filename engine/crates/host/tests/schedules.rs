@@ -328,6 +328,24 @@ async fn it_is_checked_as_an_agent_is() {
     assert!(t.sessions().await.is_empty());
 }
 
+/// What went wrong after there was a session of it leads there.
+#[tokio::test]
+async fn one_that_fails_late_says_where() {
+    let mut t = T::new().await;
+    let what = Schedule { apart: true, ..t.what(nine()) };
+    let k = t.info(Call::ScheduleSet { id: None, what, on: true }).await;
+    // No copy of its folder can be made.
+    std::fs::write(t.f.paths.data.join("copies"), "").unwrap();
+    t.at(1.0);
+    let turn = t.turned(|t| t.came == Came::Refused).await;
+    assert!(turn.words.is_some());
+    let all = t.sessions().await;
+    assert_eq!(all.len(), 1);
+    assert_eq!(turn.session.expect("its session").0, all[0]["id"].as_str().unwrap());
+    refused(t.c.call(Call::ScheduleRun { id: k.id }).await);
+    assert!(t.list().await[0].past[0].session.is_some());
+}
+
 /// A host without a window stays while a schedule is on, and no longer.
 #[tokio::test]
 async fn the_host_stays_for_it() {
