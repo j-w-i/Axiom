@@ -187,6 +187,22 @@ async fn a_folder_is_shown_in_the_windows_and_nothing_begins() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn what_was_cut_short_and_staying_awake_are_asked_for() {
+    let f = fixture();
+    let s = f.session("t").await;
+    // There is no such agent: it was understood.
+    for args in [vec!["continue", &s.0, "a", "r"], vec!["continue", &s.0, "a", "r", "--anew"]] {
+        let out = f.run(&args);
+        assert!(!out.status.success());
+        assert!(clean(&out.stderr).contains("no such agent"), "{out:?}");
+    }
+    assert!(clean(&f.run(&["awake", "plugged"]).stdout).contains("plugged"));
+    assert!(clean(&f.run(&["awake"]).stdout).contains("plugged"));
+    assert!(clean(&f.run(&["awake", "never"]).stdout).contains("never"));
+    assert!(!f.run(&["awake", "always"]).status.success());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_limits_are_told_in_words_and_as_json() {
     let f = fixture();
     let told = f.client().await.call(Call::Limits {}).await.unwrap();

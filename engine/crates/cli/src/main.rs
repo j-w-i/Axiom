@@ -10,7 +10,7 @@ use std::{
 use axiom_host::{client::Client, paths::Paths, signal};
 use axiom_proto::{
     Access, AgentId, Answer, Answerable, Body, Call, Event, Execution, ItemKind, Limit, Message,
-    Outcome, RequestId, RunId, SecretText, SessionId, Unit,
+    Outcome, RequestId, RunId, SecretText, SessionId, StayAwake, Unit,
 };
 use plain::{block, json, line};
 use serde_json::Value;
@@ -43,6 +43,10 @@ const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for eac
   axiom open FOLDER                             in the window, ready for a new session
   axiom answer SESSION REQUEST DIGEST once|session|deny
   axiom cancel SESSION RUN
+  axiom continue SESSION AGENT RUN [--anew]     one that was cut short (axiom waiting); --anew:
+                                                its program has forgotten what was said, and
+                                                begins again with your last message
+  axiom awake [never|working|plugged]           whether the computer stays awake while agents work
   axiom audit [AFTER]
   axiom stop [--force]";
 
@@ -132,6 +136,19 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
         ["limits"] => Call::Limits {},
         ["sessions"] => Call::list(),
         ["waiting"] => Call::Waiting {},
+        ["continue", s, a, run, ref rest @ ..] if rest.iter().all(|r| *r == "--anew") => {
+            Call::Continue {
+                session: SessionId(s.into()),
+                agent: AgentId(a.into()),
+                run: RunId(run.into()),
+                key: None,
+                anew: !rest.is_empty(),
+            }
+        }
+        ["awake"] => Call::AwakeLook {},
+        ["awake", "never"] => Call::AwakeSet { stay: StayAwake::Never },
+        ["awake", "working"] => Call::AwakeSet { stay: StayAwake::Working },
+        ["awake", "plugged"] => Call::AwakeSet { stay: StayAwake::Plugged },
         ["new", title] => Call::SessionCreate { title: title.into(), workspace: None },
         ["new", title, w] => {
             let w = std::fs::canonicalize(w).map_err(|e| format!("{w}: {e}"))?;
