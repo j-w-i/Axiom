@@ -1,7 +1,7 @@
 //! Agents of this host: how they are set up, what they run on, where they work, and who is asked.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak, atomic::AtomicU32},
@@ -15,7 +15,7 @@ use axiom_policy::{
 };
 use axiom_proto::{
     AgentId, AgentState, Body, ErrorCode, Execution, HarnessInfo, ItemId, Outcome, RunId,
-    SessionId, WireError, limits, now_ms,
+    SessionId, Why, WireError, limits, now_ms,
 };
 use axiom_tools::{Output, Site, browse};
 use serde::{Deserialize, Serialize};
@@ -303,6 +303,8 @@ pub struct Agents {
     parties: Mutex<HashMap<SessionId, Party>>,
     audit: tokio::sync::Mutex<Option<Entry>>,
     pub switch: OnceLock<Weak<dyn Switch>>,
+    /// Runs the end of the host stops, and no person: they are cut short.
+    pub cut: OnceLock<HashSet<RunId>>,
     /// What opens the tool `agent` for an installed program, while its attempt lives.
     grants: Mutex<HashMap<String, Holder>>,
     data: PathBuf,
@@ -342,6 +344,7 @@ impl Agents {
             parties: Mutex::default(),
             audit: tokio::sync::Mutex::default(),
             switch: OnceLock::new(),
+            cut: OnceLock::new(),
             grants: Mutex::default(),
             data: paths.data.clone(),
             bridge: bridge.and_then(|b| real_file(&b)),
@@ -368,6 +371,10 @@ impl Agents {
     }
 
     /// Somebody joined the session.
+    pub fn cut_short(&self, run: &RunId) -> bool {
+        self.cut.get().is_some_and(|all| all.contains(run))
+    }
+
     pub fn joined(&self, s: &SessionId) {
         self.party(s, |p| p.roster.send_modify(|n| *n += 1));
     }
@@ -1081,10 +1088,11 @@ impl Worker {
     pub async fn begin(
         &mut self,
         run: &RunId,
+        why: Option<Why>,
         before: Vec<Say>,
         prompt: Option<Word>,
     ) -> Result<(), Refused> {
-        self.0.begin(run, before, prompt).await
+        self.0.begin(run, why, before, prompt).await
     }
 
     /// Runs, and gives back what is still to be heard, how it ended and what it said last.

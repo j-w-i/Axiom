@@ -351,7 +351,7 @@ struct Watch {
 impl Watch {
     fn event(&mut self, body: Body) -> Option<End> {
         match body {
-            Body::RunStarted { run, agent } if agent == self.agent => self.run = Some(run),
+            Body::RunStarted { run, agent, .. } if agent == self.agent => self.run = Some(run),
             Body::ItemStarted { item, agent, kind: ItemKind::Prose, .. } if agent == self.agent => {
                 self.items.insert(item.0, String::new());
             }

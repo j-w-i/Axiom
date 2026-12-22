@@ -41,6 +41,8 @@ use crate::{
     waiting::{self, Waiting},
 };
 
+mod told;
+
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
     #[error("another host already serves this data directory")]
@@ -392,7 +394,7 @@ impl Host {
         let mut connections = JoinSet::new();
         let mut look = tokio::time::interval(st.cfg.look_every);
         look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let (mut lost, mut failed) = (None, 0u32);
+        let (mut lost, mut failed, mut by_system) = (None, 0u32, false);
         tokio::pin!(stop);
         {
             let idle = idle(&st);
@@ -426,11 +428,17 @@ impl Host {
                     },
                     () = st.stop.notified() => break,
                     () = &mut idle => break,
-                    () = &mut stop => break,
+                    () = &mut stop => {
+                        by_system = true;
+                        break;
+                    }
                 }
             }
         }
         st.close(true);
+        if by_system {
+            told::cut(&st);
+        }
         for (_, c) in st.runs().live.values() {
             let _ = c.send(true);
         }
@@ -1221,7 +1229,9 @@ async fn person(
 
 /// What is said to an agent whose copy of the folder is made, or looked through, first.
 async fn copies_first(st: &Arc<State>, c: &Call) -> bool {
-    let Call::Prompt { session, agent, .. } = c else { return false };
+    let (Call::Prompt { session, agent, .. } | Call::Continue { session, agent, .. }) = c else {
+        return false;
+    };
     let s = setup(st, session, agent).await;
     s.is_ok_and(|s| s.apart.is_some())
 }
@@ -1325,6 +1335,9 @@ async fn add(st: &Arc<State>, session: &SessionId, new: agents::New) -> Result<A
 
 /// Why a run begins.
 enum Opening {
+    /// Its last was cut short, and its person has it go on: with a word of Axiom's, if what waits to
+    /// be heard is not enough.
+    Continued { word: Option<Word>, key: Option<String> },
     /// Something is said to the agent: by a person, or by those in the chain.
     Said { word: Word, key: Option<String>, chain: Vec<AgentId> },
     /// What others have come to is told to it.
@@ -1452,7 +1465,16 @@ async fn start(
     let s = st.open(&session).await?;
     let run = RunId::new();
     let (live, cancel) = Live::new(st, &session, &run)?;
+    let why = match opening {
+        Opening::Continued { .. } => Some(Why::Continued),
+        Opening::Said { .. } | Opening::Told => None,
+    };
     let (word, key) = match opening {
+        // Now at the asking of its person.
+        Opening::Continued { word, key } => {
+            *slot.chain.lock().unwrap_or_else(PoisonError::into_inner) = vec![agent.clone()];
+            (word, key)
+        }
         Opening::Said { word, key, chain } => {
             let mut now = slot.chain.lock().unwrap_or_else(PoisonError::into_inner);
             *now = chain;
@@ -1490,7 +1512,7 @@ async fn start(
             setup = copies::ready(a, &st.store, &session, &agent, setup.clone(), c).await?;
             // What is taken in here is answered.
             let owed = collect(&st, &session, &agent, &slot).await?;
-            if word.is_none() && owed.is_empty() {
+            if why.is_none() && word.is_none() && owed.is_empty() {
                 return Err(agents::bad("there is nothing to tell it"));
             }
             let rx = turnstile.enter(&run, &cancel);
@@ -1500,7 +1522,7 @@ async fn start(
             let owed = owed
                 .into_iter()
                 .flat_map(|(item, by, show)| said::said(&item, &run, &agent, &show, &by));
-            a.begin(&run, owed.collect(), word).await.map_err(refused)?;
+            a.begin(&run, why, owed.collect(), word).await.map_err(refused)?;
             Ok(a)
         };
         let mut a = match begin.await {
@@ -1523,10 +1545,12 @@ async fn start(
             let (mut inbox, e, last) = a.run(run, cancel.clone()).await;
             (outcome, error, text) = (e.outcome, e.error, last);
             let stopped = *cancel.borrow();
-            if stopped {
+            let cut = runs.last().is_some_and(|r| st.agents.cut_short(r));
+            if stopped && !cut {
                 // Who stops an agent stops what it began (SI-24), and is owed nothing of it.
                 let began = slot.forgive();
                 let _ = st.store.drop_owed(session.clone(), agent.clone(), began.clone()).await;
+                told::stopping(&st, &session, &began).await;
                 for r in began {
                     st.stop(&r);
                 }
@@ -1550,7 +1574,7 @@ async fn start(
                     break;
                 }
             };
-            if a.begin(&run, Vec::new(), None).await.is_err() {
+            if a.begin(&run, None, Vec::new(), None).await.is_err() {
                 slot.leave().await;
                 break;
             }
@@ -1560,6 +1584,7 @@ async fn start(
         let body = serde_json::to_string(&end).unwrap_or_default();
         let parents =
             st.store.end_owed(session.clone(), agent.clone(), end.runs.clone(), body).await;
+        told::kept(&st, &session, &agent, &slot, &end).await;
         slot.finish(end);
         tokio::spawn(unseen(st.clone(), session.clone(), agent.clone()));
         for p in parents.unwrap_or_default().into_iter().chain([agent]) {
@@ -2321,13 +2346,10 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                 .map_err(|e| internal(e.to_string()))?;
             Ok(Value::Array(all))
         }
-        Call::Cancel { session, run } => match st.runs().live.get(&run) {
-            Some((s, c)) if *s == session => {
-                let _ = c.send(true);
-                Ok(json!({}))
-            }
-            _ => Err(WireError::new(ErrorCode::NotFound, "no such run in this session")),
-        },
+        Call::Cancel { session, run } => told::cancel(st, session, run).await,
+        Call::Continue { session, agent, run, key, anew } => {
+            told::go_on(st, session, agent, run, key, anew).await
+        }
     }
 }
 

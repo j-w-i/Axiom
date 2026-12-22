@@ -14,12 +14,13 @@ use axiom_harness::{
     Harness, KNOWN, Kind, Level, Lost, Name, Names, NotFound, Program, Progress, Prompts, Question,
     Ready, Server, Settled, Site, Start, Took, Trust, Why, find, find::take,
 };
+use axiom_journal::HOST_ENDED;
 use axiom_policy::{
     Access, Approval, Ask, Place, Reach, Unsandboxed, audit::Containment, rules::Decision,
 };
 use axiom_proto::{
     AgentState, Answerable, Body, HarnessInfo, ItemId, ItemKind, Lane, ModelInfo, Outcome,
-    Provenance, RequestId, RunId, Todo, TodoState, Usage, UsedOn, limits,
+    Provenance, RequestId, RunId, Todo, TodoState, Usage, UsedOn, Why as Because, limits,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -251,10 +252,11 @@ impl Worker {
     pub async fn begin(
         &mut self,
         run: &RunId,
+        why: Option<Because>,
         before: Vec<Say>,
         prompt: Option<Word>,
     ) -> Result<(), Refused> {
-        self.floor.say(begun(&self.floor, run)).await?;
+        self.floor.say(begun(&self.floor, run, why)).await?;
         let Err(r) = self.opening(run, before, prompt).await else { return Ok(()) };
         let error = Some(r.to_string());
         let _ = self.floor.say(ended(&self.floor, run, Outcome::Failed, error)).await;
@@ -288,7 +290,7 @@ impl Worker {
     pub async fn run(&mut self, run: RunId, mut cancel: watch::Receiver<bool>) -> Ended {
         let (outcome, error) = match self.go(&run, &mut cancel).await {
             Ok(e) => return e,
-            Err(Halt::Cancelled) => (Outcome::Cancelled, None),
+            Err(Halt::Cancelled) => cut_short(&self.floor, &run, Outcome::Cancelled, None),
             Err(Halt::Failed(why)) => (Outcome::Failed, Some(why)),
             Err(Halt::Gone) => return Ended { outcome: Outcome::Interrupted, error: None },
         };
@@ -657,6 +659,7 @@ impl Attempt {
             (outcome == Outcome::Failed)
                 .then(|| format!("{} stopped and did not say why", self.name))
         });
+        let (outcome, error) = cut_short(&self.floor, &run, outcome, error);
         let mut say = self.close(outcome);
         say.extend(ended(&self.floor, &run, outcome, error.clone()));
         if self.floor.say(say).await.is_ok() {
@@ -1309,9 +1312,22 @@ fn state(f: &Floor, state: AgentState) -> Say {
     Say::Event(Body::AgentState { agent: f.agent.clone(), state })
 }
 
-fn begun(f: &Floor, run: &RunId) -> Vec<Say> {
+/// One that the end of the host stopped was cut short, and is not said to be stopped.
+fn cut_short(
+    f: &Floor,
+    run: &RunId,
+    outcome: Outcome,
+    error: Option<String>,
+) -> (Outcome, Option<String>) {
+    match outcome == Outcome::Cancelled && f.agents.cut_short(run) {
+        true => (Outcome::Interrupted, Some(HOST_ENDED.into())),
+        false => (outcome, error),
+    }
+}
+
+fn begun(f: &Floor, run: &RunId, why: Option<Because>) -> Vec<Say> {
     vec![
-        Say::Event(Body::RunStarted { run: run.clone(), agent: f.agent.clone() }),
+        Say::Event(Body::RunStarted { run: run.clone(), agent: f.agent.clone(), why }),
         state(f, AgentState::Running),
     ]
 }

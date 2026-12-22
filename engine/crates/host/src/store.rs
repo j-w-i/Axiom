@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use axiom_journal::{Error, Journal, Reader, Result};
+use axiom_journal::{Error, Journal, LastRun, Reader, Result};
 use axiom_proto::{AgentId, Event, ItemId, RunId, SessionId, SessionInfo, limits};
 use tokio::sync::{mpsc, oneshot};
 
@@ -206,6 +206,9 @@ impl Store {
         parent: AgentId,
     ) -> Result<Vec<(RunId, AgentId, Option<String>)>> {
         self.read_with(move |r| r.owed(&id, &parent)).await
+    }
+    pub async fn last_run(&self, id: SessionId, agent: AgentId) -> Result<Option<LastRun>> {
+        self.read_with(move |r| r.last_run(&id, &agent)).await
     }
     pub async fn finished(&self, id: SessionId, agent: AgentId) -> Result<Option<String>> {
         self.read_with(move |r| r.finished(&id, &agent)).await

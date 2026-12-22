@@ -49,7 +49,7 @@ fn main() -> Result<(), serde_json::Error> {
             plan: true,
         },
         Body::AgentState { agent: a.clone(), state: AgentState::Asking },
-        Body::RunStarted { run: r.clone(), agent: a.clone() },
+        Body::RunStarted { run: r.clone(), agent: a.clone(), why: None },
         Body::RunEnded { run: r.clone(), outcome: Outcome::Failed, error: Some("why".into()) },
         Body::ItemStarted {
             item: i.clone(),
@@ -128,6 +128,12 @@ fn main() -> Result<(), serde_json::Error> {
             ],
             text: Some("# P".into()),
         },
+        Body::RunStarted {
+            run: RunId("r_2".into()),
+            agent: AgentId("a_1".into()),
+            why: Some(Why::Itself),
+        },
+        Body::RunStopping { run: RunId("r_2".into()) },
     ];
     let cut = vec![
         Event {
@@ -509,6 +515,29 @@ fn main() -> Result<(), serde_json::Error> {
             })?,
         },
         Message::Open { open: "/w".into() },
+        Message::Ok {
+            id: 26,
+            result: serde_json::to_value([Waits {
+                need: Need::Cut,
+                session: SessionId("s_1".into()),
+                title: "T".into(),
+                agent: AgentId("a_1".into()),
+                name: "Lead".into(),
+                request: None,
+                run: Some(RunId("r_1".into())),
+                what: String::new(),
+                subject: "The host ended while it worked.".into(),
+                at: 7,
+            }])?,
+        },
+        Message::Ok {
+            id: 27,
+            result: serde_json::to_value(Continued {
+                run: Some(RunId("r_3".into())),
+                anew: false,
+            })?,
+        },
+        Message::Ok { id: 28, result: serde_json::to_value(Continued { run: None, anew: true })? },
     ] {
         println!("{}", serde_json::to_string(&m)?);
     }

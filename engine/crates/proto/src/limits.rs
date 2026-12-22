@@ -228,7 +228,10 @@ impl Body {
                 }
                 clip_opt(text, PLAN);
             }
-            Body::RequestOpened { .. } | Body::AgentState { .. } | Body::RunStarted { .. } => {}
+            Body::RequestOpened { .. }
+            | Body::AgentState { .. }
+            | Body::RunStarted { .. }
+            | Body::RunStopping { .. } => {}
         }
     }
 }
