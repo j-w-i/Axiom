@@ -117,6 +117,36 @@ void main() {
     expect([over.result, over.resultCut, done.resultCut], [null, 400000, 0]);
   });
 
+  test('what an agent wants to know arrives, and is no request', () {
+    final all = [for (final e in (messages[0] as Events).events) e.body];
+    final q = all.whereType<QuestionOpened>().single;
+    expect([q.question, q.agent, q.run, q.digest], ['w_1', 'a_1', 'r_1', 'd']);
+    final (a, b) = (q.asks[0], q.asks[1]);
+    expect([a.id, a.head, a.text, a.many, a.own], ['1', 'Store', 'Which one?', true, true]);
+    expect(
+      [for (final o in a.options) (o.id, o.label, o.detail)],
+      [('1', 'SQLite', 'One file'), ('2', 'Postgres', '')],
+    );
+    expect([b.head, b.text, b.many, b.own, b.options.length], ['', 'Its name?', false, true, 0]);
+    final c = all.whereType<QuestionClosed>().single;
+    expect([c.question, c.how], ['w_1', Put.answered]);
+    expect(
+      [for (final p in c.said) p.encode()],
+      [
+        {
+          'id': '1',
+          'options': ['2'],
+          'words': 'or both',
+        },
+        {'id': '2', 'words': 'Axiom'},
+      ],
+    );
+    expect(saidOf(q.asks, c.said), 'Which one?\n- Postgres\n- or both\n\nIts name?\nAxiom');
+    final waits = messages.whereType<Answered>().firstWhere((m) => m.id == 43).result!;
+    final w = Waits.decode((waits as List<Object?>).single! as Json);
+    expect([w.need, w.open, w.question, w.request], [Need.question, true, 'w_1', '']);
+  });
+
   test('the limits of the host arrive, with words for how much', () {
     final all = [
       for (final j in (messages[7] as Answered).result! as List<Object?>)

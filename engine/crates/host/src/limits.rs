@@ -6,7 +6,9 @@ use axiom_journal::FRAMES;
 use axiom_proto::{Limit, Unit, limits as wire};
 use axiom_tools::copy;
 
-use crate::{agents, connections, delegated, import, peers, quota, schedules, server, transcripts};
+use crate::{
+    agents, connections, delegated, import, peers, questions, quota, schedules, server, transcripts,
+};
 
 /// Of an installed program that is an agent.
 pub fn program() -> axiom_harness::Limits {
@@ -55,6 +57,12 @@ pub fn kept() -> Vec<Limit> {
             ),
             program.silence.is_some(),
         ),
+        time(
+            p,
+            "It waits for an answer to a question, before it goes on without",
+            questions::PATIENCE,
+        ),
+        n(p, "Questions of one agent that are open", axiom_proto::questions::OPEN),
         time(p, "Nothing to do before its program is ended", delegated::IDLE),
         one(p, "The last messages with it that are kept", FRAMES, Unit::Count),
         n(a, "Agents in a session", agents::MOST),
@@ -112,6 +120,8 @@ mod tests {
         for (what, most) in [
             ("Silence", program().silence.map_or(0, |s| s.as_secs())),
             ("Nothing to do", delegated::IDLE.as_secs()),
+            ("waits for an answer", questions::PATIENCE.as_secs()),
+            ("Questions of one agent", axiom_proto::questions::OPEN as u64),
             ("last messages", FRAMES),
             ("one below another", peers::DEEPEST as u64),
             ("not heard the end of", peers::OWED as u64),

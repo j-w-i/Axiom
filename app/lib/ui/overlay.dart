@@ -139,7 +139,7 @@ class AxPopoverState extends State<AxPopover> with WidgetsBindingObserver {
                     child: Padding(
                       padding: const EdgeInsets.all(AxSpace.menu),
                       // However much there is, it stays in the window and scrolls.
-                      child: _Scrolls(child: widget.panel(context, close)),
+                      child: AxScrolls(child: widget.panel(context, close)),
                     ),
                   ),
                 ),
@@ -800,16 +800,20 @@ class _AxHintState extends State<AxHint> {
   );
 }
 
-/// What floats and is longer than the window: it scrolls, and goes out of sight gradually where it
-/// is cut off.
-class _Scrolls extends StatefulWidget {
-  const _Scrolls({required this.child});
+/// What is longer than its room, on what floats or on a card: it scrolls, and goes out of sight
+/// gradually where it is cut off.
+class AxScrolls extends StatefulWidget {
+  const AxScrolls({required this.child, super.key, this.ground, this.padding});
   final Widget child;
+
+  /// What it scrolls on, if not what floats.
+  final Color? ground;
+  final EdgeInsets? padding;
   @override
-  State<_Scrolls> createState() => _ScrollsState();
+  State<AxScrolls> createState() => _AxScrollsState();
 }
 
-class _ScrollsState extends State<_Scrolls> {
+class _AxScrollsState extends State<AxScrolls> {
   final _at = ScrollController();
   (bool, bool) _cut = (false, false);
 
@@ -836,12 +840,12 @@ class _ScrollsState extends State<_Scrolls> {
 
   @override
   Widget build(BuildContext context) {
-    final ground = Ax.of(context).colors.overlay.fill;
+    final ground = widget.ground ?? Ax.of(context).colors.overlay.fill;
     return NotificationListener<ScrollMetricsNotification>(
       onNotification: _look,
       child: Stack(
         children: [
-          SingleChildScrollView(controller: _at, child: widget.child),
+          SingleChildScrollView(controller: _at, padding: widget.padding, child: widget.child),
           if (_cut.$1)
             Positioned(
               left: 0,

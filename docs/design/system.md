@@ -54,6 +54,8 @@ Keys of the window, as they come: new session N, search K, accounts comma, sideb
 
 **Words from outside** (`axiom open --prompt`) stand in the box of a new session under a line that says so for as long as they are there. They replace nothing that was being written, and are sent by nobody but the person, not before they could be seen.
 
+**What an agent wants to know** (0025) stands where a request does and looks like none: a balloon in place of the lamp, words in place of a command, rows with a dot or a check to choose, Answer and Dismiss and nothing that allows. One thing at a time. A request comes before it. It takes no keyboard from where somebody writes.
+
 ## History
 | Round | Concepts | Verdict |
 |-------|----------|---------|

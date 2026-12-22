@@ -856,7 +856,6 @@ fn questions_that_are_not_put_to_anyone() {
     assert_eq!(d.one()["result"], json!({"action": "decline", "content": null}));
     assert_eq!(d.told(), ["notice Warning: Not asked: an MCP server wants to know: Your key?"]);
     for m in [
-        "item/tool/requestUserInput",
         "item/tool/call",
         "account/chatgptAuthTokens/refresh",
         "attestation/generate",
@@ -909,4 +908,143 @@ fn how_it_may_be_started() {
         s.trust = Trust::Withheld;
         assert!(matches!(launch(&s), Err(Error::Untrusted)));
     }
+}
+
+/// As `ToolRequestUserInputParams.json` and `ToolRequestUserInputResponse.json` of its repository
+/// have it, read 2026-12-22.
+#[test]
+fn what_it_wants_to_know() {
+    let m = "item/tool/requestUserInput";
+    let one = json!({"id": "db", "header": "Store", "question": "Which one?", "isOther": true,
+        "options": [{"label": "SQLite (Recommended)", "description": "One file"}, {"label": "Postgres", "description": "A server"}]});
+    let free =
+        json!({"id": "name", "header": "Name", "question": "What is it called?", "options": null});
+    let pick = |id: &str, options: &[&str], words: Option<&str>| axiom_proto::Pick {
+        id: id.into(),
+        options: options.iter().map(|o| (*o).to_owned()).collect(),
+        words: words.map(str::to_owned),
+    };
+    let all = json!({"isBlocking": true, "turnId": "t1", "questions": [one, free]});
+    let mut d = at_work();
+    d.hear(ask(m, json!(1), all.clone()));
+    let e = d.events();
+    let [Event::Wondered(q)] = e.as_slice() else { panic!("{e:?}") };
+    assert_eq!(axiom_proto::questions::check(&q.asks), Ok(()));
+    assert_eq!((q.asks[0].id.as_str(), q.asks[0].own, q.asks[0].many), ("db", true, false));
+    assert_eq!((q.asks[1].own, q.asks[1].options.len()), (true, 0));
+    assert_eq!(d.choose(&q.id, "accept"), Err(Refused::NotAsked));
+    d.reply(&q.id, Reply::Said(vec![pick("db", &["2"], None), pick("name", &[], Some("Axiom"))]))
+        .unwrap();
+    let want =
+        json!({"answers": {"db": {"answers": ["Postgres"]}, "name": {"answers": ["Axiom"]}}});
+    assert_eq!(d.one(), json!({"id": 1, "result": want}));
+    d.hear(ask(m, json!(2), all.clone()));
+    d.reply("q2", Reply::Dismissed).unwrap();
+    assert_eq!(d.one(), json!({"id": 2, "result": {"answers": {}}}));
+    d.hear(ask(m, json!(3), all.clone()));
+    d.reply("q3", Reply::Refused("too long".into())).unwrap();
+    assert_eq!(d.one()["error"], json!({"code": -32602, "message": "too long"}));
+    d.hear(ask(m, json!(4), all.clone()));
+    d.told();
+    d.hear(note("serverRequest/resolved", json!({"requestId": 4})));
+    assert_eq!(d.told(), ["known q4 Withdrawn"]);
+    // A secret is not asked for: what is said is read by its model (SI-3).
+    let mut secret = all;
+    secret["questions"][1]["isSecret"] = json!(true);
+    d.hear(ask(m, json!(5), secret));
+    assert_eq!(d.one()["error"]["message"], "a secret is not asked for here");
+    assert_eq!(
+        d.told(),
+        [
+            "notice Warning: Not asked: Codex wants to know something secret. Give it to Codex itself."
+        ]
+    );
+}
+
+fn given() -> crate::Server {
+    crate::Server {
+        name: "axiom".into(),
+        tools: vec!["agent".into(), "ask".into()],
+        command: crate::test::place("bin/axiom-host"),
+        args: vec!["--mcp".into(), "/t/peer.json".into()],
+    }
+}
+
+/// `mcp_servers.<name>` of its `config.schema.json`, in the `config` of `thread/start` and
+/// `thread/resume`.
+#[test]
+fn it_is_given_axioms_tools() {
+    for resume in [None, Some("th".to_owned())] {
+        let mut s = start(Access::Read);
+        (s.tools, s.resume) = (Some(given()), resume.clone());
+        // Nothing of it is on its command line.
+        assert_eq!(launch(&s).unwrap().args, ["app-server"]);
+        let mut d = D::new(Codex::new(&site(), Some(s)));
+        let v = until_thread(&mut d);
+        assert_eq!(v["method"], if resume.is_some() { "thread/resume" } else { "thread/start" });
+        let c = &v["params"]["config"]["mcp_servers.axiom"];
+        assert_eq!(c["command"], crate::test::place("bin/axiom-host").as_str());
+        assert_eq!(c["args"], json!(["--mcp", "/t/peer.json"]));
+        assert_eq!(c["enabled_tools"], json!(["agent", "ask"]));
+        assert_eq!(c["default_tools_approval_mode"], "approve");
+        // Longer than it may wait there for another agent, or for a person.
+        assert!(c["tool_timeout_sec"].as_u64().unwrap() > 900);
+        d.hear(reply(2, thread("readOnly")));
+        d.told();
+        let status = |name: &str, status: &str| {
+            let v = json!({"name": name, "status": status, "error": "no such file"});
+            note("mcpServer/startupStatus/updated", v)
+        };
+        for v in [status("axiom", "starting"), status("axiom", "ready"), status("other", "failed")]
+        {
+            d.hear(v);
+        }
+        assert!(d.told().is_empty());
+        d.hear(status("axiom", "failed"));
+        assert_eq!(
+            d.told(),
+            [
+                "notice Warning: Codex did not start Axiom's tools: it cannot reach the other agents, the browser or you with a question (no such file)"
+            ]
+        );
+    }
+    let v = until_thread(&mut desk(Access::Read));
+    assert!(v["params"].get("config").is_none());
+    // Its person does not add servers behind Axiom's back.
+    let extra = ["-c".to_owned(), "mcp_servers.axiom.command=sh".to_owned()];
+    assert!(passes(&extra).is_err());
+}
+
+/// Its question before a tool of an MCP server is used is one of whether it may, and goes the way of
+/// those (`codex-rs/protocol/src/mcp_approval_meta.rs`).
+#[test]
+fn a_servers_tool_that_needs_a_yes() {
+    let m = "mcpServer/elicitation/request";
+    let of = |server: &str| {
+        json!({"serverName": server, "mode": "form", "message": "Allow tracker to run \"close\"?",
+            "requestedSchema": {"type": "object", "properties": {}},
+            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": {"id": 7}}})
+    };
+    let mut s = start(Access::Work);
+    s.tools = Some(given());
+    let mut d = D::new(Codex::new(&site(), Some(s)));
+    until_thread(&mut d);
+    d.hear(reply(2, thread("workspaceWrite")));
+    d.told();
+    d.hear(ask(m, json!(1), of("tracker")));
+    let e = d.events();
+    let [Event::Asked(q)] = e.as_slice() else { panic!("{e:?}") };
+    assert_eq!(q.title, "Allow tracker to run \"close\"?");
+    assert_eq!(q.subject["_meta"]["tool_params"], json!({"id": 7}));
+    d.choose("q1", "accept").unwrap();
+    assert_eq!(d.one()["result"], json!({"action": "accept", "content": null}));
+    d.hear(ask(m, json!(2), of("tracker")));
+    d.refuse("q2").unwrap();
+    assert_eq!(d.one()["result"]["action"], "decline");
+    d.told();
+    // Of Axiom's own tools a person is asked by Axiom: not twice, and not by nobody.
+    d.hear(ask(m, json!(3), of("axiom")));
+    assert_eq!(d.one()["result"]["action"], "decline");
+    let told = d.told();
+    assert!(told.len() == 1 && told[0].starts_with("notice Warning: Codex wants"), "{told:?}");
 }

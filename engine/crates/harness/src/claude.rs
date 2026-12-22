@@ -8,13 +8,22 @@
 //! ([`Prompts::Stdio`]), and without it there is no `Ask`.
 //!
 //! Left out: plan mode and its hand-over to another mode, remembered permissions (they would be
-//! written into the workspace), its own questions (`AskUserQuestion` is taken away), hooks, SDK
-//! servers, rewinding, and what replaces an earlier message (`supersedes`).
+//! written into the workspace), hooks, SDK servers, rewinding, and what replaces an earlier message
+//! (`supersedes`).
+//!
+//! What it wants to know (`AskUserQuestion`) comes the way its other questions do and is answered
+//! with its own input and the `answers` beside it: code.claude.com/docs/en/agent-sdk/user-input, read
+//! 2026-12-22. Where nobody can be asked (`--permission-prompts none`), and in `dontAsk`, it is
+//! refused without a word to the client (agent-sdk/permissions, the same day), so there it is taken
+//! away. Axiom's own tool `ask` is there in every mode.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use axiom_policy::{Access, audit::Containment};
-use axiom_proto::{Cost, Covers, ModelTotal, Outcome, Provenance, Usage, WindowKind, limits};
+use axiom_proto::{
+    Ask, AskOption, Cost, Covers, ModelTotal, Outcome, Provenance, Usage, WindowKind, limits,
+    questions,
+};
 use serde_json::{Value, json};
 
 use crate::{
@@ -38,6 +47,9 @@ pub enum Prompts {
 }
 
 pub(crate) const PROTOCOL: &str = "claude stream-json";
+
+/// Its tool for what it wants to know from its person.
+const WONDERS: &str = "AskUserQuestion";
 
 /// What it is told beside its flags. `contained`: commands run in its own sandbox or not at all; what
 /// runs there is not asked about.
@@ -95,14 +107,14 @@ pub(crate) fn launch(p: Prompts, s: &Start) -> Result<Launch, Error> {
         // another agent asks a person first (SI-23), and the browser reaches only what the agent
         // itself serves, which one that only looks has not started.
         Access::Read => {
-            add(&["--tools", "Read,Glob,Grep", "--disallowedTools", "AskUserQuestion"]);
+            add(&["--tools", "Read,Glob,Grep", "--disallowedTools", WONDERS]);
             add(&["--strict-mcp-config"]);
         }
-        Access::Ask => add(&["--disallowedTools", "AskUserQuestion"]),
-        Access::Work => {
-            add(&["--disallowedTools", "AskUserQuestion"]);
-            containment = Containment::Harness;
-        }
+        Access::Ask => {}
+        Access::Work => containment = Containment::Harness,
+    }
+    if s.access != Access::Read && p == Prompts::Refused {
+        add(&["--disallowedTools", WONDERS]);
     }
     if let Some(all) = settings(s.access == Access::Work, s)? {
         add(&["--settings", &all]);
@@ -200,6 +212,15 @@ struct Asked {
     input: Value,
 }
 
+/// What it wants to know, as it asked.
+#[derive(Debug)]
+struct Wonder {
+    request: String,
+    /// Given back unchanged with the answers.
+    questions: Value,
+    asks: Vec<Ask>,
+}
+
 #[derive(Debug)]
 pub(crate) struct Claude {
     prompts: Prompts,
@@ -211,6 +232,7 @@ pub(crate) struct Claude {
     made: u64,
     wants: BTreeMap<String, Want>,
     asks: BTreeMap<String, Asked>,
+    wonders: BTreeMap<String, Wonder>,
     busy: bool,
     /// Prompts whose result has not come, by the id they were sent with.
     unanswered: BTreeSet<String>,
@@ -250,6 +272,7 @@ impl Claude {
             made: 0,
             wants: BTreeMap::new(),
             asks: BTreeMap::new(),
+            wonders: BTreeMap::new(),
             busy: false,
             unanswered: BTreeSet::new(),
             interrupted: false,
@@ -291,6 +314,11 @@ impl Talk for Claude {
                 if let Some(id) = id.map(|a| a.0.clone()) {
                     self.asks.remove(&id);
                     o.event(Event::AskClosed { id, how: Settled::Withdrawn });
+                }
+                let id = self.wonders.iter().find(|a| Some(a.1.request.as_str()) == r);
+                if let Some(id) = id.map(|a| a.0.clone()) {
+                    self.wonders.remove(&id);
+                    o.event(Event::WonderClosed { id, how: Settled::Withdrawn });
                 }
             }
             Some("system") => self.system(&v, o),
@@ -353,6 +381,31 @@ impl Talk for Claude {
         let answer = match allow {
             true => json!({"behavior": "allow", "updatedInput": q.input}),
             false => json!({"behavior": "deny", "message": "This was not allowed."}),
+        };
+        respond(&q.request, json!({"subtype": "success", "response": answer}), o);
+        Ok(())
+    }
+
+    fn reply(&mut self, id: &str, r: &Reply, o: &mut Out) -> Result<(), Refused> {
+        let q = self.wonders.remove(id).ok_or(Refused::NotAsked)?;
+        let deny = |why: &str| json!({"behavior": "deny", "message": why});
+        let answer = match r {
+            Reply::Said(picks) => {
+                let mut answers = serde_json::Map::new();
+                for a in &q.asks {
+                    let Some(p) = picks.iter().find(|p| p.id == a.id) else { continue };
+                    let mut said = questions::labels(a, p);
+                    let said = match (a.many, said.pop()) {
+                        (false, Some(one)) => json!(one),
+                        (_, last) => json!(said.into_iter().chain(last).collect::<Vec<_>>()),
+                    };
+                    answers.insert(a.text.clone(), said);
+                }
+                let input = json!({"questions": q.questions, "answers": answers});
+                json!({"behavior": "allow", "updatedInput": input})
+            }
+            Reply::Dismissed => deny(UNANSWERED),
+            Reply::Refused(why) => deny(&format!("It was not asked: {why}.")),
         };
         respond(&q.request, json!({"subtype": "success", "response": answer}), o);
         Ok(())
@@ -804,7 +857,9 @@ impl Claude {
             return o.unknown("control_request", v);
         }
         // Told again after a gap: the one that is open stands.
-        if self.asks.values().any(|a| a.request == request) {
+        if self.asks.values().any(|a| a.request == request)
+            || self.wonders.values().any(|a| a.request == request)
+        {
             return;
         }
         let name = text(v, "/request/tool_name").unwrap_or("a tool").to_owned();
@@ -816,6 +871,20 @@ impl Claude {
         }
         self.made += 1;
         let qid = format!("q{}", self.made);
+        if name == WONDERS {
+            let (asks, questions) = (wonders(&input), input["questions"].clone());
+            // The answers are named by the questions' texts.
+            let mut texts: Vec<&str> = asks.iter().map(|a| a.text.as_str()).collect();
+            texts.sort_unstable();
+            let twice = texts.windows(2).any(|w| w[0] == w[1]);
+            self.wonders.insert(qid.clone(), Wonder { request, questions, asks: asks.clone() });
+            if twice {
+                let why = Reply::Refused("two of the questions have the same text".into());
+                let _ = self.reply(&qid, &why, o);
+                return;
+            }
+            return o.event(Event::Wondered(Box::new(Inquiry { id: qid, asks })));
+        }
         let choice = |id: &str, name: &str, kind| Choice { id: id.into(), name: name.into(), kind };
         let q = Question {
             id: qid.clone(),
@@ -832,6 +901,24 @@ impl Claude {
         self.asks.insert(qid, Asked { request, input });
         o.event(Event::Asked(Box::new(q)));
     }
+}
+
+/// The questions of `AskUserQuestion`. Its page has a client offer an answer in own words to each.
+fn wonders(input: &Value) -> Vec<Ask> {
+    let option = |(n, o): (usize, &Value)| AskOption {
+        id: n.to_string(),
+        label: owned(o, "/label").unwrap_or_default(),
+        detail: owned(o, "/description").unwrap_or_default(),
+    };
+    let ask = |(n, q): (usize, &Value)| Ask {
+        id: n.to_string(),
+        head: owned(q, "/header").unwrap_or_default(),
+        text: owned(q, "/question").unwrap_or_default(),
+        options: (1..).zip(list(q, "/options")).map(option).collect(),
+        many: q.pointer("/multiSelect") == Some(&json!(true)),
+        own: true,
+    };
+    (1..).zip(list(input, "/questions")).map(ask).collect()
 }
 
 /// Documented, and nothing for a transcript.

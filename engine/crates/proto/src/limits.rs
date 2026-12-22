@@ -237,6 +237,8 @@ impl Body {
                 clip(&mut b.program, NAME);
                 clip(&mut b.id, NAME);
             }
+            // Whole, or refused where they are made: `questions::check`, `questions::answers`.
+            Body::QuestionOpened { .. } | Body::QuestionClosed { .. } => {}
             Body::RequestOpened { .. }
             | Body::AgentState { .. }
             | Body::AgentContext { .. }

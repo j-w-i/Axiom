@@ -118,6 +118,10 @@ class AgentModel extends ChangeNotifier {
 
   /// The run it is in.
   String? run;
+
+  /// Who said the first word of that run: another agent, by its name; empty: its person. Null until
+  /// it has been said.
+  String? by;
   final String? parent;
   final int since;
   AgentPhase phase = AgentPhase.waiting;
@@ -220,6 +224,20 @@ class AgentModel extends ChangeNotifier {
     );
   }
 
+  /// What it wanted to know stays in the conversation, with what was said to it.
+  void _answered(QuestionOpened q, Put how, List<Pick> said) {
+    final asked = [for (final x in q.asks) x.text].join('\n');
+    items.add(
+      ItemModel('${q.question} said', id, q.run ?? '', ItemKind.notice, '', null)
+        ..outcome = Outcome.completed
+        .._ended = switch (how) {
+          Put.answered => 'It asked, and you answered.\n${saidOf(q.asks, said)}',
+          Put.dismissed => 'It asked, and you did not answer.\n$asked',
+          _ => 'It asked, and no longer waits for an answer.\n$asked',
+        },
+    );
+  }
+
   /// What its person has said to it, the last first, the same only once in a row.
   List<String> get said {
     final all = <String>[
@@ -293,6 +311,19 @@ class SessionModel extends ChangeNotifier {
 
   /// Something was said to the agent since it was brought in.
   bool get goesOn => _home && (agents[brought?.agent]?.items.last.run.isNotEmpty ?? false);
+
+  /// What agents want to know, that is open. None of [requests] (SI-2).
+  final Map<String, QuestionOpened> questions = {};
+
+  /// The last that nobody waited for any more before they were answered.
+  final List<QuestionOpened> lapsed = [];
+
+  /// Agents that [a] started, and those started in turn, which work on what they were given: they
+  /// stop with it (SI-24). One that its person has set to work since does not.
+  List<AgentModel> begunBy(AgentModel a) => [
+    for (final b in agents.values)
+      if (b.parent == a.id && b.run != null && b.by == a.name) ...[b, ...begunBy(b)],
+  ];
 
   void apply(List<Event> events) {
     _fresh.clear();
@@ -375,6 +406,7 @@ class SessionModel extends ChangeNotifier {
         if (agents[agent] case final a?) {
           a
             ..run = run
+            ..by = null
             ..ended = null
             ..endedRun = null
             ..limit = null
@@ -419,6 +451,7 @@ class SessionModel extends ChangeNotifier {
         final i = ItemModel(item, agent, run, kind, name, args, argsCut: argsCut)
           ..beganSeq = e.seq
           ..elsewhere = brought != null && !_home;
+        if (kind == ItemKind.prompt && run == a.run) a.by ??= i.name;
         _open[item] = i;
         _fresh.add(item);
         if (key != null) a._name(key);
@@ -443,6 +476,20 @@ class SessionModel extends ChangeNotifier {
         return true;
       case RequestClosed(:final request):
         requests.remove(request);
+        return true;
+      case final QuestionOpened b:
+        questions[b.question] = b;
+        return true;
+      case QuestionClosed(:final question, :final how, :final said):
+        final q = questions.remove(question);
+        if (q != null && how == Put.expired) {
+          lapsed.add(q);
+          if (lapsed.length > 16) lapsed.removeAt(0);
+        }
+        if (agents[q?.agent] case final a?) {
+          a._answered(q!, how, said);
+          touched.add(a);
+        }
         return true;
       case UsageReported(:final agent, :final usage, :final provenance, :final cut, :final aside):
         // One that says nothing of how full the context is leaves what is known, and so does an answer

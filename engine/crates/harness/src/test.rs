@@ -101,6 +101,9 @@ impl<T: Talk> Desk<T> {
     pub fn refuse(&mut self, q: &str) -> Result<(), Refused> {
         self.with(|t, o| t.answer(q, &Answer::Refuse, o))
     }
+    pub fn reply(&mut self, q: &str, r: Reply) -> Result<(), Refused> {
+        self.with(|t, o| t.reply(q, &r, o))
+    }
     pub fn interrupt(&mut self) -> bool {
         self.with(|t, o| t.interrupt(o))
     }
@@ -169,6 +172,11 @@ pub fn show(e: &Event) -> String {
             format!("asked {} '{}' {:?} {}", q.id, q.title, q.tool, o.join(","))
         }
         Event::AskClosed { id, how } => format!("closed {id} {how:?}"),
+        Event::Wondered(q) => {
+            let all: Vec<&str> = q.asks.iter().map(|a| a.text.as_str()).collect();
+            format!("wonders {} {}", q.id, all.join(" | "))
+        }
+        Event::WonderClosed { id, how } => format!("known {id} {how:?}"),
         Event::Notice { level, text } => format!("notice {level:?}: {text}"),
         Event::NotHeard { why } => format!("not heard: {why}"),
         Event::Unknown { what, .. } => format!("unknown {what}"),

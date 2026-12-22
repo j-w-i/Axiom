@@ -30,6 +30,7 @@ pub mod paths;
 mod peers;
 pub mod programs;
 mod prompts;
+mod questions;
 mod quota;
 mod replay;
 mod repos;
@@ -38,6 +39,7 @@ mod schedules;
 mod server;
 mod session;
 pub mod signal;
+mod standing;
 mod store;
 #[cfg(unix)]
 mod terminals;

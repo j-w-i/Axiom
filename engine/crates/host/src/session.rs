@@ -385,7 +385,13 @@ impl Actor {
             };
             // Nothing is sent before it is in the journal.
             let asked = |e: &&Event| {
-                matches!(e.body, Body::RequestOpened { .. } | Body::RequestClosed { .. })
+                matches!(
+                    e.body,
+                    Body::RequestOpened { .. }
+                        | Body::RequestClosed { .. }
+                        | Body::QuestionOpened { .. }
+                        | Body::QuestionClosed { .. }
+                )
             };
             let waits: Vec<Event> = events.iter().filter(asked).cloned().collect();
             self.store.append(self.id.clone(), events).await?;

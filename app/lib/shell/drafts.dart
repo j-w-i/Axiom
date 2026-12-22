@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/widgets.dart';
 
+import '../patterns/ask_card.dart';
 import '../patterns/completion.dart';
 import 'drafts_file.dart';
 import 'remarks.dart';
@@ -245,10 +246,34 @@ class Drafts {
     if (_keeps && _dirty.isNotEmpty) file!.put(_take());
   }
 
+  /// What has been chosen of what an agent wants to know, by the question's name.
+  final _asks = <String, AskDrafts>{};
+  AskDrafts ask(String question, int parts) {
+    final d = _asks.remove(question) ?? AskDrafts(parts);
+    _asks[question] = d;
+    if (_asks.length > most) _letGo(_asks.keys.first);
+    return d;
+  }
+
+  AskDrafts? asked(String question) => _asks[question];
+
+  /// It was answered, or put away.
+  void done(String question) => _letGo(question);
+
+  void _letGo(String question) {
+    final d = _asks.remove(question);
+    if (d == null) return;
+    // It may be on the screen for this frame still.
+    WidgetsBinding.instance.addPostFrameCallback((_) => d.dispose());
+  }
+
   void dispose() {
     flushNow();
     _gone = true;
     _soon?.cancel();
+    for (final d in _asks.values) {
+      d.dispose();
+    }
     for (final d in _all.values) {
       d.dispose();
     }

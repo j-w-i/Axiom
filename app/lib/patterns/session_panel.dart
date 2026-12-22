@@ -611,8 +611,12 @@ class NeedsRow extends StatelessWidget {
     required this.onOpen,
     super.key,
     this.state = AgentState.asking,
+    this.words = false,
   });
   final AgentState state;
+
+  /// [subject] is words, and not a command or a file.
+  final bool words;
   final String agent, what, subject, session, age;
   final VoidCallback onOpen;
   @override
@@ -647,7 +651,7 @@ class NeedsRow extends StatelessWidget {
                         subject,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: state == AgentState.asking
+                        style: state == AgentState.asking && !words
                             ? t.type.codeSmall.ink(c.ink2)
                             : t.type.small.ink(c.ink2),
                       ),

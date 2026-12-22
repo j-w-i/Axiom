@@ -31,9 +31,11 @@ use crate::{
     mcp,
     paths::{Paths, private_dir, private_file},
     programs::{How, Programs, Said},
+    questions::Questions,
     quota::Quota,
     said::{Deed, Ended, Refused, Say, Word},
     session::{self, Session},
+    standing::Standing,
     store::Store,
 };
 
@@ -124,6 +126,8 @@ const WORKSPACES: u32 = 10_000;
 #[derive(Default)]
 struct Party {
     desk: Desk,
+    /// What its agents want to know. Another desk: nothing is allowed there.
+    questions: Questions,
     agents: HashMap<AgentId, Arc<Slot>>,
     /// Counts who has joined: those that can reach the others are told (`peers::news`).
     roster: watch::Sender<u64>,
@@ -140,8 +144,8 @@ pub struct Slot {
     pub last: watch::Sender<Option<Arc<Finished>>>,
     /// Who began its run, from the session's own agent down, and itself.
     pub chain: Mutex<Vec<AgentId>>,
-    /// Runs it began by telling others, whose end it has not been told. As the journal has them, once
-    /// it has been in a run.
+    /// Runs of others it has told something, whose end it has not been told. As the journal has them,
+    /// once it has been in a run.
     pub owed: Mutex<HashMap<RunId, Debt>>,
     /// The journal has been asked.
     owes: tokio::sync::OnceCell<()>,
@@ -159,6 +163,10 @@ pub struct Slot {
     later: Mutex<HashSet<ItemId>>,
     /// What its program does with what is said while it works, as the journal has it from this host.
     pub hears: Mutex<Option<Hears>>,
+    /// What its session was last told of it.
+    pub standing: Standing,
+    /// What others wait for a person for, that it was told of: each once.
+    pub heard_of: Mutex<HashSet<String>>,
     /// Of a delegated agent: what it said last in this run.
     pub said: Mutex<String>,
     /// Of a delegated agent: its program, if it runs.
@@ -194,6 +202,12 @@ pub struct Running {
 #[derive(Debug, Clone)]
 pub struct Debt {
     pub child: AgentId,
+    /// The telling began the run: it is stopped with who told it (SI-24). One that was on, begun by
+    /// a person or by another agent, is theirs. Not in the journal: no run outlives its host.
+    pub began: bool,
+    /// What it was told in a run that was on, and how that begins: until it is heard, it can be
+    /// taken back.
+    pub said: Vec<(ItemId, String)>,
     /// What it came to, if that is known from the journal.
     pub ended: Option<Arc<Finished>>,
 }
@@ -239,8 +253,16 @@ pub trait Switch: Send + Sync {
         session: SessionId,
         agent: AgentId,
         told: Told,
-    ) -> Pin<Box<dyn Future<Output = Result<RunId, WireError>> + Send>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Took, WireError>> + Send>>;
     fn stop(&self, run: &RunId);
+    /// Says something to an agent as its person does. Under the same `key` it is said once.
+    fn say(
+        self: Arc<Self>,
+        session: SessionId,
+        agent: AgentId,
+        text: String,
+        key: String,
+    ) -> Pin<Box<dyn Future<Output = Result<(), WireError>> + Send>>;
     /// Adds an agent to the session, as a person would.
     fn add(
         self: Arc<Self>,
@@ -257,6 +279,13 @@ pub struct New {
     pub trust: bool,
     pub apart: bool,
     pub parent: Option<AgentId>,
+}
+
+/// Where what one agent said to another went.
+pub struct Took {
+    pub run: RunId,
+    /// In a run that was on: where it waits to be heard. Otherwise it began the run.
+    pub item: Option<ItemId>,
 }
 
 /// What one agent says to another.
@@ -327,7 +356,7 @@ impl Slot {
 
 /// Forgetting costs no more than asking, and reading, once more.
 fn forget_idle(all: &mut HashMap<SessionId, Party>) {
-    all.retain(|_, p| !p.agents.values().all(Slot::idle));
+    all.retain(|_, p| !p.questions.none() || !p.agents.values().all(Slot::idle));
 }
 
 type Live = Option<Now>;
@@ -431,6 +460,15 @@ impl Agents {
 
     pub fn desk(&self, s: &SessionId) -> Desk {
         self.party(s, |p| p.desk.clone())
+    }
+
+    /// Whether an agent of any session waits to know something.
+    pub fn wonder(&self) -> bool {
+        self.parties().values().any(|p| !p.questions.none())
+    }
+
+    pub fn questions(&self, s: &SessionId) -> Questions {
+        self.party(s, |p| p.questions.clone())
     }
 
     pub fn slot(&self, s: &SessionId, a: &AgentId) -> Arc<Slot> {
@@ -686,8 +724,12 @@ impl Agents {
 
     /// Programs of delegated agents end.
     pub async fn end(&self) {
-        let slots: Vec<Arc<Slot>> =
-            self.parties().values().flat_map(|p| p.agents.values().cloned()).collect();
+        let slots: Vec<Arc<Slot>> = {
+            let all = self.parties();
+            // Those that are still open hold their session.
+            all.values().for_each(|p| p.questions.end());
+            all.values().flat_map(|p| p.agents.values().cloned()).collect()
+        };
         for s in slots {
             *s.attempt.lock().await = None;
             s.browser.end().await;
@@ -1301,9 +1343,9 @@ impl Slot {
         Ok(Spoken::Start(Box::new(Turnstile { slot: live })))
     }
 
-    /// What it began is nobody's any more.
-    pub fn forgive(&self) -> Vec<RunId> {
-        self.owed().drain().map(|(r, _)| r).collect()
+    /// It is owed nothing any more: what it was.
+    pub fn forgive(&self) -> Vec<(RunId, Debt)> {
+        self.owed().drain().collect()
     }
 
     pub fn owed(&self) -> MutexGuard<'_, HashMap<RunId, Debt>> {
@@ -1334,7 +1376,12 @@ impl Slot {
                             text: String::new(),
                         }),
                     };
-                    self.owed().entry(run).or_insert(Debt { child, ended: ended.map(Arc::new) });
+                    self.owed().entry(run).or_insert(Debt {
+                        child,
+                        began: false,
+                        said: Vec::new(),
+                        ended: ended.map(Arc::new),
+                    });
                 }
                 Ok(())
             })
@@ -1345,6 +1392,11 @@ impl Slot {
     /// Of a delegated agent: its program runs.
     pub async fn has_program(&self) -> bool {
         self.attempt.lock().await.as_ref().is_some_and(|a| !a.is_closed())
+    }
+
+    /// The run it is in.
+    pub async fn run(&self) -> Option<RunId> {
+        self.live.lock().await.as_ref().filter(|n| !n.tx.is_closed()).map(|n| n.run.clone())
     }
 
     /// Whether it is in a run.

@@ -3,14 +3,19 @@
 //!
 //! Its own sandbox contains it, and what it says it runs with is compared with what it was told
 //! before the first prompt. Left out: signing in, rate-limit resets, reviews, fork and revert,
-//! dynamic tools, questions of tools to a person (`item/tool/requestUserInput`) and of MCP servers
-//! (both are refused), amendments to its own rules, and prompts other than text. How full its context
-//! is, is an estimate: its documentation does not say what its figures of the last turn are of.
+//! dynamic tools, what MCP servers want to know (refused), amendments to its own rules, and prompts
+//! other than text. How full its context is, is an estimate: its documentation does not say what its
+//! figures of the last turn are of.
+//!
+//! What it wants to know (`item/tool/requestUserInput`), the servers it is given (`config` of
+//! `thread/start`), how they started and how it asks about their calls are as OpenAI's own repository
+//! has them: `codex-rs/app-server-protocol/schema/json` and `codex-rs/core/config.schema.json` of
+//! github.com/openai/codex, read 2026-12-22. It calls the first of these experimental.
 
 use std::collections::BTreeMap;
 
 use axiom_policy::{Access, Place, audit::Containment};
-use axiom_proto::{ModelTotal, Outcome, Provenance, Usage, WindowKind};
+use axiom_proto::{Ask, AskOption, ModelTotal, Outcome, Provenance, Usage, WindowKind, questions};
 use serde_json::{Value, json};
 
 use crate::{
@@ -77,6 +82,8 @@ enum Form {
     Decision,
     /// What was asked for, to be given back as granted.
     Permissions(Value),
+    /// Whether a tool of an MCP server may be used: asked as that server would ask a person.
+    Server,
 }
 
 #[derive(Debug)]
@@ -101,6 +108,8 @@ pub(crate) struct Codex {
     /// It is to be interrupted as soon as its id is known.
     stop: bool,
     asks: BTreeMap<String, Asked>,
+    /// What it wants to know: whom to answer, and what it asked.
+    wonders: BTreeMap<String, (Value, Vec<Ask>)>,
     made: u64,
     /// What it said failed, and why if it named that.
     error: Option<(String, Stopped)>,
@@ -133,6 +142,7 @@ impl Codex {
             turn: None,
             stop: false,
             asks: BTreeMap::new(),
+            wonders: BTreeMap::new(),
             made: 0,
             error: None,
             limits: BTreeMap::new(),
@@ -204,10 +214,31 @@ impl Talk for Codex {
             }
             // Nothing of it.
             Form::Permissions(_) => json!({"permissions": {}, "scope": "turn"}),
+            Form::Server => json!({"action": choice, "content": null}),
         };
         let rpc = q.rpc.clone();
         self.asks.remove(id);
         self.calls.reply(&rpc, answer, o);
+        Ok(())
+    }
+
+    fn reply(&mut self, id: &str, r: &Reply, o: &mut Out) -> Result<(), Refused> {
+        let (rpc, asks) = self.wonders.remove(id).ok_or(Refused::NotAsked)?;
+        match r {
+            Reply::Said(picks) => {
+                let mut answers = serde_json::Map::new();
+                for a in &asks {
+                    if let Some(p) = picks.iter().find(|p| p.id == a.id) {
+                        answers.insert(a.id.clone(), json!({"answers": questions::labels(a, p)}));
+                    }
+                }
+                self.calls.reply(&rpc, json!({ "answers": answers }), o);
+            }
+            // It has no words for that but none: whatever were said here would be taken for the
+            // person's.
+            Reply::Dismissed => self.calls.reply(&rpc, json!({"answers": {}}), o),
+            Reply::Refused(why) => self.calls.refuse(&rpc, INVALID, why, o),
+        }
         Ok(())
     }
 
@@ -307,6 +338,20 @@ impl Codex {
         });
         if let Some(m) = &s.model {
             params["model"] = json!(m);
+        }
+        if let Some(t) = &s.tools {
+            // Only the way to its key: an argument is seen by everybody on the computer (SI-3).
+            params["config"] = json!({format!("mcp_servers.{}", t.name): {
+                "command": t.command.as_str(),
+                "args": t.args,
+                "enabled_tools": t.tools,
+                "startup_timeout_sec": 30,
+                // A person is asked in some of them, and may take their time.
+                "tool_timeout_sec": 1200,
+                // It does not ask about them itself: Axiom does, where one does something, and a
+                // person is not asked twice about the same.
+                "default_tools_approval_mode": "approve",
+            }});
         }
         let method = match &s.resume {
             Some(t) => {
@@ -516,8 +561,27 @@ impl Codex {
             "account/rateLimits/updated" => {
                 self.windows(p.pointer("/rateLimits").unwrap_or(&Value::Null), o);
             }
+            "mcpServer/startupStatus/updated" if ours => {
+                let given = self.start.as_ref().and_then(|s| s.tools.as_ref());
+                let failed = matches!(text(p, "/status"), Some("failed" | "cancelled"));
+                if failed && given.is_some_and(|t| text(p, "/name") == Some(&t.name)) {
+                    let why = text(p, "/error").unwrap_or("it did not say why");
+                    o.notice(
+                        Level::Warning,
+                        format!(
+                            "Codex did not start Axiom's tools: it cannot reach the other agents, \
+                             the browser or you with a question ({why})"
+                        ),
+                    );
+                }
+            }
             "serverRequest/resolved" => {
                 let rpc = p.pointer("/requestId");
+                let id = self.wonders.iter().find(|a| Some(&a.1.0) == rpc).map(|a| a.0.clone());
+                if let Some(id) = id {
+                    self.wonders.remove(&id);
+                    o.event(Event::WonderClosed { id, how: Settled::Withdrawn });
+                }
                 let id = self.asks.iter().find(|a| Some(&a.1.rpc) == rpc).map(|a| a.0.clone());
                 if let Some(id) = id {
                     self.asks.remove(&id);
@@ -680,7 +744,10 @@ impl Codex {
     }
 
     fn asked(&mut self, rpc: Value, method: &str, p: &Value, o: &mut Out) {
-        if self.asks.values().any(|a| a.rpc == rpc) || rpc.as_str().is_some_and(|s| s.len() > 256) {
+        if self.asks.values().any(|a| a.rpc == rpc)
+            || self.wonders.values().any(|w| w.0 == rpc)
+            || rpc.as_str().is_some_and(|s| s.len() > 256)
+        {
             return o.unknown("a question with an id that cannot be used", p);
         }
         let choice = |id: &str, name: &str, kind| Choice { id: id.into(), name: name.into(), kind };
@@ -709,6 +776,30 @@ impl Codex {
                 options.push(no);
                 let asked = p.pointer("/permissions").cloned().unwrap_or_default();
                 ("More permissions, for this turn".to_owned(), Form::Permissions(asked))
+            }
+            "item/tool/requestUserInput" => return self.wonders(rpc, p, o),
+            // Of its own making, before a tool of a server is used. With what "always" would be it
+            // has further answers, which are its own.
+            "mcpServer/elicitation/request"
+                if text(p, "/_meta/codex_approval_kind") == Some("mcp_tool_call") =>
+            {
+                let server = text(p, "/serverName").unwrap_or("?");
+                let axiom = self.start.as_ref().and_then(|s| s.tools.as_ref());
+                if axiom.is_some_and(|t| t.name == server) {
+                    // Told not to ask about these, it asks all the same: of what it may not do a
+                    // person would be asked twice, and nothing is allowed here in their place.
+                    let no = json!({"action": "decline", "content": null});
+                    self.calls.reply(&rpc, no, o);
+                    return o.notice(
+                        Level::Warning,
+                        "Codex wants to be allowed Axiom's own tools, which its settings here \
+                         already say: something else it is set up with asks for more. They were \
+                         not used.",
+                    );
+                }
+                options.push(no);
+                let title = text(p, "/message").map(str::to_owned);
+                (title.unwrap_or_else(|| format!("Use a tool of {server}")), Form::Server)
             }
             "mcpServer/elicitation/request" => {
                 let decline = json!({"action": "decline", "content": null});
@@ -739,7 +830,43 @@ impl Codex {
         self.asks.insert(qid, Asked { rpc, form, options });
         o.event(Event::Asked(Box::new(q)));
     }
+
+    fn wonders(&mut self, rpc: Value, p: &Value, o: &mut Out) {
+        let all = list(p, "/questions");
+        if all.iter().any(|q| q.pointer("/isSecret") == Some(&json!(true))) {
+            // What is said goes to its model and into the transcript (SI-3).
+            self.calls.refuse(&rpc, INVALID, "a secret is not asked for here", o);
+            return o.notice(
+                Level::Warning,
+                "Not asked: Codex wants to know something secret. Give it to Codex itself.",
+            );
+        }
+        let option = |(n, x): (usize, &Value)| AskOption {
+            id: n.to_string(),
+            label: owned(x, "/label").unwrap_or_default(),
+            detail: owned(x, "/description").unwrap_or_default(),
+        };
+        let ask = |q: &Value| {
+            let options: Vec<_> = (1..).zip(list(q, "/options")).map(option).collect();
+            Ask {
+                id: owned(q, "/id").unwrap_or_default(),
+                head: owned(q, "/header").unwrap_or_default(),
+                text: owned(q, "/question").unwrap_or_default(),
+                many: false,
+                own: options.is_empty() || q.pointer("/isOther") == Some(&json!(true)),
+                options,
+            }
+        };
+        let asks: Vec<Ask> = all.iter().map(ask).collect();
+        self.made += 1;
+        let id = format!("q{}", self.made);
+        self.wonders.insert(id.clone(), (rpc, asks.clone()));
+        o.event(Event::Wondered(Box::new(Inquiry { id, asks })));
+    }
 }
+
+/// JSON-RPC's own: what was asked for makes no sense.
+const INVALID: i64 = -32602;
 
 pub(crate) const PROTOCOL: &str = "codex app-server";
 

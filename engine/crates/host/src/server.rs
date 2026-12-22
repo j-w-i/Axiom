@@ -36,7 +36,7 @@ use crate::{
     peers,
     programs::{Programs, Said},
     prompts::{self, Before},
-    quota, replay, repos,
+    questions, quota, replay, repos,
     said::{self, Deed, Word},
     schedules::{self, Schedules},
     session::{Joined, Opened, Refused, Say, Session, encode, lines},
@@ -92,6 +92,9 @@ pub struct Config {
     /// Git talks to remotes that are folders of this computer. For tests: such a remote's own hooks
     /// run outside the sandbox (decision 0018).
     pub folder_remotes: bool,
+
+    /// How long an agent waits in the tool `ask` for its answer, before it goes on without.
+    pub patience: Duration,
 }
 impl Config {
     pub fn new(paths: Paths) -> Self {
@@ -112,6 +115,7 @@ impl Config {
             clock: Arc::new(schedules::SystemClock),
             clock_every: Duration::from_secs(20),
             folder_remotes: false,
+            patience: questions::PATIENCE,
         }
     }
 }
@@ -590,7 +594,8 @@ async fn idle(st: &State) {
     let mut on = st.schedules.on();
     loop {
         let changed = st.changed.notified();
-        let quiet = st.connections.load(Relaxed) == 0 && st.runs().quiet();
+        // A question that waits for its person would be lost with the host.
+        let quiet = st.connections.load(Relaxed) == 0 && st.runs().quiet() && !st.agents.wonder();
         let none = !*on.borrow_and_update();
         tokio::select! {
             () = tokio::time::sleep(d), if quiet && none => return,
@@ -798,6 +803,7 @@ async fn requests(st: &Arc<State>, mut r: Reading, out: &Arc<Outbox>, stranger: 
                             _place = Some(place);
                             peer = Some(grant);
                             stranger = None;
+                            r.lines.set_limit(crate::mcp::LINE);
                             out.answer(req.id, Ok(json!({ "tools": tools_of() })));
                         }
                         (None, _) => {
@@ -1366,7 +1372,12 @@ async fn prompt(
                 slot.later().insert(item.clone());
             }
             drop(saying);
-            let answer = json!({ "run": ear.tell(text, item, chain), "queued": true });
+            let mut answer = json!({ "run": ear.run, "queued": true });
+            if chain.is_some() {
+                // For who told it: it may be taken back.
+                answer["item"] = json!(item);
+            }
+            ear.tell(text, item, chain);
             if let Some(k) = key {
                 slot.remember(k, answer.clone());
             }
@@ -1601,6 +1612,44 @@ async fn collect(
     Ok(shown)
 }
 
+/// An agent was stopped: so is what it began (SI-24), and it is owed nothing any more. A run it only
+/// said something in is not its own, and goes on; what has not been heard there is taken back.
+async fn forgive(st: &Arc<State>, s: &Session, agent: &AgentId, name: &str, slot: &agents::Slot) {
+    let owed = slot.forgive();
+    let runs = owed.iter().map(|(r, _)| r.clone()).collect();
+    let _ = st.store.drop_owed(s.id.clone(), agent.clone(), runs).await;
+    for (run, debt) in owed {
+        if debt.began {
+            st.stop(&run);
+            continue;
+        }
+        let items = debt.said.iter().map(|(i, _)| i.clone()).collect();
+        let back =
+            st.store.heard(s.id.clone(), debt.child.clone(), items).await.unwrap_or_default();
+        let floor = agents::Floor {
+            agents: st.agents.clone(),
+            store: st.store.clone(),
+            session: s.clone(),
+            agent: debt.child,
+        };
+        let back: Vec<ItemId> = back.into_iter().map(|(_, i)| i).collect();
+        // It waits no longer in who is shown what waits.
+        let taken = |item: &ItemId| {
+            Say::Event(Body::PromptTaken { agent: floor.agent.clone(), item: item.clone() })
+        };
+        if !back.is_empty() {
+            let _ = floor.say(back.iter().map(taken).collect()).await;
+        }
+        for (_, text) in debt.said.iter().filter(|(i, _)| back.contains(i)) {
+            // It is shown there as said to it: who reads along is told that it was not heard.
+            if st.runs().live.contains_key(&run) {
+                let words = format!("{name} was stopped before this was heard: {text}");
+                let _ = floor.notice(&run, &words).await;
+            }
+        }
+    }
+}
+
 async fn start(
     st: &Arc<State>,
     session: SessionId,
@@ -1698,12 +1747,8 @@ async fn start(
             (outcome, error, limit, text) = (e.outcome, e.error, e.limit, last);
             let stopped = *cancel.borrow();
             if stopped {
-                // Who stops an agent stops what it began (SI-24), and is owed nothing of it.
-                let began = slot.forgive();
-                let _ = st.store.drop_owed(session.clone(), agent.clone(), began.clone()).await;
-                for r in began {
-                    st.stop(&r);
-                }
+                st.agents.questions(&session).forget(&agent);
+                forgive(&st, &s, &agent, &setup.name, &slot).await;
             }
             let waits = async {
                 let all = st.store.pending(session.clone(), agent.clone()).await;
@@ -1757,11 +1802,25 @@ impl Switch for State {
         session: SessionId,
         agent: AgentId,
         told: Told,
-    ) -> Pin<Box<dyn Future<Output = Result<RunId, WireError>> + Send>> {
+    ) -> Pin<Box<dyn Future<Output = Result<agents::Took, WireError>> + Send>> {
         Box::pin(async move {
             let text = said::from_agent(&told.by, &told.text);
             let v = prompt(&self, session, agent, text, None, Moment::Now, Some(told)).await?;
-            Ok(RunId(v["run"].as_str().unwrap_or_default().to_owned()))
+            Ok(agents::Took {
+                run: RunId(v["run"].as_str().unwrap_or_default().to_owned()),
+                item: v["item"].as_str().map(|i| ItemId(i.to_owned())),
+            })
+        })
+    }
+    fn say(
+        self: Arc<Self>,
+        session: SessionId,
+        agent: AgentId,
+        text: String,
+        key: String,
+    ) -> Pin<Box<dyn Future<Output = Result<(), WireError>> + Send>> {
+        Box::pin(async move {
+            prompt(&self, session, agent, text, Some(key), Moment::Now, None).await.map(drop)
         })
     }
     fn stop(&self, run: &RunId) {
@@ -1854,7 +1913,7 @@ fn lead(s: &Schedule) -> agents::New {
 /// (0017). A browser only where one can be started.
 fn specs() -> Vec<axiom_tools::Spec> {
     let browser = cfg!(unix).then(axiom_tools::browse::spec);
-    peers::specs().into_iter().chain(browser).collect()
+    peers::specs().into_iter().chain(questions::specs()).chain(browser).collect()
 }
 
 pub fn tool_names() -> Vec<String> {
@@ -1890,7 +1949,13 @@ async fn by_peer(
     let s = st.open(&session).await?;
     let floor =
         agents::Floor { agents: st.agents.clone(), store: st.store.clone(), session: s, agent };
-    let o = peers::call(&floor, &st.agents.desk(&session), &args).await;
+    let o = match tool.as_str() {
+        questions::TOOL => {
+            let all = st.agents.questions(&session);
+            questions::call(&floor, &all, &args, st.cfg.patience).await
+        }
+        _ => peers::call(&floor, &st.agents.desk(&session), &args).await,
+    };
     Ok(json!({"ok": o.ok, "text": o.text}))
 }
 
@@ -2181,6 +2246,14 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                 let text = format!("I said no to what you asked for: {words}");
                 prompt(st, session, agent, text, None, Moment::Now, None).await?;
             }
+            Ok(json!({}))
+        }
+        Call::QuestionAnswer { session, question, digest, answers } => {
+            st.agents.questions(&session).answer(&question, &digest, answers)?;
+            Ok(json!({}))
+        }
+        Call::QuestionDismiss { session, question } => {
+            st.agents.questions(&session).dismiss(&question)?;
             Ok(json!({}))
         }
         Call::Connections {} => {

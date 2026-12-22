@@ -11,6 +11,7 @@ export 'limits.dart';
 export 'terminal_modes.dart';
 
 part 'prompts.dart';
+part 'questions.dart';
 
 const int protocol = 1;
 
@@ -781,8 +782,9 @@ class Moved {
   final List<(String, String)> left;
 }
 
-/// What it is that waits: a question, or what an agent came to that nobody has seen.
-enum Need { asks, failed, limit, finished, unknown }
+/// What it is that waits: whether an agent may do something, what one wants to know, or what one came
+/// to that nobody has seen.
+enum Need { asks, question, failed, limit, finished, unknown }
 
 /// Something that waits for a person, wherever it is.
 class Waits {
@@ -797,6 +799,7 @@ class Waits {
     this.at, {
     this.need = Need.asks,
     this.resetsAt,
+    this.question = '',
   });
   Waits.decode(Json j)
     : need = _enum(Need.values, j['need'] ?? 'asks', Need.unknown),
@@ -805,6 +808,7 @@ class Waits {
       agent = j['agent']! as String,
       name = j['name']! as String,
       request = j['request'] as String? ?? '',
+      question = j['question'] as String? ?? '',
       what = j['what'] as String? ?? '',
       subject = j['subject']! as String,
       at = j['at']! as int,
@@ -814,8 +818,11 @@ class Waits {
   /// Of a limit: when it resets, if that is known.
   final int? resetsAt;
 
+  /// An answer is waited for.
+  bool get open => need == Need.asks || need == Need.question;
+
   /// [subject]: how it begins. All of it is where it is asked.
-  final String session, title, agent, name, request, what, subject;
+  final String session, title, agent, name, request, question, what, subject;
   final int at;
 }
 
@@ -836,6 +843,7 @@ class HarnessInfo {
     this.runs = const [],
     this.chosen = false,
     this.install,
+    this.asks = false,
   });
   HarnessInfo.decode(Json j)
     : id = j['id']! as String,
@@ -851,6 +859,7 @@ class HarnessInfo {
       runs = [for (final p in j['runs'] as List<Object?>? ?? const []) p! as String],
       chosen = j['chosen'] as bool? ?? false,
       install = j['install'] as String?,
+      asks = j['asks'] as bool? ?? false,
       access = [
         for (final a in j['access'] as List<Object?>? ?? const [])
           _enum(Access.values, a, Access.unknown),
@@ -859,6 +868,9 @@ class HarnessInfo {
 
   /// Null if it is not there or may not be started; then [problem] says why.
   final String? program, problem;
+
+  /// It can ask its person something, whatever its access.
+  final bool asks;
 
   /// Its person added it themself.
   final bool own;
@@ -1149,6 +1161,18 @@ sealed class Body {
           session: j['session'] as bool? ?? false,
         ),
         'request.closed' => RequestClosed(j['request']! as String, j['answer']! as String),
+        'question.opened' => QuestionOpened(
+          j['question']! as String,
+          j['agent']! as String,
+          [for (final a in j['asks']! as List<Object?>) Ask.decode(a! as Json)],
+          digest: j['digest'] as String? ?? '',
+          run: j['run'] as String?,
+        ),
+        'question.closed' => QuestionClosed(
+          j['question']! as String,
+          _enum(Put.values, j['how'], Put.unknown),
+          [for (final p in j['said'] as List<Object?>? ?? const []) Pick.decode(p! as Json)],
+        ),
         'usage' => UsageReported(
           j['agent']! as String,
           Usage.decode(j['usage']! as Json),
@@ -1201,6 +1225,8 @@ sealed class Body {
     'item.ended',
     'request.opened',
     'request.closed',
+    'question.opened',
+    'question.closed',
     'usage',
     'agent.context',
     'todo',

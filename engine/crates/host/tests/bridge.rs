@@ -329,6 +329,14 @@ async fn its_key_opens_one_tool_and_dies_with_it() {
         Call::Follow { session: t.s.clone(), after: 0 },
         Call::Audit { after: 0, limit: 1, session: None, before: None },
         Call::PeerHello { grant: grant.clone() },
+        // It asks its person; it does not answer for them (0025).
+        Call::QuestionAnswer {
+            session: t.s.clone(),
+            question: QuestionId("w".into()),
+            digest: String::new(),
+            answers: vec![],
+        },
+        Call::QuestionDismiss { session: t.s.clone(), question: QuestionId("w".into()) },
     ];
     for call in refused {
         let e = c.call(call.clone()).await.unwrap_err();
@@ -438,7 +446,10 @@ async fn a_program_keeps_its_own_tools() {
         Call::Prompt { session: t.s.clone(), agent: a, text: "go".into(), key: None, when: None };
     t.c.call(call).await.unwrap();
     let (id, digest, subject) = t.question().await;
-    assert!(subject.contains("--allowedTools mcp__axiom__agent,mcp__axiom__browser"), "{subject}");
+    assert!(
+        subject.contains("--allowedTools mcp__axiom__agent,mcp__axiom__ask,mcp__axiom__browser"),
+        "{subject}"
+    );
     for not in ["--tools", "mcp__axiom__*", "--strict-mcp-config", "--append-system"] {
         assert!(!subject.contains(not), "{not}: {subject}");
     }
@@ -475,7 +486,7 @@ async fn a_program_keeps_its_own_tools() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     // What only Axiom can do (decision 0023).
-    assert_eq!(names, ["agent", "browser"]);
+    assert_eq!(names, ["agent", "ask", "browser"]);
     b.say(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
         "params": {"name": "shell", "arguments": {"command": "true"}}}))
         .await;

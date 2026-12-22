@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import '../host/host_store.dart';
 import '../host/proto.dart';
 import '../host/session_model.dart';
+import '../patterns/ask_card.dart';
 import '../patterns/completion.dart';
 import '../patterns/composer.dart';
 import '../patterns/context_gauge.dart';
@@ -203,6 +204,75 @@ class _TalkState extends State<Talk> {
     );
   }
 
+  /// The drafts of what is asked, where the window keeps none.
+  Drafts? _mine;
+  Drafts get _drafts => widget.drafts ?? (_mine ??= Drafts());
+
+  @override
+  void dispose() {
+    _mine?.dispose();
+    super.dispose();
+  }
+
+  List<Pick> _picks(QuestionOpened q, AskDrafts d) => [
+    for (final (i, a) in q.asks.indexed)
+      Pick(
+        a.id,
+        options: [
+          for (final o in a.options)
+            if (d.all[i].options.contains(o.id)) o.id,
+        ],
+        words: d.all[i].said.isEmpty ? null : d.all[i].said,
+      ),
+  ];
+
+  /// What had been chosen for a question that nobody waits on is not lost: it can be said in words.
+  void _keep(QuestionOpened q) {
+    final d = _drafts.asked(q.question);
+    if (d == null) return;
+    final said = [
+      for (final p in _picks(q, d))
+        if (p.options.isNotEmpty || p.words != null) p,
+    ];
+    _drafts.done(q.question);
+    if (said.isEmpty) return;
+    widget.draft
+      ..add(saidOf(q.asks, said))
+      ..problem.value =
+          'It no longer waits for this answer. What you chose is below, to be sent as a message.';
+  }
+
+  void _reply(QuestionOpened q, AskDrafts d) {
+    final said = _picks(q, d);
+    setState(() => _answered.add(q.question));
+    unawaited(() async {
+      try {
+        widget.draft.problem.value = null;
+        await widget.store.reply(widget.session.id, q, said);
+        _drafts.done(q.question);
+      } on Failed catch (e) {
+        if (!mounted) return;
+        if (e.code == 'not_found') return _keep(q);
+        setState(() => _answered.remove(q.question));
+        widget.draft.problem.value = wordsOf(e);
+      } on Object catch (e) {
+        if (!mounted) return;
+        setState(() => _answered.remove(q.question));
+        widget.draft.problem.value = wordsOf(e);
+      }
+    }());
+  }
+
+  void _dismiss(QuestionOpened q) {
+    setState(() => _answered.add(q.question));
+    unawaited(
+      _do(
+        () => widget.store.dismiss(widget.session.id, q),
+        failed: () => _answered.remove(q.question),
+      ).then((ok) => ok ? _drafts.done(q.question) : null),
+    );
+  }
+
   Widget _model(BuildContext context, HostStore s, AgentModel a) {
     final x = a.execution, other = !runsAccounts(s, x.harness);
     Execution with_({Offer? to, String? effort, String? speed}) => Execution(
@@ -302,15 +372,30 @@ class _TalkState extends State<Talk> {
       for (final r in asked)
         if (r.agent == a.id || !widget.session.agents.containsKey(r.agent)) r,
     ];
+    // What it wants to know, and nothing that is allowed (SI-2).
+    final wonders = [
+      for (final q in widget.session.questions.values)
+        if (q.asks.isNotEmpty && !_answered.contains(q.question)) q,
+    ];
+    final its = [
+      for (final q in wonders)
+        if (q.agent == a.id || !widget.session.agents.containsKey(q.agent)) q,
+    ];
     final others = {
       for (final r in asked)
         if (!mine.contains(r)) r.agent,
+      for (final q in wonders)
+        if (!its.contains(q)) q.agent,
     };
     // Put back because nobody had answered when the window closed, and said all the same.
     if (widget.draft.unsure) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) widget.draft.told(a.named.contains);
       });
+    }
+    for (final q in widget.session.lapsed) {
+      if (q.agent != a.id || !(_drafts.asked(q.question)?.begun ?? false)) continue;
+      WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? _keep(q) : null);
     }
     final works = atWork(a);
     // Where there is no choice, none is offered.
@@ -349,6 +434,36 @@ class _TalkState extends State<Talk> {
                   onAlways: () => _answer(first, Answer.session),
                   onDeny: () => _answer(first, Answer.deny),
                   onDenyWith: (words) => _answer(first, Answer.deny, words: words),
+                ),
+              ),
+            // Whether it may go on comes before which way.
+            if (its.firstOrNull case final q? when first == null && widget.live)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Builder(
+                  builder: (context) {
+                    final d = _drafts.ask(q.question, q.asks.length);
+                    return AskCard(
+                      key: ValueKey(q.question),
+                      agent: widget.session.agents[q.agent]?.name ?? 'An agent',
+                      asks: [
+                        for (final x in q.asks)
+                          AskView(
+                            x.id,
+                            x.text,
+                            [for (final o in x.options) (o.id, o.label, o.detail)],
+                            head: x.head,
+                            many: x.many,
+                            own: x.own,
+                          ),
+                      ],
+                      draft: d,
+                      room: widget.room,
+                      waiting: its.length - 1,
+                      onAnswer: () => _reply(q, d),
+                      onDismiss: () => _dismiss(q),
+                    );
+                  },
                 ),
               ),
             if (widget.live)
@@ -430,6 +545,11 @@ class _TalkState extends State<Talk> {
                   ? null
                   : RemarksKey(widget.draft.remarks, onReview: widget.onReview),
               ready: widget.draft.remarks.said.isEmpty ? null : true,
+              stops: switch (widget.session.begunBy(a)) {
+                [] => null,
+                [final b] => oneLine(literal(b.name), 24),
+                final all => 'the ${all.length} it started',
+              },
               leading: [
                 // What it runs on, and what it may do, cannot be changed either.
                 if (!a.loop) ...[_model(context, s, a), _access(s, a)],

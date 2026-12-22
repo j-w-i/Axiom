@@ -2,7 +2,7 @@
 //! wrote is its own word: untrusted, bounded, and a report, not proof (T36).
 
 use axiom_policy::{Access, Place, audit::Containment};
-use axiom_proto::{Cost, Covers, ModelTotal, Outcome, Provenance, Usage, WindowKind};
+use axiom_proto::{Ask, Cost, Covers, ModelTotal, Outcome, Pick, Provenance, Usage, WindowKind};
 use axiom_spawn::Ended;
 use serde_json::Value;
 
@@ -116,6 +116,13 @@ pub enum Event {
     Asked(Box<Question>),
     /// Once for each that was asked.
     AskClosed {
+        id: String,
+        how: Settled,
+    },
+    /// It wants to know something. No [`Event::Asked`]: nothing is allowed by what is said to it.
+    Wondered(Box<Inquiry>),
+    /// Once for each that it wanted to know.
+    WonderClosed {
         id: String,
         how: Settled,
     },
@@ -261,6 +268,28 @@ pub enum Answer {
     Choose(String),
     Refuse,
 }
+
+/// What an agent wants to know from its person, as its program has it. Whether it can be shown is for
+/// who shows it to say (`axiom_proto::questions::check`): nothing in it is cut here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inquiry {
+    pub id: String,
+    pub asks: Vec<Ask>,
+}
+
+/// What a person says to an [`Inquiry`]. Never an [`Answer`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
+    /// One for each thing it asked.
+    Said(Vec<Pick>),
+    /// Nobody answers.
+    Dismissed,
+    /// It was not asked at all, and why.
+    Refused(String),
+}
+
+/// What an agent hears whose question was put away.
+pub const UNANSWERED: &str = "The person did not answer; go on with your best judgement, or stop.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Settled {

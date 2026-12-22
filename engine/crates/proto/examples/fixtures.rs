@@ -159,6 +159,42 @@ fn main() -> Result<(), serde_json::Error> {
         },
         Body::PromptTaken { agent: AgentId("a_1".into()), item: ItemId("i_5".into()) },
         Body::AgentHears { agent: AgentId("a_1".into()), how: Hears::After },
+        Body::QuestionOpened {
+            question: QuestionId("w_1".into()),
+            agent: AgentId("a_1".into()),
+            run: Some(RunId("r_1".into())),
+            asks: vec![
+                Ask {
+                    id: "1".into(),
+                    head: "Store".into(),
+                    text: "Which one?".into(),
+                    options: vec![
+                        AskOption {
+                            id: "1".into(),
+                            label: "SQLite".into(),
+                            detail: "One file".into(),
+                        },
+                        AskOption {
+                            id: "2".into(),
+                            label: "Postgres".into(),
+                            ..AskOption::default()
+                        },
+                    ],
+                    many: true,
+                    own: true,
+                },
+                Ask { id: "2".into(), text: "Its name?".into(), own: true, ..Ask::default() },
+            ],
+            digest: "d".into(),
+        },
+        Body::QuestionClosed {
+            question: QuestionId("w_1".into()),
+            how: questions::Closed::Answered,
+            said: vec![
+                Pick { id: "1".into(), options: vec!["2".into()], words: Some("or both".into()) },
+                Pick { id: "2".into(), options: vec![], words: Some("Axiom".into()) },
+            ],
+        },
     ];
     let cut = vec![
         Event {
@@ -501,6 +537,7 @@ fn main() -> Result<(), serde_json::Error> {
         Message::Ok {
             id: 23,
             result: serde_json::to_value([HarnessInfo {
+                asks: true,
                 id: "dsh".into(),
                 name: "DeepSeek Harness".into(),
                 program: None,
@@ -724,6 +761,7 @@ fn main() -> Result<(), serde_json::Error> {
                 agent: AgentId("a_1".into()),
                 name: "Lead".into(),
                 request: None,
+                question: None,
                 what: String::new(),
                 subject: "words".into(),
                 at: 3,
@@ -750,6 +788,22 @@ fn main() -> Result<(), serde_json::Error> {
                 branch: "topic".into(),
                 said: "topic is new, from origin/topic".into(),
             })?,
+        },
+        Message::Ok {
+            id: 43,
+            result: serde_json::to_value([Waits {
+                need: Need::Question,
+                session: SessionId("s_1".into()),
+                title: "T".into(),
+                agent: AgentId("a_1".into()),
+                name: "Lead".into(),
+                request: None,
+                question: Some(QuestionId("w_1".into())),
+                what: "wants to know".into(),
+                resets_at: None,
+                subject: "Which one?".into(),
+                at: 7,
+            }])?,
         },
     ] {
         println!("{}", serde_json::to_string(&m)?);

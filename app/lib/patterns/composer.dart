@@ -24,6 +24,7 @@ class Composer extends StatefulWidget {
     this.controller,
     this.onAttach,
     this.onStop,
+    this.stops,
     this.enabled = true,
     this.leading = const [],
     this.label,
@@ -86,6 +87,9 @@ class Composer extends StatefulWidget {
   /// Ends what is being answered. While nothing is written it stands where sending does, and beside
   /// that otherwise.
   final VoidCallback? onStop;
+
+  /// Who else stops with it, in words.
+  final String? stops;
 
   /// What stands under the words: how the agent runs, how full its context is.
   final List<Widget> leading;
@@ -266,6 +270,18 @@ class _ComposerState extends State<Composer> {
                         tone: AxTone.quiet,
                         onPressed: widget.onAttach,
                       ),
+                    if (widget.stops case final all? when widget.onStop != null) ...[
+                      Flexible(
+                        flex: 0,
+                        child: Text(
+                          'Stops $all too',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: t.type.small.ink(c.ink3),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
                     const SizedBox(width: 4),
                     // A click meant to send does not stop, nor the other way round.
                     Settle(
@@ -277,7 +293,10 @@ class _ComposerState extends State<Composer> {
                             AxButton.icon(
                               AxIcon.stop,
                               key: const ValueKey('stop'),
-                              label: 'Stop',
+                              label: switch (widget.stops) {
+                                final all? => 'Stop, and $all',
+                                null => 'Stop',
+                              },
                               iconFilled: true,
                               tone: AxTone.key,
                               round: true,
