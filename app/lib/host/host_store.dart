@@ -828,6 +828,10 @@ class HostStore extends ChangeNotifier {
         // A copy of the folder may have to be made first.
       }, _long);
 
+  Future<Awake> awake() async => Awake.decode((await _live.call('awake.look'))! as Json);
+  Future<Awake> stayAwake(StayAwake v) async =>
+      Awake.decode((await _live.call('awake.set', {'stay': v.name}))! as Json);
+
   /// Has an agent go on whose run was cut short by the end of the host. [anew]: its program cannot take
   /// up what was said, and begins again with what its person said last.
   Future<Continued> goOn(

@@ -36,6 +36,11 @@ void main() {
         Continued.decode(results.whereType<Json>().firstWhere((j) => f(j) == v));
     final went = of((j) => j['run'], 'r_3'), forgot = of((j) => j['anew'], true);
     expect([went.run, went.anew, forgot.run, forgot.anew], ['r_3', false, null, true]);
+    final awake = Awake.decode(results.whereType<Json>().firstWhere((j) => j.containsKey('stay')));
+    expect(
+      [awake.stay, awake.held, awake.why],
+      [StayAwake.plugged, Held.unavailable, 'no logind here'],
+    );
     final began = [
       for (final m in messages.whereType<Events>())
         for (final e in m.events)

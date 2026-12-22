@@ -27,6 +27,7 @@ import '../ui/status.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
 import '../ui/zoom.dart';
+import 'awake.dart';
 import 'browser.dart';
 import 'changes.dart';
 import 'drafts.dart';
@@ -635,6 +636,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                 onLook: () => unawaited(widget.store.loadHarnesses().catchError((Object _) {})),
                 texts: TextsChoice(widget.store),
                 notices: widget.notices,
+                awake: AwakeChoice(widget.store),
               ),
               _ when _view == _View.accounts => AccountsPage(
                 s,

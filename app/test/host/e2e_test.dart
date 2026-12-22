@@ -122,6 +122,9 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     expect((s.needsKnown, s.needs.length), (true, 0));
+    expect((await s.awake()).stay, StayAwake.never);
+    expect((await s.stayAwake(StayAwake.plugged)).stay, StayAwake.plugged);
+    expect((await s.stayAwake(StayAwake.never)).held, Held.no);
     s.dispose();
   });
 

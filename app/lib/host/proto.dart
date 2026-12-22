@@ -4,6 +4,7 @@ library;
 
 import 'told.dart';
 
+export 'awake.dart';
 export 'told.dart';
 
 const int protocol = 1;

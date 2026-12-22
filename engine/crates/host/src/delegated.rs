@@ -611,7 +611,7 @@ impl Attempt {
         let mut gone = false;
         // A run that is asked for, for what it began by itself.
         let mut place: Option<Asking> = None;
-        // It was told to stop that, and has not yet: whoever speaks to it now would be stopped with it.
+        // It was told to stop that, and has not yet: until then it takes nothing.
         let mut stopping = false;
         while !gone {
             tokio::select! {

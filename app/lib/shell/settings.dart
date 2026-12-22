@@ -27,7 +27,11 @@ class SettingsPage extends StatelessWidget {
     this.onLook,
     this.texts,
     this.notices,
+    this.awake,
   });
+
+  /// Whether the computer is kept awake; null without a host.
+  final Widget? awake;
 
   /// What the system shows outside the window; null: nothing of this window's.
   final Notices? notices;
@@ -186,6 +190,7 @@ class SettingsPage extends StatelessWidget {
             onChanged: (v) => set(p.copyWith(harnesses: v)),
           ),
         ),
+        ?awake,
       ]),
       if (limits case final f?) ...[const SizedBox(height: 18), _Limits(f)],
     ]);

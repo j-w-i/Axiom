@@ -6,6 +6,7 @@
 //! - the listener is local, owned by one user, and needs a token (SI-20); there is no other.
 
 mod agents;
+pub mod awake;
 mod catalogue;
 mod changes;
 pub mod client;

@@ -6,9 +6,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod awake;
 pub mod limits;
 pub mod script;
 mod told;
+pub use awake::{Awake, Held, StayAwake};
 pub use told::{Continued, Why};
 
 /// Raised when a change would be misread by the other side.
@@ -1409,6 +1411,12 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "not")]
         anew: bool,
     },
+    /// Whether the computer is kept awake while agents work, and when its person wants that. Answers
+    /// with [`Awake`].
+    #[serde(rename = "awake.look")]
+    AwakeLook {},
+    #[serde(rename = "awake.set")]
+    AwakeSet { stay: StayAwake },
     /// A person has seen what an agent came to.
     #[serde(rename = "agent.seen")]
     Seen { session: SessionId, agent: AgentId },

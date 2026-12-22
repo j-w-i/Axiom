@@ -84,6 +84,9 @@ pub enum PersonsOwn {
     Remote,
     /// Their own shell, in a terminal of theirs (0022).
     Terminal,
+    /// The system's own program that keeps the computer awake, with fixed words, while agents work: once
+    /// they have turned that on (NNNN-told-awake).
+    Awake,
 }
 
 impl Unsandboxed {

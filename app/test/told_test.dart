@@ -1,5 +1,6 @@
 import 'package:axiom/host/host_store.dart';
 import 'package:axiom/host/proto.dart';
+import 'package:axiom/shell/awake.dart';
 import 'package:axiom/shell/settings.dart';
 import 'package:axiom/shell/shell.dart';
 import 'package:axiom/shell/told.dart';
@@ -46,6 +47,17 @@ class Taken implements Notices {
 
 const away = (attended: false, session: null, agent: null);
 final noon = DateTime(2026, 12, 22, 12);
+
+class Sleeps extends Host {
+  Awake now = const Awake(StayAwake.never, Held.no);
+  @override
+  Future<Awake> awake() async => now;
+  @override
+  Future<Awake> stayAwake(StayAwake v) async {
+    if (failure case final f?) throw f;
+    return now = Awake(v, Held.unavailable, why: '/usr/bin/systemd-inhibit is not there');
+  }
+}
 
 void main() {
   /// Looks one after another, and what each gives: `[seconds, needs, sight?, prefs?]`.
@@ -362,6 +374,36 @@ void main() {
         ],
       ],
     );
+  });
+
+  testWidgets('the computer is kept awake if its person says so, and says why not', (t) async {
+    final s = Sleeps(), p = ValueNotifier(const Prefs());
+    addTearDown(s.dispose);
+    addTearDown(p.dispose);
+    await mount(
+      t,
+      PrefsScope(p, child: SettingsPage(awake: AwakeChoice(s))),
+      size: const Size(760, 700),
+      dpr: 1,
+    );
+    await settled(t);
+    await t.tap(find.bySemanticsLabel('Keep the computer awake: Off'));
+    await settled(t);
+    await snap(t, 'settings-awake');
+    await t.tap(find.text('While plugged in').last);
+    await settled(t);
+    expect(s.now.stay, StayAwake.plugged);
+    expect(
+      find.text('It could not be kept awake: /usr/bin/systemd-inhibit is not there'),
+      findsOneWidget,
+    );
+    await snap(t, 'settings-awake-not');
+    s.failure = const Failed(1, 'internal', 'the file cannot be written');
+    await t.tap(find.bySemanticsLabel('Keep the computer awake: While plugged in'));
+    await settled(t);
+    await t.tap(find.text('Off').last);
+    await settled(t);
+    expect(find.text('the file cannot be written'), findsOneWidget);
   });
 
   for (final (name, allowed, prefs) in [

@@ -23,7 +23,7 @@ use tokio::{
 
 use crate::{
     agents::{self, Agents, Apart, Finished, Holder, Setup, Spoken, Switch, Told},
-    catalogue, changes,
+    awake, catalogue, changes,
     connections::{Connections, MemoryVault, Vault},
     copies,
     faults::{Access, Faults},
@@ -42,6 +42,7 @@ use crate::{
 };
 
 mod told;
+mod work;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
@@ -82,6 +83,8 @@ pub struct Config {
     pub vault: Arc<dyn Vault>,
     /// The shell a person's terminals run; `None`: theirs, as `SHELL` says, if it is the system's.
     pub shell: Option<PathBuf>,
+    /// How the computer is kept awake.
+    pub awake: awake::How,
 }
 impl Config {
     pub fn new(paths: Paths) -> Self {
@@ -99,6 +102,7 @@ impl Config {
             bridge: None,
             vault: Arc::new(MemoryVault::default()),
             shell: None,
+            awake: awake::How::default(),
         }
     }
 }
@@ -147,6 +151,7 @@ struct State {
     /// What writes short texts (decision 0023).
     texts: Arc<Texts>,
     folders: crate::folders::Folders,
+    awake: awake::Keeper,
     #[cfg(unix)]
     terminals: crate::terminals::Terminals,
 }
@@ -338,6 +343,7 @@ impl Host {
             over: watch::Sender::new(false),
             open: watch::Sender::new(String::new()),
             folders: crate::folders::Folders::open(&p.data.join("folders.json"))?,
+            awake: awake::Keeper::open(&p.data.join("awake.json"), cfg.awake.clone())?,
             texts: Arc::new(Texts::open(&p.data.join("texts.json"))?),
             #[cfg(unix)]
             terminals: crate::terminals::Terminals::default(),
@@ -399,6 +405,11 @@ impl Host {
         {
             let idle = idle(&st);
             tokio::pin!(idle);
+            // Let go of when the host ends.
+            let home = st.cfg.home.clone().unwrap_or_else(|| "/".into());
+            let work = work::Working(st.clone());
+            let awake = awake::keep(&st.awake, &work, &home);
+            tokio::pin!(awake);
             loop {
                 let room = connections.len() < CONNECTIONS;
                 tokio::select! {
@@ -428,6 +439,7 @@ impl Host {
                     },
                     () = st.stop.notified() => break,
                     () = &mut idle => break,
+                    () = &mut awake => {}
                     () = &mut stop => {
                         by_system = true;
                         break;
@@ -1697,6 +1709,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                 "version": env!("CARGO_PKG_VERSION"),
                 "pid": std::process::id(),
                 "clients": CLIENTS - st.clients.available_permits(),
+                "awake": st.awake.now().held,
                 "runs": st.runs().live.len(),
                 "faults": st.faults.list(),
             });
@@ -2361,6 +2374,12 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             Ok(Value::Array(all))
         }
         Call::Cancel { session, run } => told::cancel(st, session, run).await,
+        Call::AwakeLook {} => value(st.awake.now()),
+        Call::AwakeSet { stay } => {
+            let s = st.clone();
+            blocking(move || s.awake.set(stay)).await??;
+            value(st.awake.now())
+        }
         Call::Continue { session, agent, run, key, anew } => {
             told::go_on(st, session, agent, run, key, anew).await
         }

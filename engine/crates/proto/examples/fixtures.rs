@@ -533,6 +533,14 @@ fn main() -> Result<(), serde_json::Error> {
             })?,
         },
         Message::Ok { id: 28, result: serde_json::to_value(Continued { run: None, anew: true })? },
+        Message::Ok {
+            id: 29,
+            result: serde_json::to_value(Awake {
+                stay: StayAwake::Plugged,
+                held: Held::Unavailable,
+                why: Some("no logind here".into()),
+            })?,
+        },
         Message::Events {
             session: SessionId("s_1".into()),
             events: [Why::Itself, Why::Continued]

@@ -30,4 +30,5 @@
 {"id":26,"result":[{"agent":"a_1","at":7,"name":"Lead","need":"cut","run":"r_1","session":"s_1","subject":"The host ended while it worked.","title":"T","what":""}]}
 {"id":27,"result":{"run":"r_3"}}
 {"id":28,"result":{"anew":true}}
+{"id":29,"result":{"held":"unavailable","stay":"plugged","why":"no logind here"}}
 {"session":"s_1","events":[{"seq":20,"at":1020,"body":{"type":"run.started","run":"r_20","agent":"a_1","why":"itself"}},{"seq":21,"at":1021,"body":{"type":"run.started","run":"r_21","agent":"a_1","why":"continued"}}]}

@@ -590,3 +590,113 @@ async fn it_does_not_go_on_by_itself_for_ever() {
     let said = |w: &str| all.iter().any(|b| matches!(b, Body::ItemEnded { text, .. } if text == w));
     assert!(said("Turn 7.") && !said("Turn 8."));
 }
+
+/// The computer is kept awake while agents work, by one program however many work, and let go of when
+/// they do not, when its person says so, and with the host.
+#[tokio::test]
+async fn the_computer_stays_awake_while_agents_work() {
+    let f = fixture();
+    let log = f.dir.path().join("log");
+    let program = f.dir.path().join("inhibit");
+    // As the system's own: it holds for as long as it runs.
+    let put = |text: &str| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&program, format!("#!/bin/sh\n{text}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    put(&format!("echo \"$$ $*\" >> '{}'\nexec sleep 1000", log.display()));
+    let config = || {
+        let mut c = axiom_host::Config::new(f.paths.clone());
+        c.awake = axiom_host::awake::How {
+            program: Some(program.clone()),
+            power: f.dir.path().join("power"),
+            after: Duration::from_millis(300),
+            every: Duration::from_millis(50),
+        };
+        c
+    };
+    let held = || {
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        let runs = |p: &str| {
+            let o = std::process::Command::new("ps").args(["-o", "stat=", "-p", p]).output();
+            let o = String::from_utf8_lossy(&o.unwrap().stdout).trim().to_owned();
+            !o.is_empty() && !o.starts_with('Z')
+        };
+        let all: Vec<&str> = text.lines().filter_map(|l| l.split(' ').next()).collect();
+        (all.len(), all.iter().filter(|p| runs(p)).count())
+    };
+    async fn until(what: &str, f: impl Fn() -> bool) {
+        let now = Instant::now();
+        while !f() {
+            assert!(now.elapsed() < LONG, "{what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let h = f.serve_with(config());
+    let mut c = f.client().await;
+    let s = session(&mut c).await;
+    async fn look(c: &mut Client) -> Awake {
+        serde_json::from_value(c.call(Call::AwakeLook {}).await.unwrap()).unwrap()
+    }
+    // Never, until its person says so.
+    let run = replay(&mut c, &s, &f.talker(10_000, 10), 1.0).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!((held(), look(&mut c).await), ((0, 0), Awake::default()));
+    c.call(Call::AwakeSet { stay: StayAwake::Working }).await.unwrap();
+    until("it is held", || held() == (1, 1)).await;
+    assert_eq!(look(&mut c).await.held, Held::Yes);
+    assert_eq!(c.call(Call::Status {}).await.unwrap()["awake"], "yes");
+    let text = std::fs::read_to_string(&log).unwrap();
+    if cfg!(target_os = "linux") {
+        assert!(text.contains("--what=idle:sleep --who=Axiom --why=Agents are working"), "{text}");
+    }
+    // It is on record, once.
+    let audit = c.call(Call::Audit { after: 0, limit: 10 }).await.unwrap();
+    assert_eq!((audit.as_array().unwrap().len(), &audit[0]["tool"]), (1, &json!("awake")));
+    // Another run needs no other.
+    let two = replay(&mut c, &s, &f.talker(10_000, 10), 1.0).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(held(), (1, 1));
+    for run in [run, two] {
+        c.call(Call::Cancel { session: s.clone(), run }).await.unwrap();
+    }
+    until("it is let go of", || held() == (1, 0)).await;
+    assert_eq!(look(&mut c).await, Awake { stay: StayAwake::Working, ..Awake::default() });
+    // Kept over a host; on its battery only where that is wanted.
+    c.call(Call::Shutdown { force: true }).await.unwrap();
+    h.await.unwrap().unwrap();
+    let h = f.serve_with(config());
+    let mut c = f.client().await;
+    assert_eq!(look(&mut c).await.stay, StayAwake::Working);
+    replay(&mut c, &s, &f.talker(10_000, 10), 1.0).await;
+    until("it is held again", || held() == (2, 1)).await;
+    if cfg!(target_os = "linux") {
+        let bat = f.dir.path().join("power/BAT0");
+        std::fs::create_dir_all(&bat).unwrap();
+        std::fs::write(bat.join("type"), "Battery\n").unwrap();
+        c.call(Call::AwakeSet { stay: StayAwake::Plugged }).await.unwrap();
+        until("not on its battery", || held() == (2, 0)).await;
+        std::fs::write(bat.join("type"), "Mains\n").unwrap();
+        std::fs::write(bat.join("online"), "1\n").unwrap();
+        until("plugged in", || held() == (3, 1)).await;
+    }
+    c.call(Call::AwakeSet { stay: StayAwake::Never }).await.unwrap();
+    until("its person wants it no more", || held().1 == 0).await;
+    // One that cannot is said, and not tried over and over.
+    put("echo 'no logind here' >&2; exit 1");
+    c.call(Call::AwakeSet { stay: StayAwake::Working }).await.unwrap();
+    let now = Instant::now();
+    while look(&mut c).await.held != Held::Unavailable {
+        assert!(now.elapsed() < LONG);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(look(&mut c).await.why.as_deref(), Some("no logind here"));
+    // It goes with the host.
+    put(&format!("echo \"$$ $*\" >> '{}'\nexec sleep 1000", log.display()));
+    let before = held().0;
+    c.call(Call::AwakeSet { stay: StayAwake::Working }).await.unwrap();
+    until("it works again", || held() == (before + 1, 1)).await;
+    c.call(Call::Shutdown { force: true }).await.unwrap();
+    h.await.unwrap().unwrap();
+    until("it goes with the host", || held().1 == 0).await;
+}
