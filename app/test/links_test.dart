@@ -221,6 +221,8 @@ void main() {
       await on(t, 'https://bank.example/');
       expect(t.takeException(), isNull);
       expect(find.textContaining('a-long-way/' * 60, findRichText: true), findsOneWidget);
+      // It comes with its beginning in sight, where the host is, and not with its keys.
+      expect(find.text('This link leads to').hitTestable(), findsOneWidget);
       await t.ensureVisible(find.text('Open in browser'));
       await settled(t);
       expect(find.text('Open in browser').hitTestable(), findsOneWidget);

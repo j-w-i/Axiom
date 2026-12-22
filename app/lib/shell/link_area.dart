@@ -173,6 +173,11 @@ class _AskState extends State<_Ask> {
   void initState() {
     super.initState();
     if (widget.link.here && widget.area.onBrowser != null) unawaited(_look());
+    // The key that takes the keyboard is scrolled to where there is little room; what is to be read
+    // first is where it leads.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Scrollable.maybeOf(context)?.position.jumpTo(0);
+    });
   }
 
   Future<void> _look() async {
