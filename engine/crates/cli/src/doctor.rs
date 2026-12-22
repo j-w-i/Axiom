@@ -6,8 +6,14 @@ use axiom_host::paths::Paths;
 use axiom_proto::{Call, Report};
 use serde_json::json;
 
-use crate::{Error, connect, plain::block, print};
+use crate::{
+    Error, connect,
+    plain::{block, line},
+    print,
+};
 
+/// Lines of its log, where there is no host.
+const LAST: usize = 20;
 /// Something is wrong.
 const WRONG: u8 = 2;
 
@@ -59,6 +65,18 @@ fn silent(why: &Error, compact: bool) -> Result<u8, Error> {
         "None runs. The app starts one."
     };
     writeln!(out, "{words}")?;
+    let last = std::fs::read_to_string(paths.log()).unwrap_or_default();
+    let last: Vec<&str> = last.lines().rev().take(LAST).collect();
+    if !last.is_empty() {
+        writeln!(
+            out,
+            "The last it said (all of it is in {}):",
+            line(&paths.log().display().to_string())
+        )?;
+    }
+    for l in last.iter().rev() {
+        writeln!(out, "  {}", line(l))?;
+    }
     out.flush()?;
     Ok(WRONG)
 }

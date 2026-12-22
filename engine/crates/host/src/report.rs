@@ -141,9 +141,7 @@ fn text(r: &Report, more: usize) -> String {
     }
     s.push_str(if r.log.is_empty() { "\nIts log is empty.\n" } else { "\nIts log, last:\n" });
     for l in &r.log {
-        let at = i64::try_from(l.at).ok().and_then(|t| jiff::Timestamp::from_millisecond(t).ok());
-        let at = at.map_or_else(|| l.at.to_string(), |t| format!("{t:.0}"));
-        let _ = writeln!(s, "  {at} {}", l.words);
+        let _ = writeln!(s, "  {} {}", log::stamp(l.at), l.words);
     }
     s
 }

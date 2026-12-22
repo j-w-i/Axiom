@@ -24,7 +24,7 @@ pub mod hidden;
 mod import;
 mod limits;
 mod links;
-mod log;
+pub mod log;
 pub mod mcp;
 mod net;
 mod outbox;

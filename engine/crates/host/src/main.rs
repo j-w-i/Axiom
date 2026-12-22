@@ -1,6 +1,6 @@
 use std::{error::Error, io::Write, process::ExitCode, time::Duration};
 
-use axiom_host::{Config, Host, HostError, mcp, paths::Paths, signal, vault};
+use axiom_host::{Config, Host, HostError, log, mcp, paths::Paths, signal, vault};
 
 fn main() -> ExitCode {
     #[cfg(unix)]
@@ -51,7 +51,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let r = rt.block_on(async {
         let stop = signal::stop()?;
+        let file = cfg.paths.log();
         let h = Host::start(cfg)?;
+        log::keep(&file);
         // Before anything is started by it.
         #[cfg(unix)]
         axiom_spawn::reaper::start(&std::env::current_exe()?)?;

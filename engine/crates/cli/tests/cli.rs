@@ -271,9 +271,15 @@ async fn how_the_host_is_and_what_was_used() {
     // Where there is none.
     let none = tempfile::tempdir().unwrap();
     let mut c = f.command(&["doctor"]);
+    std::fs::create_dir(none.path().join("d")).unwrap();
+    std::fs::write(none.path().join("d/host.log"), "first\nthe disk is \u{1b}[2Jfull\n").unwrap();
     let out = c.env("AXIOM_DATA", none.path().join("d")).output().unwrap();
     assert_eq!(out.status.code(), Some(2));
-    assert!(clean(&out.stdout).contains("its journal: not there"), "{out:?}");
+    let text = clean(&out.stdout);
+    assert!(
+        text.contains("its journal: not there") && text.contains("first\n  the disk is"),
+        "{text}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
