@@ -131,11 +131,13 @@ impl Drop for Open {
     }
 }
 
-/// What became of it, for its session. `heard`: who asked still wanted to know.
+/// What became of it, for its session. `heard`: who asked has what was said. If not, that stays on
+/// record all the same: a person's words are not lost.
 pub fn closed(question: QuestionId, r: Option<&Reply>, heard: bool) -> Say {
     let (how, said) = match r {
         Some(Reply::Said(picks)) if heard => (Closed::Answered, picks.clone()),
         Some(Reply::Dismissed) if heard => (Closed::Dismissed, vec![]),
+        Some(Reply::Said(picks)) => (Closed::Expired, picks.clone()),
         _ => (Closed::Expired, vec![]),
     };
     Say::Event(Body::QuestionClosed { question, how, said })
@@ -304,36 +306,43 @@ pub async fn call(f: &Floor, all: &Questions, args: &Value, patience: Duration) 
 }
 
 /// Waits on for an answer its agent does not wait for any more, and says it to that one then. Once:
-/// whoever takes the answer has taken the question away.
+/// whoever takes the answer has taken the question away. It is called answered when the agent has it:
+/// a host that ends in between does not leave an answer that only looks given.
 async fn later(f: Floor, mut open: Open) {
     let r = tokio::select! {
         biased;
         () = f.closed() => return,
         r = open.wait() => r,
     };
-    if f.say(vec![closed(open.id.clone(), r.as_ref(), true)]).await.is_err() {
-        return;
-    }
-    let text = match r {
+    let heard = match &r {
         Some(Reply::Said(picks)) => {
-            format!("My answer to what you asked:\n\n{}\n{ALLOWS}", told(&open.asks, &picks))
+            let picks = told(&open.asks, picks);
+            deliver(&f, &open.id, format!("My answer to what you asked:\n\n{picks}\n{ALLOWS}"))
+                .await
         }
         // It went on without already.
-        _ => return,
+        _ => true,
     };
+    let _ = f.say(vec![closed(open.id.clone(), r.as_ref(), heard)]).await;
+}
+
+/// Whether it was said to who asked.
+async fn deliver(f: &Floor, id: &QuestionId, text: String) -> bool {
     loop {
-        let Some(switch) = f.agents.switch.get().and_then(std::sync::Weak::upgrade) else { return };
+        let Some(switch) = f.agents.switch.get().and_then(std::sync::Weak::upgrade) else {
+            return false;
+        };
         // Named by the question: said again, it is heard once.
-        let key = open.id.0.clone();
+        let key = id.0.clone();
         match switch.say(f.session.id.clone(), f.agent.clone(), text.clone(), key).await {
             // It has as much to hear as it may, or its run is just ending.
             Err(e) if e.code == ErrorCode::Busy => {
                 tokio::select! {
-                    () = f.closed() => return,
+                    () = f.closed() => return false,
                     () = tokio::time::sleep(AGAIN) => {}
                 }
             }
-            _ => return,
+            r => return r.is_ok(),
         }
     }
 }
