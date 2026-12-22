@@ -162,6 +162,23 @@ void main() {
     });
   });
 
+  testWidgets('a folder is asked for with words for its box, or without', (t) async {
+    await t.runAsync(() async {
+      final s = store(), shown = <Object>[];
+      s
+        ..onFolder = shown.add
+        ..onFilled = (path, f) => shown.add((path, f.prompt, f.hidden));
+      await s.start();
+      h.last!.write('{"open":"/w"}\n{"open":"/v","filled":{"prompt":"Fix it.","hidden":2}}\n');
+      final end = DateTime.now().add(const Duration(seconds: 5));
+      while (shown.length < 2 && DateTime.now().isBefore(end)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(shown, ['/w', ('/v', 'Fix it.', 2)]);
+      s.dispose();
+    });
+  });
+
   testWidgets('a damaged journal and a list that was cut are known', (t) async {
     await t.runAsync(() async {
       Json session(int i) => {

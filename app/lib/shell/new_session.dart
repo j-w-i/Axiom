@@ -16,6 +16,7 @@ import '../ui/prefs.dart';
 import '../ui/press.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
+import 'handed.dart';
 import 'model_picker.dart';
 import 'offers.dart';
 import 'outside.dart';
@@ -117,7 +118,7 @@ class _StartPageState extends State<StartPage> {
                   : other != null
                   ? 'Runs in ${other.name}. You approve each start.'
                   : 'Runs in the harness chosen in Settings. You approve each start.');
-    final ready = missing == null && !d.busy && (adds || filled(d.say));
+    final ready = missing == null && !d.busy && !d.handed.held && (adds || filled(d.say));
     final page = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -141,7 +142,7 @@ class _StartPageState extends State<StartPage> {
           autofocus: !adds,
           high: 64,
           header: !adds
-              ? null
+              ? (HandedNote.of(d.handed) ? HandedNote(d.handed) : null)
               : Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [

@@ -508,7 +508,11 @@ fn main() -> Result<(), serde_json::Error> {
                 }],
             })?,
         },
-        Message::Open { open: "/w".into() },
+        Message::Open { open: "/w".into(), filled: None },
+        Message::Open {
+            open: "/w".into(),
+            filled: Some(Filled { prompt: "Fix the cache.\nThen test it.".into(), hidden: 2 }),
+        },
     ] {
         println!("{}", serde_json::to_string(&m)?);
     }

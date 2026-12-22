@@ -168,8 +168,8 @@ async fn a_folder_is_shown_in_the_windows_and_nothing_begins() {
     let real = std::fs::canonicalize(&folder).unwrap();
     loop {
         let m = tokio::time::timeout(Duration::from_secs(10), window.next()).await.unwrap();
-        if let axiom_proto::Message::Open { open } = m.unwrap() {
-            assert_eq!(std::path::Path::new(&open), real);
+        if let axiom_proto::Message::Open { open, filled } = m.unwrap() {
+            assert_eq!((std::path::Path::new(&open), filled), (&*real, None));
             break;
         }
     }
@@ -180,8 +180,48 @@ async fn a_folder_is_shown_in_the_windows_and_nothing_begins() {
             Some(1)
         );
     }
-    let call = Call::Open { path: "relative".into() };
+    let call = Call::Open { path: "relative".into(), prompt: None };
     assert!(f.client().await.call(call).await.is_err());
+    let all = f.client().await.call(Call::list()).await.unwrap();
+    assert!(all.as_array().unwrap().is_empty(), "nothing has begun");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn words_are_handed_to_a_window_as_they_are_seen_and_nothing_is_sent() {
+    let f = fixture();
+    let folder = f.dir.path().to_str().unwrap().to_owned();
+    let window = Client::connect(&f.paths, "axiom-app/test");
+    let mut window = tokio::time::timeout(Duration::from_secs(10), window).await.unwrap().unwrap();
+    let piped = |words: &[u8]| {
+        let mut c = f.command(&["open", &folder, "--prompt", "-"]);
+        let mut c = c.stdin(Stdio::piped()).spawn().unwrap();
+        // It may have ended before it has read all of it.
+        let _ = c.stdin.take().unwrap().write_all(words);
+        c.wait_with_output().unwrap()
+    };
+    // Refused: nothing is shown.
+    for (o, why) in [
+        (f.run(&["open", &folder, "--prompt", " \n"]), "no words"),
+        (piped("é".repeat(axiom_proto::PROMPT + 1).as_bytes()), "8000"),
+        (piped(&vec![b'x'; 900_000]), "8000"),
+        (f.run(&["open", &folder, "--prompt"]), "usage"),
+        (f.run(&["open", &folder, "--prompt", "a", "b"]), "usage"),
+    ] {
+        assert_eq!(o.status.code(), Some(1));
+        assert!(clean(&o.stderr).contains(why), "{}", clean(&o.stderr));
+    }
+    let o = f.run(&["--json", "open", &folder, "--prompt", "Fix\u{202e} it\u{200b}"]);
+    let said: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((&said["windows"], &said["hidden"]), (&1.into(), &2.into()));
+    let mut shown = async || loop {
+        let m = tokio::time::timeout(Duration::from_secs(10), window.next()).await.unwrap();
+        if let axiom_proto::Message::Open { filled, .. } = m.unwrap() {
+            break filled.map(|f| (f.prompt, f.hidden));
+        }
+    };
+    assert_eq!(shown().await, Some(("Fix it".into(), 2)));
+    assert_eq!(piped(b"One.\n\nTwo.\n").status.code(), Some(0));
+    assert_eq!(shown().await, Some(("One.\n\nTwo.".into(), 0)));
     let all = f.client().await.call(Call::list()).await.unwrap();
     assert!(all.as_array().unwrap().is_empty(), "nothing has begun");
 }

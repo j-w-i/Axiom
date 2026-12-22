@@ -140,7 +140,7 @@ struct State {
     /// Connections end.
     over: watch::Sender<bool>,
     /// The folder a person asked for last in a terminal.
-    open: watch::Sender<String>,
+    open: watch::Sender<(String, Option<Filled>)>,
     agents: Arc<Agents>,
     /// What writes short texts (decision 0023).
     texts: Arc<Texts>,
@@ -334,7 +334,7 @@ impl Host {
             stop: Notify::new(),
             changed: Notify::new(),
             over: watch::Sender::new(false),
-            open: watch::Sender::new(String::new()),
+            open: watch::Sender::new((String::new(), None)),
             folders: crate::folders::Folders::open(&p.data.join("folders.json"))?,
             texts: Arc::new(Texts::open(&p.data.join("texts.json"))?),
             #[cfg(unix)]
@@ -887,7 +887,7 @@ async fn tells(mut waiting: watch::Receiver<usize>, out: Arc<Outbox>) {
 }
 
 /// A folder is to be shown: the last that was asked for.
-async fn opens(mut open: watch::Receiver<String>, out: Arc<Outbox>) {
+async fn opens(mut open: watch::Receiver<(String, Option<Filled>)>, out: Arc<Outbox>) {
     loop {
         tokio::select! {
             c = open.changed() => if c.is_err() || !out.room().await {
@@ -895,8 +895,8 @@ async fn opens(mut open: watch::Receiver<String>, out: Arc<Outbox>) {
             },
             () = out.closed() => return,
         }
-        let path = open.borrow_and_update().clone();
-        if !out.tell(&Message::Open { open: path }) {
+        let (path, filled) = open.borrow_and_update().clone();
+        if !out.tell(&Message::Open { open: path, filled }) {
             return;
         }
     }
@@ -1892,16 +1892,21 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             said(st, &session, agents::changed(&agent, &setup)).await?;
             Ok(json!({}))
         }
-        Call::Open { path } => {
+        Call::Open { path, prompt } => {
             // A folder, by its whole name: what a window is given is what will be worked in.
             let whole = path.len() <= 4096 && std::path::Path::new(&path).is_absolute();
             let there = whole && tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_dir());
             if !there {
                 return Err(agents::bad("a folder is opened by its whole path"));
             }
+            let filled = prompt.as_deref().map(crate::handed::filled).transpose()?;
             let windows = st.open.receiver_count();
-            st.open.send_replace(path);
-            Ok(json!({ "windows": windows }))
+            let mut said = json!({ "windows": windows });
+            if let Some(f) = &filled {
+                said["hidden"] = f.hidden.into();
+            }
+            st.open.send_replace((path, filled));
+            Ok(said)
         }
         Call::Prompt { session, agent, text, key } => {
             if key.as_ref().is_some_and(|k| k.len() > KEY) {

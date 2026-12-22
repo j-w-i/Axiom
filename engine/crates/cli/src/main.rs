@@ -40,7 +40,10 @@ const USAGE: &str = "usage: axiom [--json] COMMAND      --json: one line for eac
   axiom say [--wait] SESSION AGENT TEXT         --wait: prints the answer, and ends with
                                                 0 done, 2 failed or cut short,
                                                 3 a person is asked; 1 as ever
-  axiom open FOLDER                             in the window, ready for a new session
+  axiom open FOLDER [--prompt TEXT | --prompt -]
+                                                in the window, ready for a new session, with
+                                                the words in its box (-: from standard input);
+                                                a person reads and sends them
   axiom answer SESSION REQUEST DIGEST once|session|deny
   axiom cancel SESSION RUN
   axiom audit [AFTER]
@@ -67,6 +70,14 @@ fn key() -> Result<SecretText, Error> {
         return Err("a key is read from standard input: between 1 and 16384 bytes".into());
     }
     Ok(SecretText(t))
+}
+
+/// Words for the box of a new session. The host counts them, and says when they are too many.
+fn handed() -> Result<String, Error> {
+    let mut all = Vec::new();
+    // Of what is longer than it can be, enough to be told so.
+    io::stdin().take((axiom_proto::PROMPT as u64 + 1) * 4).read_to_end(&mut all)?;
+    Ok(String::from_utf8_lossy(&all).into_owned())
 }
 
 /// A host that is busy with strangers lets a client in sooner than this.
@@ -180,9 +191,15 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
             execution: None,
             access: Some(access(a)?),
         },
-        ["open", path] => {
+        ["open", path, ref rest @ ..] => {
             let path = std::fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))?;
-            Call::Open { path: path.display().to_string() }
+            let prompt = match rest {
+                [] => None,
+                ["--prompt", "-"] => Some(handed()?),
+                ["--prompt", words] => Some((*words).to_owned()),
+                _ => return Err(USAGE.into()),
+            };
+            Call::Open { path: path.display().to_string(), prompt }
         }
         ["say", s, agent, text] => Call::Prompt {
             session: SessionId(s.into()),
@@ -226,10 +243,14 @@ async fn run(args: Vec<String>) -> Result<u8, Error> {
     }
     let follow = matches!(call, Call::Follow { .. });
     let opens = matches!(call, Call::Open { .. });
+    let hands = matches!(call, Call::Open { prompt: Some(_), .. });
     let told = matches!(call, Call::Limits {});
     let answer = c.call(call).await?;
     if opens && answer["windows"] == 0 {
         return Err("no window is open".into());
+    }
+    if hands && answer["hidden"].is_null() {
+        return Err("the host is an older one: it opened the folder, without the words".into());
     }
     if told && !compact {
         return limits(serde_json::from_value(answer)?);

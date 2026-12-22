@@ -2,6 +2,8 @@
 /// decodes what it writes, so the two cannot drift apart unnoticed.
 library;
 
+import 'filled.dart';
+
 const int protocol = 1;
 
 T _enum<T extends Enum>(List<T> all, Object? v, T other) =>
@@ -1376,7 +1378,10 @@ sealed class Message {
     if (j case {'session': final String s, 'resync': final int n}) return Resync(s, n);
     if (j case {'session': final String s, 'fault': final String f}) return Fault(s, f);
     if (j case {'waiting': final int n}) return WaitingChanged(n);
-    if (j case {'open': final String path}) return FolderOpened(path);
+    if (j case {'open': final String path}) {
+      final f = j['filled'] as Json?;
+      return FolderOpened(path, f == null ? null : Filled.decode(f));
+    }
     if (j case {'id': final int id, 'error': final Json e}) {
       return Failed(id, e['code'] as String? ?? 'unknown', e['message'] as String? ?? '');
     }
@@ -1394,8 +1399,11 @@ class Events extends Message {
 /// What waits for a person is something else now.
 /// A person asked in a terminal for a folder to be shown.
 class FolderOpened extends Message {
-  const FolderOpened(this.path);
+  const FolderOpened(this.path, [this.filled]);
   final String path;
+
+  /// Words for the box there.
+  final Filled? filled;
 }
 
 class WaitingChanged extends Message {

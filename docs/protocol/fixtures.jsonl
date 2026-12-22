@@ -27,3 +27,4 @@
 {"id":24,"result":{"connection":"c_3","model":"qwen3-4b","name":"On my desk","provider":"lm-studio","url":"http://127.0.0.1:1234/v1"}}
 {"id":25,"result":{"left":[{"path":".envrc","why":"it is protected: a shell runs what is written there"}],"message":"Add a parser\n\nIt reads more.","to":{"connection":"c_4","model":"claude-haiku-4-5","name":"Work","provider":"anthropic"},"whole":false}}
 {"open":"/w"}
+{"open":"/w","filled":{"prompt":"Fix the cache.\nThen test it.","hidden":2}}

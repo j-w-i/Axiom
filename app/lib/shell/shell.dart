@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../host/filled.dart';
 import '../host/host_store.dart';
 import '../host/proto.dart';
 import '../host/session_model.dart';
@@ -441,6 +442,14 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     _startIn(path);
   }
 
+  /// The same with words for its box: they are shown there, and its person sends them or does not.
+  void _filled(String path, Filled words) {
+    if (!mounted) return;
+    setState(() => _finding = false);
+    _start.handed.take(path, words);
+    _show(_View.start);
+  }
+
   /// The folder that is held over the window.
   String? _over;
   void _held(String? folder) => mounted ? setState(() => _over = folder) : null;
@@ -462,7 +471,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_key);
     FocusManager.instance.addEarlyKeyEventHandler(_after);
-    widget.store.onFolder = _folder;
+    widget.store
+      ..onFolder = _folder
+      ..onFilled = _filled;
     widget.drags?.listen(
       over: _held,
       out: () => _held(null),
@@ -481,7 +492,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     HardwareKeyboard.instance.removeHandler(_key);
     FocusManager.instance.removeEarlyKeyEventHandler(_after);
-    widget.store.onFolder = null;
+    widget.store
+      ..onFolder = null
+      ..onFilled = null;
     widget.drags?.stop();
     _changes?.dispose();
     _look?.dispose();
