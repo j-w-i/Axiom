@@ -54,7 +54,7 @@ class Gate {
   /// Whether what was there at first has been taken in. It was there before: nobody is told.
   bool _seeded = false;
 
-  /// What has been told, or need not be, the oldest first.
+  /// What has been told, or need not be, the oldest first: [most], or all that wait if they are more.
   final _known = <_Key>{};
   static const most = 1000;
 
@@ -119,7 +119,11 @@ class Gate {
     for (final MapEntry(:key, value: w) in here.entries) {
       if (_known.contains(key)) continue;
       _known.add(key);
-      if (_known.length > most) _known.remove(_known.first);
+      if (_known.length > most) {
+        // What still waits would be told again.
+        final gone = _known.where((k) => !here.containsKey(k)).firstOrNull;
+        if (gone != null) _known.remove(gone);
+      }
       final done = w.need == Need.finished;
       final tell = done ? prefs.tellDone : prefs.tellNeeds;
       final seen = sight.attended && sight.session == w.session && sight.agent == w.agent;

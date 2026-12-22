@@ -246,6 +246,24 @@ void main() {
       expect(g.known, Gate.most);
       expect(g.shown, 1);
     });
+
+    test('what still waits is not told again, however much comes and goes', () {
+      final g = Gate();
+      const p = Prefs(tellNeeds: Tell.quiet);
+      List<Note> look(int i) => g
+          .take(
+            [w('Ada'), w('Ben', request: 'q$i')],
+            now: noon.add(Duration(seconds: 3 * i)),
+            sight: away,
+            prefs: p,
+            folder: (_) => '',
+          )
+          .show;
+      look(0);
+      final all = [for (var i = 1; i <= 2 * Gate.most; i++) ...look(i)];
+      expect(all.where((n) => n.title.startsWith('Ada')), isEmpty);
+      expect(g.known, Gate.most);
+    });
   });
 
   group('the teller', () {
