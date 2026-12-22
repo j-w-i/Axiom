@@ -2,6 +2,7 @@ import 'package:axiom/host/proto.dart';
 import 'package:axiom/host/session_model.dart';
 import 'package:axiom/transcript/afterwards.dart';
 import 'package:axiom/transcript/transcript_view.dart';
+import 'package:axiom/ui/tokens.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -112,7 +113,12 @@ void main() {
 
   testWidgets('it stands under a run that ended well, and goes when the next begins', (t) async {
     final m = Made()..run([edit('1', 'a.rs'), bash('2', 'cargo test')]);
-    await mount(t, TranscriptView(m.agent), size: const Size(760, 400));
+    final canvas = AxColors.dark.canvas.fill;
+    await mount(
+      t,
+      ColoredBox(color: canvas, child: TranscriptView(m.agent)),
+      size: const Size(760, 220),
+    );
     await t.pump();
     final line = find.textContaining('After the last change it ran cargo test (no error).');
     expect(line, findsOneWidget);
