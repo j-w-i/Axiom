@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import '../host/proto.dart';
 import '../host/session_model.dart';
 import '../patterns/highlight.dart';
+import '../patterns/languages.dart';
 import '../patterns/transcript_parts.dart';
 import '../ui/controls.dart';
 import '../ui/editable.dart';
@@ -1259,8 +1260,11 @@ class _CodeBlockState extends State<CodeBlock> {
   Widget build(BuildContext context) {
     final t = Ax.of(context), c = t.colors, b = widget.block;
     final style = t.type.code;
+    final said = b.text.split('\n');
+    final language = languageOf(b.language), plain = isPlain(b.language);
+    final open = language == null ? null : opens(language, said);
     final lines = [
-      for (final l in b.text.split('\n'))
+      for (final l in said)
         l.length > CodeBlock.maxColumns
             ? '${literal(cutTo(l, CodeBlock.maxColumns))} … ${l.length - CodeBlock.maxColumns} more'
             : literal(l),
@@ -1293,7 +1297,15 @@ class _CodeBlockState extends State<CodeBlock> {
                       children: [
                         for (final (i, l) in lines.indexed) ...[
                           if (i > 0) const TextSpan(text: '\n'),
-                          highlight(l, style, c),
+                          plain
+                              ? TextSpan(text: l, style: style.ink(c.codePlain))
+                              : highlight(
+                                  l,
+                                  style,
+                                  c,
+                                  language: language,
+                                  open: open?[i] ?? nothingOpen,
+                                ),
                         ],
                       ],
                     ),
@@ -1451,7 +1463,7 @@ class _Changes extends StatelessWidget {
               padding: const EdgeInsets.only(top: 4, bottom: 4),
               child: Text(oneLine(literal(f.path), 200), style: t.type.codeSmall.ink(c.ink3)),
             ),
-          DiffLines(f.lines),
+          DiffLines(f.lines, path: f.path),
         ],
         if (left > 0)
           Padding(

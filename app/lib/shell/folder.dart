@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -8,6 +9,7 @@ import 'package:flutter/widgets.dart';
 import '../host/host_store.dart';
 import '../host/proto.dart';
 import '../patterns/highlight.dart';
+import '../patterns/languages.dart';
 import '../patterns/session_panel.dart';
 import '../transcript/markdown.dart';
 import '../transcript/safe_text.dart';
@@ -140,8 +142,15 @@ class FolderLook extends ChangeNotifier {
 }
 
 /// The lines of a text, split where the screen is not drawn.
-Future<List<String>> _lines(String text) =>
-    text.length < 64 * 1024 ? Future.value(text.split('\n')) : Isolate.run(() => text.split('\n'));
+/// With what is open where each begins, in the language of the file at [path].
+Future<(List<String>, Uint16List?)> _lines(String text, String path) {
+  (List<String>, Uint16List?) look() {
+    final lines = text.split('\n'), l = languageOfFile(path);
+    return (lines, l == null ? null : opens(l, lines));
+  }
+
+  return text.length < 64 * 1024 ? Future.value(look()) : Isolate.run(look);
+}
 
 /// Where in [lines] [words] are found, at most [most]: line and column, from 0.
 List<(int, int)> findIn(List<String> lines, String words, {int most = 10000}) {
@@ -250,6 +259,7 @@ class _FileReaderState extends State<FileReader> {
   final _selectFocus = FocusNode(debugLabel: 'the file');
   final _scroll = ScrollController();
   List<String>? _all;
+  Uint16List? _open;
   FileText? _of;
   List<(int, int)> _hits = const [];
   int _hit = 0;
@@ -298,9 +308,12 @@ class _FileReaderState extends State<FileReader> {
     }
     if (f.text case final text?) {
       unawaited(
-        _lines(text).then((l) {
+        _lines(text, f.path).then((l) {
           if (!mounted || !identical(_of, f)) return;
-          setState(() => _all = l);
+          setState(() {
+            _all = l.$1;
+            _open = l.$2;
+          });
           _found();
           if (look.line case final n?) _go(n);
         }),
@@ -594,6 +607,7 @@ class _FileReaderState extends State<FileReader> {
     if (all == null) return const SizedBox.shrink();
     final extent = _extent(t);
     final digits = '${all.length}'.length;
+    final language = languageOfFile(f.path);
     final on = _hits.isEmpty ? -1 : _hits[_hit].$1;
     final style = t.type.codeSmall;
     return ClipPath(
@@ -624,7 +638,13 @@ class _FileReaderState extends State<FileReader> {
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text.rich(
-                      highlight(literal(cutTo(all[i], 4000)), style, c),
+                      highlight(
+                        literal(cutTo(all[i], 4000)),
+                        style,
+                        c,
+                        language: language,
+                        open: _open?[i] ?? nothingOpen,
+                      ),
                       maxLines: _wrap ? null : 1,
                       softWrap: _wrap,
                       overflow: _wrap ? TextOverflow.clip : TextOverflow.fade,
@@ -987,7 +1007,12 @@ class _HitRow extends StatelessWidget {
             const SizedBox(width: 10),
             Expanded(
               child: Text.rich(
-                highlight(literal(hit.text.trim()), t.type.codeSmall, c),
+                highlight(
+                  literal(hit.text.trim()),
+                  t.type.codeSmall,
+                  c,
+                  language: languageOfFile(hit.path),
+                ),
                 maxLines: 1,
                 softWrap: false,
                 overflow: TextOverflow.fade,

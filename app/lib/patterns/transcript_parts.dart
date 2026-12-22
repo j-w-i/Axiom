@@ -14,6 +14,7 @@ import '../ui/surface.dart';
 import '../ui/status.dart';
 import '../ui/tokens.dart';
 import 'highlight.dart';
+import 'languages.dart';
 import 'models.dart';
 
 /// One line of work: what was done, to what, with what result. [detail] is mono because it is
@@ -132,7 +133,7 @@ class DiffBlock extends StatelessWidget {
           result: [if (add > 0) '+$add', if (rem > 0) '−$rem'].join('  '),
         ),
         const SizedBox(height: 4),
-        DiffLines(lines),
+        DiffLines(lines, path: path),
       ],
     );
   }
@@ -254,8 +255,12 @@ class DiffLines extends StatelessWidget {
     this.at,
     this.note,
     this.shape = const DiffShape(),
+    this.path,
   });
   final List<DiffLine> lines;
+
+  /// Of the file: its language follows from it.
+  final String? path;
   final DiffShape shape;
 
   /// One of them was pressed.
@@ -265,14 +270,38 @@ class DiffLines extends StatelessWidget {
   final DiffLine? at;
   final Widget? note;
 
+  Language? get _language => path == null ? null : languageOfFile(path!);
+
   Color _fill(AxColors c, DiffKind k) => switch (k) {
     DiffKind.add => c.diffAdd,
     DiffKind.remove => c.diffRemove,
     DiffKind.same => const Color(0x00000000),
   };
 
+  /// What is open where each of [shown] begins, as it was and as it is. Before a part of the file
+  /// that is not here, nothing is known, and nothing is taken to be open.
+  static Map<DiffLine, int> _opens(Language l, List<DiffLine> shown) {
+    final all = Map<DiffLine, int>.identity();
+    var was = nothingOpen, now = nothingOpen;
+    for (final d in shown) {
+      if (d.start) was = now = nothingOpen;
+      all[d] = d.kind == DiffKind.remove ? was : now;
+      if (d.kind != DiffKind.add) was = lex(l, d.text, was);
+      if (d.kind != DiffKind.remove) now = lex(l, d.text, now);
+    }
+    return all;
+  }
+
+  static final _open = Expando<Map<DiffLine, int>>();
+
   Widget _text(AxTheme t, DiffLine l) => Text.rich(
-    highlight(literal(l.text), t.type.codeSmall, t.colors),
+    highlight(
+      literal(l.text),
+      t.type.codeSmall,
+      t.colors,
+      language: _language,
+      open: _open[this]?[l] ?? nothingOpen,
+    ),
     style: t.type.codeSmall,
     maxLines: shape.wrap ? null : 1,
     softWrap: shape.wrap,
@@ -354,6 +383,7 @@ class DiffLines extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Ax.of(context), c = t.colors;
     final shown = shape.space ? lines : withoutSpace(lines);
+    if (_language case final l?) _open[this] = _opens(l, shown);
     bool under(DiffLine l) => note != null && l == at;
     final gap = SizedBox(
       height: 10,

@@ -800,6 +800,7 @@ class _FileRow extends StatelessWidget {
               children: [
                 DiffLines(
                   lines,
+                  path: file.path,
                   shape: shape,
                   onLine: (l) => remarks.begin(file.path, l),
                   at: remarks.lineOf(file.path, shape.space ? lines : withoutSpace(lines)),
@@ -1560,7 +1561,7 @@ class _GitHistoryState extends State<GitHistory> {
                           style: t.type.smallStrong.ink(c.ink2),
                         ),
                       ),
-                      DiffLines(f.lines, shape: diffShape(context)),
+                      DiffLines(f.lines, path: f.path, shape: diffShape(context)),
                     ],
                   ],
                 ),
