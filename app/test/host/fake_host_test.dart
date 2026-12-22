@@ -28,6 +28,9 @@ class FakeHost {
   /// Answers nothing at all any more, and does not say so.
   bool dead = false;
   final listed = <Object?>[];
+
+  /// Of the next list, once it has been read and before it is sent.
+  void Function()? onListed;
   final asked = <String>[];
   Socket? last;
 
@@ -61,7 +64,10 @@ class FakeHost {
             out.forEach(say);
           case 'session.list':
             h.listed.add(m['params']);
-            say({'id': id, 'result': h.sessions});
+            final all = h.sessions, then = h.onListed;
+            h.onListed = null;
+            then?.call();
+            say({'id': id, 'result': all});
           case 'host.waiting':
             say({'id': id, 'result': h.needs});
           case 'host.status':
@@ -261,6 +267,14 @@ void main() {
       expect(s.sessions.single.title, 'Made elsewhere');
       expect(s.sessions.single.arranged.pinned, isTrue);
       expect(h.listed.length - before, inInclusiveRange(1, 10));
+      // What changes while the list is on its way is not lost.
+      h.onListed = () {
+        h.sessions = const [];
+        h.last!.write('{"sessions":21}\n');
+      };
+      h.last!.write('{"sessions":20}\n');
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(s.sessions, isEmpty);
       s.dispose();
     });
   });
