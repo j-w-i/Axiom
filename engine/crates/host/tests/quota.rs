@@ -224,6 +224,15 @@ async fn how_much_of_a_plan_is_used_is_kept_by_account() {
     assert!(said[1].contains("95 %") && said[1].contains("(week)"), "{said:?}");
     assert!(notices(&t.run(&own, "more").await).is_empty());
     assert!(t.pushed > 0, "a window is told that they changed");
+    // On the drive while it runs: a host that is killed has not lost them.
+    let file = t.f.paths.data.join("quota.json");
+    for _ in 0..500 {
+        if file.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(file.exists());
 
     // Another account of the same program has its own.
     let call = Call::ConnectionAdd {

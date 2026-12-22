@@ -396,7 +396,6 @@ impl Codex {
             if self.limits.len() < WINDOWS || self.limits.contains_key(&l.id) {
                 let k = self.limits.entry(l.id.clone()).or_default();
                 *k = Limit {
-                    used: l.used.or(k.used),
                     resets_at: l.resets_at.or(k.resets_at),
                     reached: l.reached.or(k.reached),
                     ..l.clone()

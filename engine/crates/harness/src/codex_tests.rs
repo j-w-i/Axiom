@@ -625,6 +625,15 @@ fn a_limit_that_is_reached_is_why_it_failed() {
     d.hear(failed(json!("usageLimitExceeded")));
     let hours = Stopped::Limit { window: Some("5 hours".into()), resets_at: Some(10) };
     assert_eq!(why(&mut d), Some(hours));
+    // Later it tells only what has changed: when it resets was said before.
+    let mut d = at_work();
+    d.hear(update(
+        json!({"primary": {"usedPercent": 90, "windowDurationMins": 300, "resetsAt": 10}}),
+    ));
+    d.hear(update(json!({"primary": {"usedPercent": 100}})));
+    d.hear(failed(json!("usageLimitExceeded")));
+    let hours = Stopped::Limit { window: Some("5 hours".into()), resets_at: Some(10) };
+    assert_eq!(why(&mut d), Some(hours));
     // Reached, and no share said.
     let mut d = at_work();
     d.hear(update(
