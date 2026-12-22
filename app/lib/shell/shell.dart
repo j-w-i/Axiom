@@ -20,6 +20,7 @@ import '../transcript/transcript_view.dart';
 import '../ui/commands.dart';
 import '../ui/controls.dart';
 import '../ui/icons.dart';
+import '../ui/keymap.dart';
 import '../ui/overlay.dart';
 import '../ui/prefs.dart';
 import '../ui/press.dart';
@@ -212,6 +213,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   }
 
   final _commands = Commands();
+  Keymap get _keys => PrefsScope.maybeOf(context)?.value.keys ?? const Keymap();
 
   /// Another session: the one so far from the open one in the list, around its end.
   void _by(int d) {
@@ -289,16 +291,27 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     return true;
   }
 
-  /// The window's own keys, wherever the keyboard is.
+  /// The window's own keys, wherever the keyboard is. What it takes nobody else is given.
   bool _key(KeyEvent e) {
-    if (Command.place(e) case final n? when !_finding) {
+    if (!_pressed(e)) return false;
+    _took = e;
+    return true;
+  }
+
+  KeyEvent? _took;
+  KeyEventResult _after(KeyEvent e) =>
+      identical(e, _took) ? KeyEventResult.handled : KeyEventResult.ignored;
+
+  bool _pressed(KeyEvent e) {
+    if (e is! KeyDownEvent || OwnKeys.keep(e)) return false;
+    if (Keymap.place(e) case final n? when !_finding) {
       final all = sessionOrder(widget.store);
       if (n > all.length) return false;
       _open(all[n - 1]);
       return true;
     }
     if (commandKey(e) case final n? when !_finding) return _command(n);
-    final c = Command.of(e);
+    final c = _keys.pressed(e);
     if (c == null) return false;
     // Nothing is decided on from under the search.
     if (_finding && c != Command.find) return false;
@@ -311,7 +324,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       (Command.accounts, AxIcon.account),
       (Command.settings, AxIcon.list),
     ])
-      Found(c.label, () => _run(c), icon: icon, keys: c.keys),
+      Found(c.label, () => _run(c), icon: icon, keys: _keys.labelOf(c)),
     if (s.current case final m?) ...[
       if (m.workspace != null)
         Found(
@@ -354,7 +367,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         Command.stop || Command.findHere || Command.model || Command.access => _commands.can(c),
         _ => false,
       })
-        Found(c.label, () => _run(c), icon: AxIcon.more, keys: c.keys),
+        Found(c.label, () => _run(c), icon: AxIcon.more, keys: _keys.labelOf(c)),
   ];
 
   void _open(String id) {
@@ -406,6 +419,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_key);
+    FocusManager.instance.addEarlyKeyEventHandler(_after);
     widget.store.onFolder = _folder;
     widget.drags?.listen(
       over: _held,
@@ -424,6 +438,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     HardwareKeyboard.instance.removeHandler(_key);
+    FocusManager.instance.removeEarlyKeyEventHandler(_after);
     widget.store.onFolder = null;
     widget.drags?.stop();
     _changes?.dispose();
@@ -477,7 +492,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                 final open = _panel(context);
                 return PanelKey(
                   open: open ?? false,
-                  shortcut: Command.panel.keys,
+                  shortcut: Keymap.of(context).labelOf(Command.panel),
                   onPressed: open == null ? null : () => _change(!open),
                 );
               },
@@ -1296,7 +1311,7 @@ class _Side extends StatelessWidget {
                   AxButton.icon(
                     AxIcon.sidebar,
                     label: 'Hide the sidebar',
-                    shortcut: Command.list.keys,
+                    shortcut: Keymap.of(context).labelOf(Command.list),
                     tone: AxTone.quiet,
                     iconFilled: true,
                     onPressed: onHide,
@@ -1314,13 +1329,18 @@ class _Side extends StatelessWidget {
               NavRow(
                 AxIcon.plus,
                 'New session',
-                keys: Command.start.keys,
+                keys: Keymap.of(context).labelOf(Command.start),
                 selected: view == _View.start,
                 act: true,
                 onPressed: () => onStart(null),
               ),
               const SizedBox(height: 3),
-              NavRow(AxIcon.search, 'Search', keys: Command.find.keys, onPressed: onFind),
+              NavRow(
+                AxIcon.search,
+                'Search',
+                keys: Keymap.of(context).labelOf(Command.find),
+                onPressed: onFind,
+              ),
             ],
           ),
         ),
@@ -1345,7 +1365,7 @@ class _Side extends StatelessWidget {
               NavRow(
                 AxIcon.list,
                 'Settings',
-                keys: Command.settings.keys,
+                keys: Keymap.of(context).labelOf(Command.settings),
                 selected: view == _View.settings,
                 onPressed: onSettings,
               ),
@@ -1353,7 +1373,7 @@ class _Side extends StatelessWidget {
               NavRow(
                 AxIcon.account,
                 'Accounts',
-                keys: Command.accounts.keys,
+                keys: Keymap.of(context).labelOf(Command.accounts),
                 selected: view == _View.accounts,
                 onPressed: onAccounts,
               ),
