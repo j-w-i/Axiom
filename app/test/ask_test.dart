@@ -107,10 +107,11 @@ Future<Told> shell(
   List<Body> more, {
   Size size = const Size(1100, 760),
   AxTheme theme = const AxTheme(),
+  double textScale = 1,
 }) async {
   final s = Told()..current = session(more);
   addTearDown(s.dispose);
-  await mount(t, Shell(s), size: size, theme: theme);
+  await mount(t, Shell(s), size: size, theme: theme, textScale: textScale);
   await t.pump(AxMotion.settle);
   return s;
 }
@@ -335,6 +336,57 @@ void main() {
     expect(s.calls.length, 2);
   });
 
+  testWidgets('taken by the host, and not heard after all: it can be said in words', (t) async {
+    const one = QuestionOpened('w', 'a', [store], digest: 'd');
+    const said = [
+      Pick('1', options: ['3']),
+    ];
+    const words = 'Where should refresh tokens be kept?\nIn memory only';
+    bool written(Widget w) => w is EditableText && w.controller.text == words;
+    final s = await shell(t, const [asking, one]);
+    await press(t, 'In memory only');
+    await press(t, 'Answer');
+    expect(s.calls, hasLength(1));
+    expect(find.byType(AskCard), findsNothing);
+    expect(find.byWidgetPredicate(written), findsNothing);
+    // Its program stopped waiting this moment.
+    s.current!.apply(const [Event(90, 90, QuestionClosed('w', Put.expired, said))]);
+    await t.pump();
+    await t.pump();
+    expect(find.byWidgetPredicate(written), findsOneWidget);
+    expect(find.textContaining('It no longer waits for this answer.'), findsOneWidget);
+    expect(find.textContaining('your answer came too late.\n$words'), findsOneWidget);
+    // Said by one window, it is no concern of another that had begun to answer.
+    s.current!.apply(const [
+      Event(91, 91, QuestionOpened('v', 'a', [store], digest: 'd')),
+    ]);
+    await t.pump();
+    await t.pump(AxMotion.settle);
+    await press(t, 'In memory only');
+    s.current!.apply(const [Event(92, 92, QuestionClosed('v', Put.answered, said))]);
+    await t.pump();
+    await t.pump();
+    expect(find.byWidgetPredicate(written), findsOneWidget);
+  });
+
+  testWidgets('what hides in it does not get into what is written', (t) async {
+    const asked = Ask('1', 'Is it\u202E safe?', options: [AskOption('1', 'yes\u200B')]);
+    final s = await shell(t, const [
+      asking,
+      QuestionOpened('w', 'a', [asked], digest: 'd'),
+    ]);
+    await press(t, r'yes\u{200B}');
+    s.current!.apply(const [Event(90, 90, QuestionClosed('w', Put.expired))]);
+    await t.pump();
+    await t.pump();
+    const words =
+        r'Is it\u{202E} safe?'
+        '\n'
+        r'yes\u{200B}';
+    bool written(Widget w) => w is EditableText && w.controller.text == words;
+    expect(find.byWidgetPredicate(written), findsOneWidget);
+  });
+
   testWidgets('what the host refuses is said, and it can be answered again', (t) async {
     final s = await shell(t, const [
       asking,
@@ -427,6 +479,48 @@ void main() {
     await t.pump();
     expect(find.textContaining('Stops '), findsNothing);
     expect(find.bySemanticsLabel('Stop'), findsOneWidget);
+  });
+
+  testWidgets('with words twice as large, in the smallest window', (t) async {
+    final s = await shell(
+      t,
+      const [
+        RunStarted('r2', 'b'),
+        ItemStarted('p2', 'r2', 'b', ItemKind.prompt, 'Lead', null),
+        AgentStateChanged('b', AgentPhase.running),
+        asking,
+        both,
+        QuestionOpened('w2', 'a', [free], digest: 'd2'),
+      ],
+      size: const Size(760, 520),
+      textScale: 2,
+    );
+    await snap(t, 'ask-large');
+    final card = t.getRect(find.byType(AskCard));
+    for (final label in ['Dismiss', 'Next']) {
+      final at = t.getRect(find.widgetWithText(AxButton, label));
+      expect(card.contains(at.topLeft) && card.contains(at.bottomRight), isTrue, reason: label);
+      expect(at.bottom, lessThan(520));
+    }
+    final tick = find.descendant(
+      of: find.bySemanticsLabel(RegExp('^In the database')),
+      matching: find.byType(AskTick),
+    );
+    expect(
+      t.getCenter(tick).dy,
+      moreOrLessEquals(t.getCenter(find.text('In the database')).dy, epsilon: 1.5),
+    );
+    // What is asked can be read, and answered.
+    await t.ensureVisible(find.text('In memory only'));
+    await t.pump();
+    await press(t, 'In memory only');
+    await press(t, 'Next');
+    await t.ensureVisible(find.text('The metrics'));
+    await t.pump();
+    await press(t, 'The metrics');
+    await snap(t, 'ask-large-last');
+    await press(t, 'Answer');
+    expect(s.calls, hasLength(1));
   });
 
   testWidgets('light', (t) async {

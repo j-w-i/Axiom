@@ -1,10 +1,13 @@
 //! Agents of this host: how they are set up, what they run on, where they work, and who is asked.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque, hash_map},
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak, atomic::AtomicU32},
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
+        atomic::{AtomicU32, Ordering::Relaxed},
+    },
     time::Duration,
 };
 
@@ -147,6 +150,8 @@ pub struct Slot {
     /// Runs of others it has told something, whose end it has not been told. As the journal has them,
     /// once it has been in a run.
     pub owed: Mutex<HashMap<RunId, Debt>>,
+    /// How often it was stopped, under the lock of `owed`.
+    stops: AtomicU32,
     /// The journal has been asked.
     owes: tokio::sync::OnceCell<()>,
     /// Runs of it that others' ends began, since a person spoke to it.
@@ -255,6 +260,8 @@ pub trait Switch: Send + Sync {
         told: Told,
     ) -> Pin<Box<dyn Future<Output = Result<Took, WireError>> + Send>>;
     fn stop(&self, run: &RunId);
+    /// Whether it is on.
+    fn on(&self, run: &RunId) -> bool;
     /// Says something to an agent as its person does. Under the same `key` it is said once.
     fn say(
         self: Arc<Self>,
@@ -1365,9 +1372,30 @@ impl Slot {
         Ok(Spoken::Start(Box::new(Turnstile { slot: live })))
     }
 
-    /// It is owed nothing any more: what it was.
+    /// It was stopped, and is owed nothing any more: what it was.
     pub fn forgive(&self) -> Vec<(RunId, Debt)> {
-        self.owed().drain().collect()
+        let mut owed = self.owed();
+        self.stops.fetch_add(1, Relaxed);
+        owed.drain().collect()
+    }
+
+    /// How often it has been stopped.
+    pub fn stops(&self) -> u32 {
+        self.stops.load(Relaxed)
+    }
+
+    /// It is owed the end of a run, once however often it speaks to it; or not, if it has been
+    /// stopped more than `stops` times.
+    pub fn owe(&self, run: RunId, debt: Debt, stops: u32) -> Result<(), Debt> {
+        let mut owed = self.owed();
+        if self.stops() != stops {
+            return Err(debt);
+        }
+        match owed.entry(run) {
+            hash_map::Entry::Occupied(mut o) => o.get_mut().said.extend(debt.said),
+            hash_map::Entry::Vacant(v) => drop(v.insert(debt)),
+        }
+        Ok(())
     }
 
     pub fn owed(&self) -> MutexGuard<'_, HashMap<RunId, Debt>> {
@@ -1585,6 +1613,22 @@ mod tests {
         left.sort();
         assert_eq!(left, ["spoken to", "wanted", "works"]);
         drop(wanted);
+        forget_idle(&mut all);
+        assert_eq!(all.len(), 2);
+        // What one wants to know waits for its answer, also after its run.
+        let mut asks = Party::default();
+        asks.agents.insert(AgentId("asks".into()), Arc::default());
+        let ask = axiom_proto::Ask {
+            id: "1".into(),
+            text: "?".into(),
+            own: true,
+            ..axiom_proto::Ask::default()
+        };
+        let open = asks.questions.open(&AgentId("asks".into()), vec![ask]).unwrap();
+        all.insert(SessionId("asks".into()), asks);
+        forget_idle(&mut all);
+        assert_eq!(all.len(), 3);
+        drop(open);
         forget_idle(&mut all);
         assert_eq!(all.len(), 2);
     }

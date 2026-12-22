@@ -220,7 +220,7 @@ class _AskCardState extends State<AskCard> {
     final t = Ax.of(context), c = t.colors;
     final (id, label, detail) = _ask.options[i];
     final on = _d.options.contains(id);
-    final name = literal(label), more = literal(detail);
+    final name = literal(label), more = literal(detail), first = t.type.uiMedium;
     return Pressable(
       key: ValueKey((_ask.id, id)),
       label: more.isEmpty ? name : '$name: $more',
@@ -240,16 +240,19 @@ class _AskCardState extends State<AskCard> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Padding(
-                padding: const EdgeInsets.only(top: 1),
-                child: AskTick(on: on, round: !_ask.many, hovered: s.hovered),
+              // Beside the first line, however large the words are.
+              SizedBox(
+                height: MediaQuery.textScalerOf(context).scale(first.fontSize! * first.height!),
+                child: Center(
+                  child: AskTick(on: on, round: !_ask.many, hovered: s.hovered),
+                ),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(name, style: t.type.uiMedium),
+                    Text(name, style: first),
                     if (more.isNotEmpty) Text(more, style: t.type.label.ink(c.ink2)),
                   ],
                 ),

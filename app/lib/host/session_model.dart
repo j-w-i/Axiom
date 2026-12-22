@@ -237,6 +237,8 @@ class AgentModel extends ChangeNotifier {
         .._ended = switch (how) {
           Put.answered => 'It asked, and you answered.\n${saidOf(q.asks, said)}',
           Put.dismissed => 'It asked, and you did not answer.\n$asked',
+          _ when said.isNotEmpty =>
+            'It asked, and your answer came too late.\n${saidOf(q.asks, said)}',
           _ => 'It asked, and no longer waits for an answer.\n$asked',
         },
     );

@@ -457,7 +457,7 @@ pub enum Body {
     QuestionClosed {
         question: QuestionId,
         how: questions::Closed,
-        /// If it was answered.
+        /// What it was answered; of one that expired, what was said too late to be heard.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         said: Vec<Pick>,
     },

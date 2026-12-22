@@ -1424,6 +1424,21 @@ void main() {
       expect(s.calls.last, ['remove program', 'claude', 'c9']);
     });
 
+    testWidgets('which can ask their person something, of those that are there', (t) async {
+      final s = await page(t);
+      const ask = [Access.ask];
+      s.harnesses = const [
+        HarnessInfo('p_1', 'Kiro', program: '/opt/kiro', access: ask, own: true, asks: true),
+        HarnessInfo('p_2', 'Gone', problem: 'it is not there', own: true, asks: true),
+        HarnessInfo('p_3', 'Pi', program: '/opt/pi', access: ask, own: true),
+      ];
+      s.notifyListeners();
+      await settled(t);
+      expect(find.textContaining('can ask you questions'), findsOneWidget);
+      expect(find.textContaining('your own · can ask you questions · /opt/kiro'), findsOneWidget);
+      await snap(t, 'programs-ask');
+    });
+
     testWidgets('one of their own is removed when that is meant', (t) async {
       final s = await page(t);
       s.harnesses = const [

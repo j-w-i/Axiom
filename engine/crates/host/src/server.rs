@@ -1744,46 +1744,6 @@ async fn collect(
     Ok(shown)
 }
 
-/// An agent was stopped: so is what it began (SI-24), and it is owed nothing any more. A run it only
-/// said something in is not its own, and goes on; what has not been heard there is taken back.
-async fn forgive(st: &Arc<State>, s: &Session, agent: &AgentId, name: &str, slot: &agents::Slot) {
-    let owed = slot.forgive();
-    let runs = owed.iter().map(|(r, _)| r.clone()).collect();
-    let _ = st.store.drop_owed(s.id.clone(), agent.clone(), runs).await;
-    let began: Vec<_> = owed.iter().filter(|(_, d)| d.began).map(|(r, _)| r.clone()).collect();
-    told::stopping(st, &s.id, &began).await;
-    for (run, debt) in owed {
-        if debt.began {
-            st.stop(&run);
-            continue;
-        }
-        let items = debt.said.iter().map(|(i, _)| i.clone()).collect();
-        let back =
-            st.store.heard(s.id.clone(), debt.child.clone(), items).await.unwrap_or_default();
-        let floor = agents::Floor {
-            agents: st.agents.clone(),
-            store: st.store.clone(),
-            session: s.clone(),
-            agent: debt.child,
-        };
-        let back: Vec<ItemId> = back.into_iter().map(|(_, i)| i).collect();
-        // It waits no longer in who is shown what waits.
-        let taken = |item: &ItemId| {
-            Say::Event(Body::PromptTaken { agent: floor.agent.clone(), item: item.clone() })
-        };
-        if !back.is_empty() {
-            let _ = floor.say(back.iter().map(taken).collect()).await;
-        }
-        for (_, text) in debt.said.iter().filter(|(i, _)| back.contains(i)) {
-            // It is shown there as said to it: who reads along is told that it was not heard.
-            if st.runs().live.contains_key(&run) {
-                let words = format!("{name} was stopped before this was heard: {text}");
-                let _ = floor.notice(&run, &words).await;
-            }
-        }
-    }
-}
-
 async fn start(
     st: &Arc<State>,
     session: SessionId,
@@ -1894,7 +1854,13 @@ async fn start(
             let cut = runs.last().is_some_and(|r| st.agents.cut_short(r));
             if stopped && !cut {
                 st.agents.questions(&session).forget(&agent);
-                forgive(&st, &s, &agent, &setup.name, &slot).await;
+                let floor = agents::Floor {
+                    agents: st.agents.clone(),
+                    store: st.store.clone(),
+                    session: s.clone(),
+                    agent: agent.clone(),
+                };
+                peers::call_off(&floor, &*st, &setup.name, slot.forgive()).await;
             }
             let waits = async {
                 let all = st.store.pending(session.clone(), agent.clone()).await;
@@ -1969,6 +1935,9 @@ impl Switch for State {
         Box::pin(async move {
             prompt(&self, session, agent, text, Some(key), Moment::Now, None).await.map(drop)
         })
+    }
+    fn on(&self, run: &RunId) -> bool {
+        self.runs().live.contains_key(run)
     }
     fn stop(&self, run: &RunId) {
         if let Some((_, c)) = self.runs().live.get(run) {

@@ -317,6 +317,39 @@ fn the_last_run_of_an_agent_and_what_was_said_to_it() {
     assert_eq!(last("b"), Some(("r3".into(), None, None)));
 }
 
+/// The host was killed while questions waited for their person, one of them after its run: the program
+/// that asked is gone, and they are said to be over.
+#[test]
+fn recovery_ends_what_an_agent_wanted_to_know() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("j.db");
+    let s = SessionId::new();
+    let asked = |seq, q: &str| {
+        let ask = Ask { id: "1".into(), text: "Which?".into(), own: true, ..Ask::default() };
+        let body = Body::QuestionOpened {
+            question: QuestionId(q.into()),
+            agent: AgentId("a".into()),
+            run: None,
+            asks: vec![ask],
+            digest: "d".into(),
+        };
+        ev(seq, body)
+    };
+    let closed =
+        |q: &str, how| Body::QuestionClosed { question: QuestionId(q.into()), how, said: vec![] };
+    {
+        let mut j = Journal::open(&p).unwrap();
+        j.create(&s, "T", None, 1).unwrap();
+        let answered = ev(4, closed("answered", questions::Closed::Answered));
+        j.append(&s, &[asked(2, "answered"), asked(3, "open"), answered]).unwrap();
+    }
+    let mut j = Journal::open(&p).unwrap();
+    assert_eq!(j.recover(9).unwrap().0, 1);
+    let tail: Vec<_> = j.read(&s, 4, ALL).unwrap().into_iter().map(|e| e.body).collect();
+    assert_eq!(tail, [closed("open", questions::Closed::Expired)]);
+    assert_eq!(j.recover(10).unwrap().0, 0);
+}
+
 /// Damages one event behind the journal's back.
 fn damage(p: &std::path::Path, s: &SessionId, seq: i64, body: &str) {
     let c = rusqlite::Connection::open(p).unwrap();

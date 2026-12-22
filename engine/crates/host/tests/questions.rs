@@ -74,7 +74,9 @@ impl T {
         self.log.iter().filter_map(of).collect()
     }
     async fn until_closed(&mut self, q: &Q) -> Closed {
+        let since = std::time::Instant::now();
         while self.closed(q).is_empty() {
+            assert!(since.elapsed() < Duration::from_secs(20), "it stays open");
             self.hear_for(Duration::from_millis(50)).await;
         }
         self.closed(q)[0].0
@@ -240,9 +242,8 @@ async fn an_answer_that_comes_late_is_a_message() {
     assert_eq!(lead.told(answer), 1, "{}", lead.heard());
     // A person's word, not another agent's.
     assert_eq!(lead.told("from another agent"), 0);
-    assert_eq!(t.closed(&q).len(), 1);
     t.still().await;
-    assert_eq!(t.runs(&lead), 2);
+    assert_eq!((t.closed(&q).len(), t.runs(&lead)), (1, 2));
 }
 
 /// A program may let its agent wait for a tool no longer than a minute: what its person is thinking
@@ -264,6 +265,7 @@ async fn a_program_that_gives_up_does_not_take_the_question_back() {
     t.says_to(&q, both()).await;
     assert_eq!(t.next_end(&lead).await, Outcome::Completed);
     assert_eq!(lead.told("My answer to what you asked"), 1);
+    t.until_closed(&q).await;
     assert_eq!(t.closed(&q), [(Closed::Answered, both())]);
 }
 
@@ -465,4 +467,58 @@ async fn codex_reaches_the_others_and_its_person() {
         .iter()
         .filter(|b| matches!(b, Body::RequestOpened { subject, .. } if subject == "Looker: Look."));
     assert_eq!(asked.count(), 1);
+}
+
+/// An answer that could not be given to who asked is not said to have been: it was not heard, and
+/// its person can say it again.
+#[tokio::test]
+async fn an_answer_that_reaches_nobody_is_not_called_given() {
+    let mut t = T::new().await;
+    t.patience(200).await;
+    let (harness, a) = t.program(&acp(&[hear("go"), store(), done()])).await;
+    let call = Call::AgentAdd {
+        session: t.s.clone(),
+        name: "Lead".into(),
+        execution: Execution { harness, ..Execution::default() },
+        access: Access::Ask,
+        trust: true,
+        apart: true,
+    };
+    let v = t.c.call(call).await.unwrap();
+    let lead = A { id: AgentId(v["agent"].as_str().unwrap().into()), ..a };
+    let run = t.prompt(&lead, "go").await;
+    let q = t.wondered().await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    // Its copy of the folder is gone, and no other can be made.
+    let copies = t.f.dir.path().join("home/.axiom-work");
+    std::fs::remove_dir_all(&copies).unwrap();
+    std::fs::write(&copies, "").unwrap();
+    t.says_to(&q, both()).await;
+    t.until_closed(&q).await;
+    assert_eq!(t.closed(&q), [(Closed::Expired, both())]);
+    assert_eq!((t.runs(&lead), lead.told("My answer")), (1, 0));
+}
+
+/// A host that would leave when nobody is there stays while a question is open, and leaves once it is
+/// not: the question would be gone with it.
+#[tokio::test]
+async fn an_open_question_keeps_the_host() {
+    let mut t = T::new().await;
+    std::fs::write(t.f.dir.path().join("idle"), "300").unwrap();
+    t.patience(100).await;
+    let lead = t.agent("Lead", &acp(&[hear("go"), store(), done()])).await;
+    let run = t.prompt(&lead, "go").await;
+    let q = t.wondered().await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    let T { f, c, s, .. } = t;
+    drop(c);
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let mut c = f.client().await;
+    c.call(Call::QuestionDismiss { session: s, question: q.id }).await.unwrap();
+    drop(c);
+    let since = std::time::Instant::now();
+    while f.paths.token().exists() {
+        assert!(since.elapsed() < Duration::from_secs(10), "it stays for nothing");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }

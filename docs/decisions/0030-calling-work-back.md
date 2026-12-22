@@ -5,6 +5,8 @@
 
 **Only what the caller began.** Each debt says whether the telling began the run. A run a person or another agent began, in which the caller only said something, is refused in words; so is one that has ended, and a grandchild. No report comes of what was called back: the debt is gone from the journal before the run is stopped, so a restart in between tells nobody.
 
+**Allowed, it is done to its end.** A tell or a start takes as long as the other's copy of the folder; a program that gives up on the call meanwhile does not leave it half done. If the caller is stopped meanwhile, the other is stopped as soon as it begins.
+
 **Who waits hears that a person is waited for, and not for what.** "It asks to start Helper", "it wants to know something", once for each: never the command, the question or a way to answer. A person who is there answers most things within the five seconds, and then nobody needs to be told.
 
 **Alternatives.** T3 Code gives a parent its child's question to answer: one agent would speak as the person. A person's yes for each stop: the agent would wait to end what it no longer wants, on that person's account. Telling at once: every start of a program is asked about, and each `wait` would return for it.

@@ -242,8 +242,17 @@ class _TalkState extends State<Talk> {
     ];
     _drafts.done(q.question);
     if (said.isEmpty) return;
+    // Its words become a person's here: what hides in them is spelled out, as it was on the card.
+    final asks = [
+      for (final a in q.asks)
+        Ask(
+          a.id,
+          literal(a.text),
+          options: [for (final o in a.options) AskOption(o.id, literal(o.label))],
+        ),
+    ];
     widget.draft
-      ..add(saidOf(q.asks, said))
+      ..add(saidOf(asks, said))
       ..problem.value =
           'It no longer waits for this answer. What you chose is below, to be sent as a message.';
   }
@@ -255,7 +264,11 @@ class _TalkState extends State<Talk> {
       try {
         widget.draft.problem.value = null;
         await widget.store.reply(widget.session.id, q, said);
-        _drafts.done(q.question);
+        // Until the host says that its agent has it, what was chosen is kept: that one may have
+        // stopped waiting this moment.
+        final m = widget.session;
+        final open = m.questions.containsKey(q.question) || m.lapsed.contains(q);
+        if (!open) _drafts.done(q.question);
       } on Failed catch (e) {
         if (!mounted) return;
         if (e.code == 'not_found') return _keep(q);
