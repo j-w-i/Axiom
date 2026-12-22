@@ -973,7 +973,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                                         desk: _desk,
                                         inset: beside ? 0 : inset,
                                         needs: needsOf(s),
-                                        list: narrow ? side : null,
+                                        list: narrow
+                                            ? (close) => ListOver(_desk, child: side(close))
+                                            : null,
                                         onList: onList,
                                         onAnswer: _answer,
                                         onStart: () => _startIn(null),
@@ -1263,7 +1265,7 @@ class Where extends StatelessWidget {
               ),
               between(),
             ],
-            if (desk case final d? when d.naming == m.id)
+            if (desk case final d? when d.naming == m.id && d.lists == 0)
               Flexible(
                 flex: 3,
                 child: ConstrainedBox(

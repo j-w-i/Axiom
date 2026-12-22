@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:axiom/host/arranged.dart';
 import 'package:axiom/host/host_store.dart';
 import 'package:axiom/host/proto.dart';
@@ -39,6 +41,9 @@ class Hosted extends HostStore {
 
   /// Refuses the next one with this.
   String? no;
+
+  /// How long the host takes to answer.
+  Duration? slow;
 
   void add(
     String id,
@@ -86,6 +91,7 @@ class Hosted extends HostStore {
   @override
   Future<List<Before>> arrange(List<String> sessions, Json act) async {
     acts.add({'sessions': sessions, ...act});
+    if (slow case final d?) await Future<void>.delayed(d);
     if (no case final words?) {
       no = null;
       throw Failed(0, 'busy', words);
@@ -245,8 +251,8 @@ void main() {
       ..add('c', 'Write the guide', folder: '/me/docs', created: 2)
       ..add('p', 'Release 0.4', created: 1, arranged: const {'pinned': true, 'place': 'm'})
       ..add('q', 'Ideas', folder: '/me/docs', arranged: const {'pinned': true, 'place': 'c'})
-      ..add('z', 'Upgrade the SDK', arranged: {'snoozed_at': 2, 'snoozed_until': until})
       ..add('y', 'Benchmarks', arranged: const {'snoozed_at': 2})
+      ..add('z', 'Upgrade the SDK', arranged: {'snoozed_at': 2, 'snoozed_until': until})
       ..add('o', 'Old spike', arranged: const {'aside': 3})
       ..add('n', 'Newer spike', arranged: const {'aside': 9})
       ..show()
@@ -603,6 +609,81 @@ void main() {
     await t.tap(row('Token'), buttons: kSecondaryButton);
     await t.pumpAndSettle();
     expect(find.text('after 14 days'), findsOneWidget);
+    s.dispose();
+  });
+
+  testWidgets('the open one is named from the list of a narrow window', (t) async {
+    final s = some()..current = opened('c', 'Write the guide');
+    await window(t, s, size: const Size(760, 520));
+    await t.tap(find.bySemanticsLabel('Sessions'));
+    await t.pumpAndSettle();
+    final more = find.descendant(of: find.byType(SessionPanel), matching: find.byType(SessionMore));
+    await t.tap(more);
+    await t.pumpAndSettle();
+    await t.tap(find.bySemanticsLabel('Rename…'));
+    await t.pumpAndSettle();
+    expect(find.byType(NameField), findsOneWidget);
+    await t.enterText(find.byType(NameField), 'Guide');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pumpAndSettle();
+    expect(s.acts.single, {'title': 'Guide', 'session': 'c'});
+    s.dispose();
+  });
+
+  testWidgets('moved twice before the host has answered, it is two places on', (t) async {
+    final s = some();
+    for (final (i, id) in ['a', 'b', 'd'].indexed) {
+      s.rows[id]!.addAll({'pinned': true, 'place': '${i + 1}'});
+    }
+    s
+      ..show()
+      ..slow = const Duration(milliseconds: 40);
+    final said = <String?>[];
+    final d = Desk(s, say: said.add);
+    unawaited(d.move('a', 1));
+    unawaited(d.move('a', 1));
+    await t.pump(const Duration(milliseconds: 40));
+    await t.pump(const Duration(milliseconds: 40));
+    expect(sessionOrder(s).take(3), ['b', 'd', 'a']);
+    expect(said.nonNulls, isEmpty);
+    // And undone in one.
+    unawaited(d.undo());
+    await t.pump(const Duration(milliseconds: 40));
+    expect(sessionOrder(s).take(3), ['a', 'b', 'd']);
+    d.dispose();
+    s.dispose();
+  });
+
+  testWidgets('at 200 %, in the smallest window, nothing overflows', (t) async {
+    final s = some()..current = opened('c', 'Write the guide');
+    s.rows['a']!.addAll({'pinned': true, 'place': '1'});
+    s.rows['d']!.addAll({'snoozed_at': 1});
+    s
+      ..show()
+      ..needs = [waits('a', Need.failed)];
+    await mount(t, Shell(s), size: const Size(760, 520), textScale: 2);
+    await t.pump();
+    await t.tap(find.bySemanticsLabel('Sessions'));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    await snap(t, 'sessions-200-list');
+    await t.scrollUntilVisible(row('Queue'), 60, scrollable: find.byType(Scrollable).first);
+    await choose(t, 'Queue', 'Set aside');
+    expect(t.takeException(), isNull);
+    final undo = find.text('Undo'), key = find.ancestor(of: undo, matching: find.byType(AxButton));
+    expect(t.getSize(undo).height, lessThan(t.getSize(key).height), reason: 'the word is whole');
+    await t.scrollUntilVisible(
+      find.bySemanticsLabel('Snoozed, 1'),
+      60,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await t.tap(find.bySemanticsLabel('Snoozed, 1'));
+    await t.pumpAndSettle();
+    await t.scrollUntilVisible(row('Token'), 60, scrollable: find.byType(Scrollable).first);
+    await t.tap(row('Token'), buttons: kSecondaryButton);
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    await snap(t, 'sessions-200-menu');
     s.dispose();
   });
 

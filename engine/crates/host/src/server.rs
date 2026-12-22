@@ -1637,7 +1637,12 @@ async fn unseen(st: Arc<State>, session: SessionId, agent: AgentId) {
         return;
     }
     let Some(what) = came_to(&end) else { return };
-    if waits(&st, &session, &agent, what, now_ms()).await.is_ok() {
+    // Since it ended, and not since it is told: what was put off in between was put off with it.
+    let ended = match end.runs.last() {
+        Some(run) => st.store.ended(session.clone(), run.clone()).await.ok().flatten(),
+        None => None,
+    };
+    if waits(&st, &session, &agent, what, ended.unwrap_or_else(now_ms)).await.is_ok() {
         // It was spoken to this moment.
         if slot.busy().await && st.waiting.seen(&session, &agent) {
             let _ = st.store.drop_unseen(session, agent).await;

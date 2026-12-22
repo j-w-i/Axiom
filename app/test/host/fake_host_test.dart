@@ -34,6 +34,9 @@ class FakeHost {
 
   /// The answer to `import.bring`, for the ids that are asked for.
   Json Function(List<Object?> ids) onBring = (_) => {'result': <Object?>[]};
+
+  /// Of the next list, once it has been read and before it is sent.
+  void Function()? onListed;
   final asked = <String>[];
   Socket? last;
 
@@ -67,7 +70,10 @@ class FakeHost {
             out.forEach(say);
           case 'session.list':
             h.listed.add(m['params']);
-            say({'id': id, 'result': h.sessions});
+            final all = h.sessions, then = h.onListed;
+            h.onListed = null;
+            then?.call();
+            say({'id': id, 'result': all});
           case 'host.waiting':
             say({'id': id, 'result': h.needs});
           case 'account.limits':
@@ -288,6 +294,14 @@ void main() {
       expect(s.sessions.single.title, 'Made elsewhere');
       expect(s.sessions.single.arranged.pinned, isTrue);
       expect(h.listed.length - before, inInclusiveRange(1, 10));
+      // What changes while the list is on its way is not lost.
+      h.onListed = () {
+        h.sessions = const [];
+        h.last!.write('{"sessions":21}\n');
+      };
+      h.last!.write('{"sessions":20}\n');
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(s.sessions, isEmpty);
       s.dispose();
     });
   });
@@ -308,11 +322,18 @@ void main() {
       s.seen('x', 'a');
       await soon();
       expect(said(), 1);
+      // What it comes to after that is seen as anything is.
+      final now = DateTime.now().millisecondsSinceEpoch + 1000;
+      s.needs = [Waits('x', 'T', 'a', 'Ada', '', '', 'more', now, need: Need.finished)];
+      s.seen('x', 'a');
+      await soon();
+      expect(said(), 2);
+      s.needs = const [Waits('x', 'T', 'a', 'Ada', '', '', 'done', 7, need: Need.finished)];
       await s.open('y');
       await s.open('x');
       s.seen('x', 'a');
       await soon();
-      expect(said(), 2);
+      expect(said(), 3);
       s.dispose();
     });
   });

@@ -249,6 +249,28 @@ async fn many_changes_are_few_words() {
     assert_eq!(last, 41, "the last word is of the last change");
 }
 
+/// Whoever only looks at the list has a word for the beginning of a run and for its end, and by each
+/// the list is what it says.
+#[tokio::test]
+async fn a_run_is_told_when_it_begins_and_when_it_has_ended() {
+    let mut t = T::new().await;
+    let s = t.session("a").await;
+    let a = t.agent(&s, &acp(&[hear("go"), json!({"sleep": 700}), end(2)])).await;
+    let mut other = t.f.client().await;
+    t.prompt(&s, &a, "go").await;
+    for running in [true, false] {
+        loop {
+            told(&mut other).await;
+            if t.info(&s).await.running == running {
+                break;
+            }
+        }
+        if running {
+            t.answer(Answer::Once).await;
+        }
+    }
+}
+
 #[tokio::test]
 async fn what_somebody_else_changed_since_is_not_put_back() {
     let mut t = T::new().await;
@@ -372,6 +394,22 @@ async fn a_new_question_or_a_failure_wakes_it() {
     t.waits_for(Need::Failed).await;
     t.back(&s).await;
 }
+
+/// A person is told of a failure a little after it. That is no new one to who has put it off since.
+#[tokio::test]
+async fn what_had_failed_before_it_was_put_off_does_not_wake_it() {
+    let mut t = T::new().await;
+    let s = t.session("a").await;
+    let a = t.agent(&s, &acp(&[hear("go"), fails(2)])).await;
+    t.prompt(&s, &a, "go").await;
+    t.answer(Answer::Once).await;
+    quiet(&mut t.c).await;
+    t.arrange(&s, Arrange::Snooze { until: None }).await;
+    let w = t.waits_for(Need::Failed).await;
+    assert!(w.snoozed && w.at <= t.info(&s).await.arranged.snoozed_at.unwrap_or(0), "{w:?}");
+    t.stays(&s).await;
+}
+
 /// Off until it is said. What is old is set aside with why, but not what is at work, failed and was
 /// not seen, or is pinned; and what its person brings back stays back.
 #[tokio::test]

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart';
@@ -225,6 +226,13 @@ class Desk extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// How many lists are open in which its name is written, before it is where one is.
+  int lists = 0;
+
+  /// One after the other: a second press goes by what the first has made of the list.
+  Future<void> _turn = Future.value();
+  Future<void> _then(Future<void> Function() f) => _turn = _turn.then((_) => _gone ? null : f());
+
   Undone? undone;
   Timer? _until;
   bool _held = false, _gone = false;
@@ -249,6 +257,15 @@ class Desk extends ChangeNotifier {
 
   /// [words] for one session, and [many] for more, after their number.
   Future<void> _do(
+    List<String> ids,
+    Json act, {
+    required String kind,
+    required String words,
+    required String many,
+    required String not,
+  }) => _then(() => _does(ids, act, kind: kind, words: words, many: many, not: not));
+
+  Future<void> _does(
     List<String> ids,
     Json act, {
     required String kind,
@@ -283,7 +300,8 @@ class Desk extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> undo() async {
+  Future<void> undo() => _then(_undo);
+  Future<void> _undo() async {
     final u = undone;
     if (u == null) return;
     _forget();
@@ -337,25 +355,25 @@ class Desk extends ChangeNotifier {
   ];
 
   /// Up or down among the pinned; at an end it stays.
-  Future<void> move(String id, int by) async {
+  Future<void> move(String id, int by) => _then(() async {
     final all = pinned, i = all.indexOf(id);
     if (i < 0 || i + by < 0 || i + by >= all.length) return;
     await _put(all, id, i + by);
-  }
+  });
 
   /// Where [onto] stands, which makes room.
-  Future<void> drop(String id, String onto) async {
+  Future<void> drop(String id, String onto) => _then(() async {
     final all = pinned, to = all.indexOf(onto);
     if (id == onto || to < 0 || !all.contains(id)) return;
     await _put(all, id, to);
-  }
+  });
 
   Future<void> _put(List<String> all, String id, int to) {
     final others = [
       for (final x in all)
         if (x != id) x,
     ];
-    return _do(
+    return _does(
       [id],
       Arrange.place(to == 0 ? null : others[to - 1]),
       kind: 'move',
@@ -390,6 +408,33 @@ class Desk extends ChangeNotifier {
     _until?.cancel();
     super.dispose();
   }
+}
+
+/// A list over the page: while it is there, the open session's name is written in it alone.
+class ListOver extends StatefulWidget {
+  const ListOver(this.desk, {required this.child, super.key});
+  final Desk desk;
+  final Widget child;
+  @override
+  State<ListOver> createState() => _ListOverState();
+}
+
+class _ListOverState extends State<ListOver> {
+  late final Desk _desk = widget.desk;
+  @override
+  void initState() {
+    super.initState();
+    _desk.lists++;
+  }
+
+  @override
+  void dispose() {
+    _desk.lists--;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// Where a session's name is written, in its place. Enter keeps it, and so does going elsewhere;
@@ -835,7 +880,8 @@ class UndoLine extends StatelessWidget {
               AxButton(
                 label: 'Undo',
                 shortcut: Command.undo.keys,
-                size: 28,
+                // Its word is not cut, however large it is.
+                size: math.max(28, MediaQuery.textScalerOf(context).scale(13) * 1.5),
                 onPressed: () => unawaited(desk.undo()),
               ),
             ],
