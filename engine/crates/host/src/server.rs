@@ -1885,6 +1885,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             if execution.as_ref().is_some_and(|e| e.connection != setup.execution.connection) {
                 // What was said is kept with the account it was said on.
                 setup.resume = None;
+                setup.brought = None;
             }
             setup.execution = execution.unwrap_or(setup.execution);
             setup.access = access.unwrap_or(setup.access);
