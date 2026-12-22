@@ -382,13 +382,14 @@ impl Codex {
             let resets_at = n("/resetsAt");
             said.push(Limit { id: key, name, kind, used, resets_at, minutes, reached: None });
         }
-        // It says that a limit is reached, not which of the two windows it is.
+        // It says that a limit is reached, not which of the two windows it is. One whose share is said
+        // and is not all of it is not that one: what was paid for beside the plan may have run out.
         let hit = has(v, "/rateLimitReachedType");
         let full = |l: &Limit| l.used.is_some_and(|u| u >= 1.0);
         let one = said.iter().any(full);
         for mut l in said {
             l.reached = match (hit, l.used) {
-                (true, _) if full(&l) || !one => Some(true),
+                (true, None) if !one => Some(true),
                 (_, Some(_)) => Some(full(&l)),
                 _ => None,
             };

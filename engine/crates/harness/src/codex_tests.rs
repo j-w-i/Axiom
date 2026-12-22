@@ -631,6 +631,20 @@ fn a_limit_that_is_reached_is_why_it_failed() {
         json!({"rateLimitReachedType": "x", "secondary": {"windowDurationMins": 10080, "resetsAt": 20}}),
     ));
     assert_eq!(limits(&mut d), ["codex/secondary 'week' None Some(20) Some(true)"]);
+    // Something else has run out, as what was paid for beside the plan: neither window is full.
+    let mut d = at_work();
+    d.hear(update(json!({"rateLimitReachedType": "x",
+        "primary": {"usedPercent": 40, "windowDurationMins": 300, "resetsAt": 10},
+        "secondary": {"usedPercent": 30, "windowDurationMins": 10080, "resetsAt": 20}})));
+    assert_eq!(
+        limits(&mut d),
+        [
+            "codex/primary '5 hours' Some(0.4) Some(10) Some(false)",
+            "codex/secondary 'week' Some(0.3) Some(20) Some(false)",
+        ]
+    );
+    d.hear(failed(json!("usageLimitExceeded")));
+    assert_eq!(why(&mut d), Some(Stopped::Limit { window: None, resets_at: None }));
     for (info, want) in [
         (json!("unauthorized"), Stopped::SignedOut),
         (json!("rateLimitExceeded"), Stopped::Other),
