@@ -301,6 +301,7 @@ fn events(told: Told, setup: &Setup, mut from: BroughtIn, program: &str) -> Vec<
                     args: None,
                     args_cut: 0,
                     key: None,
+                    with: Vec::new(),
                 },
             ));
             all.push((at, Body::ItemEnded { item, outcome, text, result: None, result_cut: 0 }));

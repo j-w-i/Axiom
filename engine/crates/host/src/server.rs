@@ -24,7 +24,7 @@ use tokio::{
 use crate::{
     agents::{self, Agents, Apart, Finished, Holder, Setup, Spoken, Switch, Told},
     arranged::{self, Arranging, Now},
-    awake, catalogue, changes,
+    attachments, awake, catalogue, changes,
     connections::{Connections, MemoryVault, Vault},
     copies,
     faults::{Access, Faults},
@@ -185,6 +185,7 @@ pub(crate) struct State {
     schedules: Arc<Schedules>,
     pub(crate) links: crate::links::Links,
     awake: awake::Keeper,
+    attachments: Arc<crate::attachments::Attachments>,
     #[cfg(unix)]
     terminals: crate::terminals::Terminals,
 }
@@ -407,6 +408,7 @@ impl Host {
             open: watch::Sender::new((String::new(), None)),
             folders: crate::folders::Folders::open(&p.data.join("folders.json"))?,
             awake: awake::Keeper::open(&p.data.join("awake.json"), cfg.awake.clone())?,
+            attachments: Arc::new(crate::attachments::Attachments::open(&p.data)?),
             texts: Arc::new(Texts::open(&p.data.join("texts.json"))?),
             schedules: Arc::new(Schedules::open(
                 &p.data.join("schedules.json"),
@@ -1237,6 +1239,7 @@ fn slow(c: &Call) -> bool {
             | Call::CopyBack { .. }
             | Call::CopyRenew { .. }
             | Call::CopyRemove { .. }
+            | Call::AttachRead { .. }
             // It waits for what is being told.
             | Call::PromptTake { .. }
             | Call::ConnectionAdd { .. }
@@ -1395,7 +1398,7 @@ async fn prompt(
     st: &Arc<State>,
     session: SessionId,
     agent: AgentId,
-    text: String,
+    (text, with): (String, Vec<Attached>),
     key: Option<String>,
     when: Moment,
     told: Option<Told>,
@@ -1454,12 +1457,8 @@ async fn prompt(
             // What it does once it has it is at the asking of those who told it (SI-23).
             let chain = told.map(|t| t.chain.into_iter().chain([agent.clone()]).collect());
             let saying = slot.saying.lock().await;
-            said(
-                st,
-                &session,
-                said::said(&item, &ear.run, &agent, show, &by, key.as_deref(), after),
-            )
-            .await?;
+            let say = said::said(&item, &ear.run, &agent, show, &by, key.as_deref(), after);
+            said(st, &session, said::carrying(say, with)).await?;
             st.store
                 .put_pending(session, agent, item.clone(), text.clone())
                 .await
@@ -1488,7 +1487,7 @@ async fn prompt(
         slot.wakes.store(0, Relaxed);
     }
     let chain = told.map(|t| t.chain).unwrap_or_default();
-    let word = Word { text, item: None, shown, chain: None, key: key.clone(), after: false };
+    let word = Word { text, item: None, shown, chain: None, key: key.clone(), after: false, with };
     let run = start(st, session, agent, turnstile, Opening::Said { word, key, chain }).await?;
     if by_person {
         // It runs by now, so that nobody sets it aside after this.
@@ -1947,7 +1946,9 @@ impl Switch for State {
     ) -> Pin<Box<dyn Future<Output = Result<agents::Took, WireError>> + Send>> {
         Box::pin(async move {
             let text = said::from_agent(&told.by, &told.text);
-            let v = prompt(&self, session, agent, text, None, Moment::Now, Some(told)).await?;
+            let v =
+                prompt(&self, session, agent, (text, Vec::new()), None, Moment::Now, Some(told))
+                    .await?;
             Ok(agents::Took {
                 run: RunId(v["run"].as_str().unwrap_or_default().to_owned()),
                 item: v["item"].as_str().map(|i| ItemId(i.to_owned())),
@@ -1962,7 +1963,9 @@ impl Switch for State {
         key: String,
     ) -> Pin<Box<dyn Future<Output = Result<(), WireError>> + Send>> {
         Box::pin(async move {
-            prompt(&self, session, agent, text, Some(key), Moment::Now, None).await.map(drop)
+            prompt(&self, session, agent, (text, Vec::new()), Some(key), Moment::Now, None)
+                .await
+                .map(drop)
         })
     }
     fn on(&self, run: &RunId) -> bool {
@@ -2022,7 +2025,8 @@ impl schedules::Begins for State {
                 let slot = self.agents.slot(&session, &agent);
                 let last = slot.last.subscribe();
                 let (s, a) = (session.clone(), agent.clone());
-                let v = prompt(&self, s, a, what.text, None, Moment::Now, None).await?;
+                let v =
+                    prompt(&self, s, a, (what.text, Vec::new()), None, Moment::Now, None).await?;
                 Ok((agent, slot, last, RunId(v["run"].as_str().unwrap_or_default().to_owned())))
             };
             let (agent, slot, mut last, run) = match begun.await {
@@ -2406,15 +2410,31 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             st.open.send_replace((path, filled));
             Ok(said)
         }
-        Call::Prompt { session, agent, text, key, when } => {
+        Call::Prompt { session, agent, text, key, when, with } => {
             if key.as_ref().is_some_and(|k| k.len() > KEY) {
                 return Err(agents::bad("a prompt's name has at most 100 bytes"));
             }
-            if text.trim().is_empty() || limits::text_len(&text) > limits::TEXT {
+            if !with.is_empty() {
+                // Nothing is put anywhere for an agent that is not there, or with words that are
+                // refused.
+                setup(st, &session, &agent).await?;
+                if limits::text_len(&text) > limits::TEXT {
+                    return Err(agents::bad("what is said has between 1 byte and 1 MiB"));
+                }
+            }
+            let said =
+                attachments::given(&st.attachments, &st.agents, (&session, &agent), text, with)
+                    .await?;
+            if said.0.trim().is_empty() || limits::text_len(&said.0) > limits::TEXT {
                 return Err(agents::bad("what is said has between 1 byte and 1 MiB"));
             }
-            prompt(st, session, agent, text, key, when.unwrap_or_default(), None).await
+            prompt(st, session, agent, said, key, when.unwrap_or_default(), None).await
         }
+        c @ (Call::AttachBegin { .. }
+        | Call::AttachPart { .. }
+        | Call::AttachEnd { .. }
+        | Call::AttachDrop { .. }
+        | Call::AttachRead { .. }) => attachments::handle(&st.attachments, c).await,
         Call::PromptTake { session, agent, item } => take(st, session, agent, item).await,
         Call::PromptNow { session, agent, item } => now(st, session, agent, item).await,
         Call::Answer { session, request, answer, digest, words } => {
@@ -2427,7 +2447,7 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
                 && st.agents.slot(&session, &agent).has_program().await
             {
                 let text = format!("I said no to what you asked for: {words}");
-                prompt(st, session, agent, text, None, Moment::Now, None).await?;
+                prompt(st, session, agent, (text, Vec::new()), None, Moment::Now, None).await?;
             }
             Ok(json!({}))
         }
@@ -2885,6 +2905,7 @@ mod tests {
             args: None,
             args_cut: 0,
             key: None,
+            with: Vec::new(),
         })
     }
 

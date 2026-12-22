@@ -121,6 +121,31 @@ void main() {
     expect([waits.snoozed, waits.need, waits.session], [true, Need.asks, 's_3']);
   });
 
+  test('what a person gave with a message arrives', () {
+    final all = Attached.all(answer(80));
+    expect(
+      [for (final a in all) (a.id, a.name, a.kind, a.bytes, a.width, a.height)],
+      [
+        ('at_1', 'a shot.png', AttachedKind.image, 34000, 1200, 800),
+        ('at_2', 'log.txt', AttachedKind.text, 8, null, null),
+      ],
+    );
+    expect(answer(81), {'data': 'YWI=', 'end': true});
+    final with_ = [
+      for (final m in messages.whereType<Events>())
+        for (final e in m.events)
+          if (e.body case ItemStarted(:final attached) when attached.isNotEmpty) attached.single,
+    ];
+    expect((with_.single.name, with_.single.kind), ('x.bin', AttachedKind.file));
+    // As the host writes it (attachments.rs), and as a person may.
+    const note =
+        '(From Axiom: attached by the person, as files you can read:\n/s/1-a.png (a picture))';
+    expect(Attached.wordsOf('Look\n\n$note'), 'Look');
+    expect(Attached.wordsOf(note), '');
+    expect(Attached.wordsOf('No $note\n\n$note'), 'No $note');
+    expect(Attached.wordsOf('Look'), 'Look');
+  });
+
   test('every field arrives', () {
     final b = {for (final e in (messages[0] as Events).events) e.body.runtimeType: e.body};
     final added = b[AgentAdded]! as AgentAdded;

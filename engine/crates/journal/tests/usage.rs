@@ -262,7 +262,8 @@ fn a_damaged_journal_of_before_still_opens() {
     let c = rusqlite::Connection::open(&p).unwrap();
     c.execute_batch(
         "drop table usage; drop table usage_run; drop table usage_total;
-         drop table usage_brought; pragma user_version=6;",
+         drop table usage_brought; drop table said; drop table said_fts;
+             drop table said_left; drop table gone; pragma user_version=6;",
     )
     .unwrap();
     drop(c);
@@ -330,7 +331,8 @@ proptest! {
         let c = rusqlite::Connection::open(t.path()).unwrap();
         c.execute_batch(
             "drop table usage; drop table usage_run; drop table usage_total;
-             drop table usage_brought; pragma user_version=6;",
+             drop table usage_brought; drop table said; drop table said_fts;
+             drop table said_left; drop table gone; pragma user_version=6;",
         ).unwrap();
         drop(c);
         let J { dir, j, .. } = t;

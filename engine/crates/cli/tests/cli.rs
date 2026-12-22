@@ -367,6 +367,7 @@ mod scripted {
                 text: "hello".into(),
                 key: None,
                 when: None,
+                with: Vec::new(),
             })
             .await
             .unwrap();

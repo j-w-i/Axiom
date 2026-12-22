@@ -19,6 +19,7 @@ fn talk(j: &mut Journal, s: &SessionId, words: &str) {
             args: None,
             args_cut: 0,
             key: None,
+            with: Vec::new(),
         },
         Body::ItemDelta { item: item.clone(), text: words.into() },
         Body::ItemEnded {

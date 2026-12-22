@@ -47,6 +47,10 @@ vt100 = "0.18"
 # the crate in the tree anyway. MIT or Apache-2.0.
 url = "2"
 
+# What a person attaches comes over the wire in base64 (decision 0038); the crate is in the tree
+# already (rustls, axiom-browser). MIT or Apache-2.0.
+base64 = "0.23"
+
 # One constant (O_NONBLOCK); tokio and getrandom have the crate in the tree anyway.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

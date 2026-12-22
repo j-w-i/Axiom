@@ -12,6 +12,7 @@ import '../host/search.dart';
 import '../host/schedule.dart';
 import '../host/session_model.dart';
 import '../patterns/agent_bar.dart';
+import '../patterns/attached.dart';
 import '../patterns/beside.dart';
 import '../patterns/context_gauge.dart';
 import '../patterns/model_name.dart';
@@ -33,6 +34,7 @@ import '../ui/surface.dart';
 import '../ui/tokens.dart';
 import '../ui/zoom.dart';
 import 'allowed.dart';
+import 'attach.dart';
 import 'awake.dart';
 import 'diagnostics.dart';
 import 'bring.dart';
@@ -671,10 +673,33 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   String? _over;
   void _held(String? folder) => mounted ? setState(() => _over = folder) : null;
 
+  /// Where a file that is dropped now would go; null: nothing is being written that could take it.
+  Enclosures? _enclosures() {
+    if (widget.store.phase != HostPhase.connected) return null;
+    final m = widget.store.current;
+    switch (_view) {
+      case _View.start:
+        return _start.enclosed;
+      case _View.agent:
+        return _more?.into == m?.id ? _more?.enclosed : null;
+      case _View.work:
+        final a = m?.agents[_agent] ?? m?.agents.values.firstOrNull;
+        if (m == null) return _start.enclosed;
+        return a == null || a.access == null || a.loop ? null : _drafts.of(m.id, a.id).enclosed;
+      case _:
+        return null;
+    }
+  }
+
   int _drops = 0;
   Future<void> _dropped(List<String> paths) async {
     final n = ++_drops;
     _held(null);
+    if (_enclosures() case final to? when paths.isNotEmpty) {
+      final files = await filesOf(paths);
+      if (!mounted || n != _drops) return;
+      if (files.isNotEmpty) return to.files(widget.store, files);
+    }
     final d = await whatWasDropped(paths);
     // Another has been dropped meanwhile.
     if (!mounted || n != _drops) return;
@@ -2127,24 +2152,29 @@ class _Display extends StatelessWidget {
                             look.showBrowser(agent);
                           }
                         : null,
-                    child: FindHere(
-                      a,
-                      builder: (view) => TranscriptView(
+                    child: AttachedScope(
+                      read: store.attached,
+                      child: FindHere(
                         a,
-                        key: view,
-                        takes: true,
-                        onQuote: acts && !a.loop ? (q) => drafts.of(session.id, a.id).add(q) : null,
-                        after: acts ? GoesOn(store, session.id, a, live: !stale) : null,
-                        foot: acts && !a.loop
-                            ? WaitingRows(
-                                store,
-                                session.id,
-                                a,
-                                draft: drafts.of(session.id, a.id),
-                                live: !stale,
-                                key: ValueKey(('waits', session.id, a.id)),
-                              )
-                            : null,
+                        builder: (view) => TranscriptView(
+                          a,
+                          key: view,
+                          takes: true,
+                          onQuote: acts && !a.loop
+                              ? (q) => drafts.of(session.id, a.id).add(q)
+                              : null,
+                          after: acts ? GoesOn(store, session.id, a, live: !stale) : null,
+                          foot: acts && !a.loop
+                              ? WaitingRows(
+                                  store,
+                                  session.id,
+                                  a,
+                                  draft: drafts.of(session.id, a.id),
+                                  live: !stale,
+                                  key: ValueKey(('waits', session.id, a.id)),
+                                )
+                              : null,
+                        ),
                       ),
                     ),
                   ),

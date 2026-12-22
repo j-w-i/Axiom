@@ -1312,6 +1312,7 @@ mod tests {
             args: None,
             args_cut: 0,
             key: None,
+            with: Vec::new(),
         };
         vec![
             (Body::SessionTitled { title: "t".into(), person: false }, Intent),

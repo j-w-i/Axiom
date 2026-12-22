@@ -19,11 +19,13 @@ import '../ui/overlay.dart';
 import '../ui/prefs.dart';
 import '../ui/status.dart';
 import '../ui/tokens.dart';
+import 'attach.dart';
 import 'bring.dart';
 import 'drafts.dart';
 import 'remarks.dart';
 import 'model_picker.dart';
 import 'offers.dart';
+import 'outside.dart';
 import 'plans.dart';
 import 'start.dart';
 import 'waiting.dart';
@@ -139,8 +141,8 @@ class _TalkState extends State<Talk> {
   Future<bool> _say(String text, {bool after = false}) {
     final d = widget.draft, s = widget.store;
     final session = widget.session.id, agent = widget.agent.id;
-    final with_ = d.remarks.said;
-    if (with_.isEmpty) {
+    final with_ = d.remarks.said, files = d.enclosed.all;
+    if (with_.isEmpty && files.isEmpty) {
       return _do(() async {
         await s.prompt(session, agent, text, key: d.keyFor(text), after: after);
         d.heard();
@@ -149,18 +151,24 @@ class _TalkState extends State<Talk> {
     final words = {for (final r in with_) r: r.words.text};
     final all = [if (text.isNotEmpty) text, for (final r in with_) r.text].join('\n\n');
     return _do(() async {
-      await s.prompt(
-        session,
-        agent,
-        all,
-        key: d.keyFor(all, box: text),
-        after: after,
-      );
+      final names = await d.enclosed.names(files);
+      final key = d.keyFor(all, box: text, with_: names);
+      await (names.isEmpty
+          ? s.prompt(session, agent, all, key: key, after: after)
+          : s.promptWith(session, agent, all, names, key: key, after: after));
       d.heard();
+      d.enclosed.sent(files);
       // Only what was said goes: more may have been written since.
       if (d.text.text.trim() == text) d.text.clear();
       d.remarks.removeAll(with_.where((r) => r.words.text == words[r]));
     }, failed: d.back);
+  }
+
+  Future<void> _attach() async {
+    final d = widget.draft, paths = await chooseFiles();
+    if (!mounted) return;
+    d.enclosed.files(widget.store, paths);
+    d.focus.requestFocus();
   }
 
   /// Brings back what was said last and not heard, to be changed.
@@ -170,6 +178,7 @@ class _TalkState extends State<Talk> {
         writeAgain(
           widget.draft,
           await widget.store.takeBack(widget.session.id, widget.agent.id, w.item.id),
+          w.item,
         );
       } on Failed catch (e) {
         if (e.code != 'heard') rethrow;
@@ -374,7 +383,11 @@ class _TalkState extends State<Talk> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([widget.draft.problem, widget.draft.remarks]),
+    listenable: Listenable.merge([
+      widget.draft.problem,
+      widget.draft.remarks,
+      widget.draft.enclosed,
+    ]),
     builder: (context, _) => _build(context, widget.draft.problem.value),
   );
 
@@ -416,6 +429,7 @@ class _TalkState extends State<Talk> {
       if (q.agent != a.id || !(_drafts.asked(q.question)?.begun ?? false)) continue;
       WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? _keep(q) : null);
     }
+    final d = widget.draft, plain = d.remarks.said.isEmpty && d.enclosed.isEmpty;
     final works = atWork(a);
     // Where there is no choice, none is offered.
     final chooses = works && a.hears != Hears.after;
@@ -560,10 +574,19 @@ class _TalkState extends State<Talk> {
               action: after || works && !chooses ? 'Queue' : 'Send',
               enabled: widget.live && !a.loop,
               onStop: widget.onStop,
-              header: widget.draft.remarks.said.isEmpty
+              header: plain
                   ? null
-                  : RemarksKey(widget.draft.remarks, onReview: widget.onReview),
-              ready: widget.draft.remarks.said.isEmpty ? null : true,
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (d.remarks.said.isNotEmpty)
+                          RemarksKey(d.remarks, onReview: widget.onReview),
+                        EnclosedRow(d.enclosed, s, onInline: d.add, onEmpty: d.focus.requestFocus),
+                      ],
+                    ),
+              ready: plain ? null : true,
+              onAttach: !widget.live || a.loop ? null : () => unawaited(_attach()),
+              onLong: !widget.live || a.loop ? null : (text) => d.enclosed.pasted(s, text),
               stops: switch (widget.session.begunBy(a)) {
                 [] => null,
                 [final b] => oneLine(literal(b.name), 24),

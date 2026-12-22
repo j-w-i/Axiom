@@ -80,7 +80,14 @@ impl T {
     /// Says something, allows whatever is asked, and gives what came of it, to the end of the run.
     async fn run(&mut self, a: &AgentId, text: &str) -> Vec<Body> {
         let (session, agent) = (self.s.clone(), a.clone());
-        let call = Call::Prompt { session, agent, text: text.into(), key: None, when: None };
+        let call = Call::Prompt {
+            session,
+            agent,
+            text: text.into(),
+            key: None,
+            when: None,
+            with: Vec::new(),
+        };
         self.c.call(call).await.unwrap();
         let mut all = Vec::new();
         loop {

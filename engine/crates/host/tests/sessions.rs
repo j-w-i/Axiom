@@ -95,7 +95,14 @@ impl T {
     pub async fn prompt(&mut self, s: &SessionId, a: &AgentId, text: &str) {
         let (session, agent) = (s.clone(), a.clone());
         self.c
-            .call(Call::Prompt { session, agent, text: text.into(), key: None, when: None })
+            .call(Call::Prompt {
+                session,
+                agent,
+                text: text.into(),
+                key: None,
+                when: None,
+                with: Vec::new(),
+            })
             .await
             .unwrap();
     }

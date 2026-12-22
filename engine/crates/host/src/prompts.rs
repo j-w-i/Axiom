@@ -11,8 +11,9 @@ use crate::{agents::Slot, said::FROM_AGENT, store::Store};
 
 /// Of a session's last events, those that are looked through.
 const AMONG: u32 = 20_000;
-/// Bytes of the longest event in which a prompt says its name.
-const BEGINS: u32 = 4096;
+/// Bytes of the longest event in which a prompt says its name: with as much as can go with it, each
+/// name escaped.
+const BEGINS: u32 = 16 * 1024;
 
 /// What has become of something that was said.
 enum Fate {

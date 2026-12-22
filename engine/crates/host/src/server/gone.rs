@@ -170,6 +170,10 @@ async fn only(st: &Arc<State>, session: &SessionId) -> Result<Vec<OnlyIn>, WireE
 async fn clean(st: &Arc<State>, session: SessionId, of: Vec<AgentId>) {
     let r = async {
         st.agents.erase(&session, of).await?;
+        let (a, s) = (st.attachments.clone(), session.clone());
+        tokio::task::spawn_blocking(move || a.forget(&s))
+            .await
+            .map_err(|e| internal(e.to_string()))??;
         for _ in 0..TIMES {
             if st.store.settle().await.map_err(|e| internal(e.to_string()))? {
                 let done = st.store.cleaned(session.clone()).await;

@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
@@ -1148,6 +1151,71 @@ class HostStore extends ChangeNotifier {
     'key': ?key,
     if (after) 'when': 'after',
     // A copy of the folder may have to be made first.
+  }, _long);
+
+  /// Sends something up, to go with what is said ([promptWith]). [read] gives its next bytes, at most
+  /// so many. [wanted]: asked before each part; with a no it is given up, and nothing of it stays.
+  Future<Attached?> attach(
+    String name,
+    int bytes,
+    Future<Uint8List> Function(int most) read, {
+    required bool Function() wanted,
+  }) async {
+    final link = _live;
+    final r = await link.call('attach.begin', {'name': name, 'bytes': bytes});
+    final id = (r! as Json)['attachment']! as String;
+    try {
+      for (var at = 0; at < bytes;) {
+        final b = await read(min(Attached.part, bytes - at));
+        if (b.isEmpty) throw const Failed(0, 'bad_request', 'It changed while it was read.');
+        if (!wanted()) {
+          unawaited(unattach(id));
+          return null;
+        }
+        await link.call('attach.part', {'attachment': id, 'at': at, 'data': base64Encode(b)});
+        at += b.length;
+      }
+      return Attached.decode((await link.call('attach.end', {'attachment': id}))! as Json);
+    } on Object {
+      unawaited(unattach(id));
+      rethrow;
+    }
+  }
+
+  /// It is not to be said after all. If nobody hears this, the host forgets it by itself.
+  Future<void> unattach(String id) async {
+    try {
+      await _live.call('attach.drop', {'attachment': id});
+    } on Object {
+      return;
+    }
+  }
+
+  /// The bytes of what was attached, to be shown.
+  Future<Uint8List> attached(String id) async {
+    final all = BytesBuilder(copy: false);
+    while (true) {
+      final r = await _live.call('attach.read', {'attachment': id, 'at': all.length}) as Json;
+      all.add(base64Decode(r['data']! as String));
+      if (r['end'] == true) return all.takeBytes();
+    }
+  }
+
+  /// As [prompt], with what was sent up before, by name; then the words may be none.
+  Future<void> promptWith(
+    String session,
+    String agent,
+    String text,
+    List<String> attached, {
+    String? key,
+    bool after = false,
+  }) => _live.call('agent.prompt', {
+    'session': session,
+    'agent': agent,
+    'text': text,
+    'key': ?key,
+    if (after) 'when': 'after',
+    'with': attached,
   }, _long);
 
   /// Takes back what waits to be heard: the words. Fails if the agent has heard them.

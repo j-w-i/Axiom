@@ -7,6 +7,7 @@
 
 mod agents;
 mod arranged;
+mod attachments;
 pub mod awake;
 mod catalogue;
 mod changes;

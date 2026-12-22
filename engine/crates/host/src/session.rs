@@ -510,6 +510,7 @@ mod tests {
             args: None,
             args_cut: 0,
             key: None,
+            with: Vec::new(),
         })
     }
     fn text(i: &str, t: impl Into<String>) -> Say {
