@@ -685,7 +685,12 @@ fn plain_line(s: &str, what: &str) -> Result<(), WireError> {
 /// A file as it is now, by the same digest as copies have: absent if there is none.
 fn digest_now(root: &Place, path: &str) -> Result<Option<String>, WireError> {
     let at = crate::files::below(root, path)?;
-    let spot = fs::find(std::slice::from_ref(root), &at).map_err(|e| bad(e.to_string()))?;
+    let spot = match fs::find(std::slice::from_ref(root), &at) {
+        Ok(s) => s,
+        // Its folder has gone with it.
+        Err(fs::FsError::Missing(_)) => return Ok(None),
+        Err(e) => return Err(bad(e.to_string())),
+    };
     if spot.place != at {
         return Err(bad(format!("{path} leads elsewhere")));
     }
@@ -754,12 +759,18 @@ pub async fn commit(
     } else if !onto_default && default_branch(&git).await?.is_some_and(|d| d == on) {
         return Err(bad(format!("{on} is the repository's own branch: say so, or name a new one")));
     }
-    // What git does not know yet is told to it first.
-    let tracked = tracked(&git.site).await?;
-    let fresh: Vec<&str> =
-        paths.iter().map(String::as_str).filter(|p| !tracked.iter().any(|t| t == p)).collect();
+    // What git does not know yet is told to it first. What is gone, and is not known any more
+    // (`git rm`), needs no telling.
+    let tracked: std::collections::HashSet<String> =
+        tracked(&git.site).await?.into_iter().collect();
+    let fresh: Vec<&str> = files
+        .iter()
+        .filter(|f| f.digest.is_some() && !tracked.contains(&f.path))
+        .map(|f| f.path.as_str())
+        .collect();
     if !fresh.is_empty() {
-        let mut args = vec!["add", "--"];
+        // Names as they are, never patterns of git's.
+        let mut args = vec!["--literal-pathspecs", "add", "--"];
         args.extend(fresh.iter().copied());
         let added = git.act(&args, Writes::Git, None).await?;
         if !added.ok {
@@ -767,8 +778,8 @@ pub async fn commit(
         }
     }
     let (n, e) = (format!("user.name={}", who.name), format!("user.email={}", who.email));
-    let mut args =
-        vec!["-c", &n, "-c", &e, "commit", "--only", "--no-verify", "-q", "-F", "-", "--"];
+    let mut args = vec!["--literal-pathspecs", "-c", &n, "-c", &e, "commit", "--only"];
+    args.extend(["--no-verify", "-q", "-F", "-", "--"]);
     args.extend(paths.iter().map(String::as_str));
     let done = git.act(&args, Writes::Git, Some(message.as_bytes())).await?;
     if !done.ok {

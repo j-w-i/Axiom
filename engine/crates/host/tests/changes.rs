@@ -452,3 +452,71 @@ async fn a_remote_that_is_a_folder_is_not_talked_to_and_its_hooks_do_not_run() {
     let v = c.call(Call::Audit { after: 0, limit: 100 }).await.unwrap();
     assert!(!v.to_string().contains("push main"), "{v}");
 }
+
+fn commit(s: &SessionId, files: Vec<CopySeen>, branch: Option<&str>) -> Call {
+    Call::GitCommit {
+        session: s.clone(),
+        repository: None,
+        files,
+        message: "Next".into(),
+        branch: branch.map(String::from),
+        onto_default: true,
+        author: Some(Author { name: "Ada".into(), email: "ada@example.com".into() }),
+    }
+}
+/// All that is shown as changed, to be committed as it was shown.
+fn all_of(c: &Changes) -> Vec<CopySeen> {
+    let seen = |f: &Changed| CopySeen {
+        path: f.path.clone(),
+        digest: f.digest.clone(),
+        run: false,
+        there: None,
+    };
+    c.files.iter().map(seen).collect()
+}
+
+#[tokio::test]
+async fn what_was_removed_is_committed_also_with_its_folder_or_by_git() {
+    let f = fixture();
+    let (mut c, s) = start(&f).await;
+    let w = f.dir.path().join("w");
+    git(&w, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(w.join("old/deep")).unwrap();
+    for p in ["old/deep/a.txt", "old/b.txt", "by-git.txt", "before.txt", "stays.txt"] {
+        std::fs::write(w.join(p), format!("{p}\n")).unwrap();
+    }
+    git(&w, &["add", "-A"]);
+    git(&w, &["commit", "-q", "-m", "first"]);
+    std::fs::remove_dir_all(w.join("old")).unwrap();
+    git(&w, &["rm", "-q", "by-git.txt"]);
+    git(&w, &["mv", "before.txt", "after.txt"]);
+    let all = changes(&mut c, &s).await;
+    assert_eq!(all.files.len(), 5, "{:?}", all.files);
+    let done = c.call(commit(&s, all_of(&all), None)).await.unwrap();
+    assert_eq!(done["commit"]["subject"], "Next");
+    assert_eq!(out(&w, &["status", "--porcelain"]), "");
+    assert_eq!(out(&w, &["ls-files"]), "after.txt\nstays.txt");
+}
+
+#[tokio::test]
+async fn a_name_is_never_a_pattern() {
+    let f = fixture();
+    let (mut c, s) = start(&f).await;
+    let w = f.dir.path().join("w");
+    git(&w, &["init", "-q", "-b", "main"]);
+    std::fs::write(w.join("a.txt"), "one\n").unwrap();
+    git(&w, &["add", "-A"]);
+    git(&w, &["commit", "-q", "-m", "first"]);
+    std::fs::write(w.join("a.txt"), "two\n").unwrap();
+    std::fs::write(w.join("*.txt"), "star\n").unwrap();
+    std::fs::write(w.join(":odd"), "colon\n").unwrap();
+    let mut all = all_of(&changes(&mut c, &s).await);
+    all.retain(|f| f.path != "a.txt");
+    assert_eq!(all.len(), 2);
+    c.call(commit(&s, all, None)).await.unwrap();
+    // What was not chosen is neither committed nor staged.
+    assert_eq!(out(&w, &["status", "--porcelain"]), "M a.txt");
+    assert_eq!(out(&w, &["diff", "--cached", "--name-only"]), "");
+    let one = out(&w, &["show", "--name-only", "--format="]);
+    assert_eq!(one, "*.txt\n:odd");
+}
