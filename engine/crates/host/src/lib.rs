@@ -30,6 +30,7 @@ mod said;
 mod server;
 mod session;
 pub mod signal;
+mod standing;
 mod store;
 #[cfg(unix)]
 mod terminals;

@@ -33,6 +33,7 @@ use crate::{
     programs::{How, Programs, Said},
     said::{Deed, Ended, Refused, Say, Word},
     session::{self, Session},
+    standing::Standing,
     store::Store,
 };
 
@@ -133,6 +134,8 @@ pub struct Slot {
     pub wakes: AtomicU32,
     /// Who it waits for now.
     pub waits: Mutex<Vec<AgentId>>,
+    /// What its session was last told of it.
+    pub standing: Standing,
     /// Of a delegated agent: what it said last in this run.
     pub said: Mutex<String>,
     /// Of a delegated agent: its program, if it runs.

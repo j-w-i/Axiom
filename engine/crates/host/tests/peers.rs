@@ -1174,3 +1174,71 @@ async fn who_stops_an_agent_leaves_what_a_person_gave_another() {
     let said = "Lead was stopped before this was heard: Also this.";
     assert!(t.log.iter().any(|b| matches!(b, Body::ItemEnded { text, .. } if text == said)));
 }
+
+/// The state an agent was last said to be in.
+fn last_state(log: &[Body], a: &A) -> Option<AgentState> {
+    log.iter().rev().find_map(|b| match b {
+        Body::AgentState { agent, state } if *agent == a.id => Some(*state),
+        _ => None,
+    })
+}
+
+/// A program stays up after its turn, with its key. Outside a run nobody asked it for anything: it
+/// gives nobody work, and nobody is asked about it.
+#[tokio::test]
+async fn outside_a_run_nobody_is_told_anything() {
+    let mut t = T::new().await;
+    let start = json!({"do": "start", "name": "Helper", "text": "x"});
+    let lead = t
+        .agent(
+            "Lead",
+            &acp(&[
+                hear("go"),
+                done(),
+                sleep(300),
+                tell("Looker", "x"),
+                uses(start),
+                uses(json!({"do": "list"})),
+            ]),
+        )
+        .await;
+    let looker = t.agent("Looker", &acp(&turn(&[words("x")]))).await;
+    let run = t.prompt(&lead, "go").await;
+    assert_eq!(t.end_of(&run).await, Outcome::Completed);
+    for _ in 0..200 {
+        if lead.used().len() == 3 {
+            break;
+        }
+        t.hear_for(Duration::from_millis(50)).await;
+    }
+    let used = lead.used();
+    assert_eq!(used.len(), 3, "{used:?}");
+    for (said, ok) in &used[..2] {
+        assert!(!ok && said.contains("you are in no turn"), "{said}");
+    }
+    assert!(used[2].1, "to look is allowed: {used:?}");
+    assert!(!looker.started());
+    assert_eq!(added(&t.log).len(), 2);
+    assert_eq!(last_state(&t.log, &lead), Some(AgentState::Done));
+}
+
+/// Stopped while a person is asked about what it wants: the question goes, and it is not shown as at
+/// work again.
+#[tokio::test]
+async fn one_that_is_stopped_while_it_asks_stays_stopped() {
+    let mut t = T::new().await;
+    let lead = t.agent("Lead", &acp(&[hear("go"), tell("Looker", "x")])).await;
+    t.agent("Looker", &acp(&turn(&[words("x")]))).await;
+    let run = t.prompt(&lead, "go").await;
+    t.yes = false;
+    let start = t.question().await;
+    t.answer(start.0, Answer::Once, start.1).await;
+    let (asked, _, subject, _) = t.question().await;
+    assert_eq!(subject, "Looker: x");
+    t.c.call(Call::Cancel { session: t.s.clone(), run: run.clone() }).await.unwrap();
+    assert_eq!(t.end_of(&run).await, Outcome::Cancelled);
+    t.hear_for(Duration::from_millis(1500)).await;
+    let closed = |b: &Body| matches!(b, Body::RequestClosed { request, .. } if *request == asked);
+    assert!(t.log.iter().any(closed));
+    assert_eq!(last_state(&t.log, &lead), Some(AgentState::Paused));
+}

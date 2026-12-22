@@ -254,9 +254,11 @@ impl Worker {
         before: Vec<Say>,
         prompt: Option<Word>,
     ) -> Result<(), Refused> {
+        self.slot.standing.begins().await;
         self.floor.say(begun(&self.floor, run)).await?;
         let Err(r) = self.opening(run, before, prompt).await else { return Ok(()) };
         let error = Some(r.to_string());
+        self.slot.standing.ends().await;
         let _ = self.floor.say(ended(&self.floor, run, Outcome::Failed, error)).await;
         Err(r)
     }
@@ -290,8 +292,12 @@ impl Worker {
             Ok(e) => return e,
             Err(Halt::Cancelled) => (Outcome::Cancelled, None),
             Err(Halt::Failed(why)) => (Outcome::Failed, Some(why)),
-            Err(Halt::Gone) => return Ended { outcome: Outcome::Interrupted, error: None },
+            Err(Halt::Gone) => {
+                self.slot.standing.ends().await;
+                return Ended { outcome: Outcome::Interrupted, error: None };
+            }
         };
+        self.slot.standing.ends().await;
         if self.floor.say(ended(&self.floor, &run, outcome, error.clone())).await.is_ok() {
             let _ = self.floor.sync().await;
         }
@@ -472,7 +478,8 @@ impl Worker {
     ) -> Result<(RequestId, Unsandboxed), Halt> {
         let mut open = self.desk.open(ask).map_err(|e| Halt::Failed(e.to_string()))?;
         let id = open.id.clone();
-        self.floor.say(opened(&self.floor, &id, ask, what)).await?;
+        let standing = &self.slot.standing;
+        standing.waits(&self.floor, &id.0, opened(&self.floor, &id, ask, what)).await?;
         self.floor.sync().await?;
         let answer = tokio::select! {
             biased;
@@ -486,12 +493,8 @@ impl Worker {
             None if *cancel.borrow() => "expired",
             None => "denied",
         };
-        self.floor
-            .say(vec![
-                Say::Event(Body::RequestClosed { request: id.clone(), answer: words.into() }),
-                state(&self.floor, AgentState::Running),
-            ])
-            .await?;
+        let closed = Body::RequestClosed { request: id.clone(), answer: words.into() };
+        standing.goes_on(&self.floor, &id.0, vec![Say::Event(closed)]).await?;
         match token {
             Some(t) => Ok((id, t)),
             None if *cancel.borrow() => Err(Halt::Cancelled),
@@ -633,6 +636,7 @@ impl Attempt {
             // Whether it still works on it is not known: it is ended.
             Err(Stop::Failed(why)) => (Outcome::Failed, Some(why), true),
             Err(Stop::Closed) => {
+                self.slot.standing.ends().await;
                 let _ = done.send((Ended { outcome: Outcome::Interrupted, error: None }, inbox));
                 let _ = self.handle.cancel().await;
                 return true;
@@ -657,6 +661,7 @@ impl Attempt {
             (outcome == Outcome::Failed)
                 .then(|| format!("{} stopped and did not say why", self.name))
         });
+        self.slot.standing.ends().await;
         let mut say = self.close(outcome);
         say.extend(ended(&self.floor, &run, outcome, error.clone()));
         if self.floor.say(say).await.is_ok() {
@@ -905,11 +910,10 @@ impl Attempt {
         // It may have stopped waiting this moment.
         let heard = self.handle.answer(&q, a).await.is_ok();
         let words = if heard { words } else { "expired" };
-        let mut say = vec![Say::Event(Body::RequestClosed { request: id, answer: words.into() })];
-        if self.questions.is_empty() {
-            say.push(state(&self.floor, AgentState::Running));
-        }
-        Ok(self.floor.say(say).await?)
+        let name = id.0.clone();
+        let closed = Body::RequestClosed { request: id, answer: words.into() };
+        let standing = &self.slot.standing;
+        Ok(standing.goes_on(&self.floor, &name, vec![Say::Event(closed)]).await?)
     }
 
     /// Tells the session what the program said.
@@ -980,12 +984,10 @@ impl Attempt {
                 {
                     task.abort();
                     let answer = if how == Settled::TimedOut { "denied" } else { "expired" };
-                    let mut say =
-                        vec![Say::Event(Body::RequestClosed { request, answer: answer.into() })];
-                    if self.questions.is_empty() && self.run.is_some() {
-                        say.push(state(&self.floor, AgentState::Running));
-                    }
-                    self.floor.say(say).await?;
+                    let name = request.0.clone();
+                    let closed = Body::RequestClosed { request, answer: answer.into() };
+                    let standing = &self.slot.standing;
+                    standing.goes_on(&self.floor, &name, vec![Say::Event(closed)]).await?;
                 }
             }
             Event::Usage(s) => {
@@ -1211,8 +1213,9 @@ impl Attempt {
             Some(t) if t.len() <= 80 => format!("({}) asks to use {t}", self.name),
             _ => format!("({}) asks", self.name),
         };
-        match self.floor.say(opened(&self.floor, &id, &ask, &what)).await {
-            Ok(()) => {}
+        let say = opened(&self.floor, &id, &ask, &what);
+        match self.slot.standing.waits(&self.floor, &id.0, say).await {
+            Ok(_) => {}
             Err(Refused::Closed) => return Err(Stop::Closed),
             Err(Refused::This(why)) => {
                 let _ = self.handle.answer(&q.id, Answer::Refuse).await;
@@ -1326,20 +1329,17 @@ fn ended(f: &Floor, run: &RunId, outcome: Outcome, error: Option<String>) -> Vec
 }
 
 fn opened(f: &Floor, id: &RequestId, ask: &Ask, what: &str) -> Vec<Say> {
-    vec![
-        Say::Event(Body::RequestOpened {
-            request: id.clone(),
-            agent: f.agent.clone(),
-            what: what.into(),
-            subject: ask.subject.clone(),
-            scope: ask.scope.clone(),
-            answerable: Answerable::Live,
-            digest: ask.digest(),
-            item: None,
-            session: false,
-        }),
-        state(f, AgentState::Asking),
-    ]
+    vec![Say::Event(Body::RequestOpened {
+        request: id.clone(),
+        agent: f.agent.clone(),
+        what: what.into(),
+        subject: ask.subject.clone(),
+        scope: ask.scope.clone(),
+        answerable: Answerable::Live,
+        digest: ask.digest(),
+        item: None,
+        session: false,
+    })]
 }
 
 /// The models it says it has, if it says which.

@@ -10,7 +10,7 @@ use std::{
 
 use axiom_policy::{Ask, audit::Containment, rules::Decision};
 use axiom_proto::{
-    Access, AgentId, AgentState, Answerable, Body, Execution, Outcome, RequestId, RunId, SessionId,
+    Access, AgentId, Answerable, Body, Execution, Outcome, RequestId, RunId, SessionId,
 };
 use axiom_tools::{Output, Spec};
 use serde_json::{Value, json};
@@ -365,6 +365,11 @@ fn good(text: String, summary: String) -> Output {
 pub async fn call(f: &Floor, desk: &Desk, args: &Value) -> Output {
     let o = judge(f, args).await;
     let slot = f.agents.slot(&f.session.id, &f.agent);
+    // Its program stays, with its key, between runs. What it does then nobody asked for, and there is
+    // no chain to put it on record under.
+    if o.changes && !slot.standing.on().await {
+        return bad(NO_TURN);
+    }
     let mut answered = None;
     match o.decision {
         Decision::Deny => return bad(format!("Not done: {}.", o.why)),
@@ -380,7 +385,7 @@ pub async fn call(f: &Floor, desk: &Desk, args: &Value) -> Output {
                 unsandboxed: false,
             };
             if !desk.allowed(&ask) {
-                match asked(f, desk, &ask, &o.what).await {
+                match asked(f, desk, &slot, &ask, &o.what).await {
                     Ok(id) => answered = Some((id, ask.digest())),
                     Err(why) => return bad(why),
                 }
@@ -401,6 +406,10 @@ pub async fn call(f: &Floor, desk: &Desk, args: &Value) -> Output {
         if let Err(e) = f.record(deed, Containment::None).await {
             return bad(format!("Not done: {e}."));
         }
+        // It may have ended while a person was asked.
+        if !slot.standing.on().await {
+            return bad(NO_TURN);
+        }
     }
     if let Err(e) = f.sync().await {
         return bad(format!("Not done: {e}."));
@@ -408,44 +417,53 @@ pub async fn call(f: &Floor, desk: &Desk, args: &Value) -> Output {
     perform(f, args).await
 }
 
+/// What an agent's program hears that asks for something outside a run.
+pub const NO_TURN: &str = "Not done: you are in no turn, so nobody asked you for this.";
+
 /// Takes the question back, if whoever asked goes before it is answered.
 struct Shown<'a> {
     f: &'a Floor,
+    slot: &'a Arc<Slot>,
     id: Option<RequestId>,
 }
 impl Drop for Shown<'_> {
     fn drop(&mut self) {
         if let Some(request) = self.id.take() {
-            let (f, agent) = (self.f.clone(), self.f.agent.clone());
+            let (f, slot) = (self.f.clone(), self.slot.clone());
             tokio::spawn(async move {
+                let name = request.0.clone();
                 let closed = Body::RequestClosed { request, answer: "expired".into() };
-                let state = Body::AgentState { agent, state: AgentState::Running };
-                let _ = f.say(vec![Say::Event(closed), Say::Event(state)]).await;
+                let _ = slot.standing.goes_on(&f, &name, vec![Say::Event(closed)]).await;
             });
         }
     }
 }
 
-async fn asked(f: &Floor, desk: &Desk, ask: &Ask, what: &str) -> Result<RequestId, String> {
+async fn asked(
+    f: &Floor,
+    desk: &Desk,
+    slot: &Arc<Slot>,
+    ask: &Ask,
+    what: &str,
+) -> Result<RequestId, String> {
     let no = |e: &dyn std::fmt::Display| format!("Not done: {e}.");
     let mut open = desk.open(ask).map_err(|e| no(&e))?;
     let id = open.id.clone();
-    let opened = vec![
-        Say::Event(Body::RequestOpened {
-            request: id.clone(),
-            agent: f.agent.clone(),
-            what: what.into(),
-            subject: ask.subject.clone(),
-            scope: ask.scope.clone(),
-            answerable: Answerable::Live,
-            digest: ask.digest(),
-            item: None,
-            session: true,
-        }),
-        Say::Event(Body::AgentState { agent: f.agent.clone(), state: AgentState::Asking }),
-    ];
-    f.say(opened).await.map_err(|e| no(&e))?;
-    let mut shown = Shown { f, id: Some(id.clone()) };
+    let opened = vec![Say::Event(Body::RequestOpened {
+        request: id.clone(),
+        agent: f.agent.clone(),
+        what: what.into(),
+        subject: ask.subject.clone(),
+        scope: ask.scope.clone(),
+        answerable: Answerable::Live,
+        digest: ask.digest(),
+        item: None,
+        session: true,
+    })];
+    if !slot.standing.waits(f, &id.0, opened).await.map_err(|e| no(&e))? {
+        return Err(NO_TURN.into());
+    }
+    let mut shown = Shown { f, slot, id: Some(id.clone()) };
     f.sync().await.map_err(|e| no(&e))?;
     let approval = tokio::select! {
         biased;
@@ -455,11 +473,8 @@ async fn asked(f: &Floor, desk: &Desk, ask: &Ask, what: &str) -> Result<RequestI
     let yes = approval.is_some_and(|a| desk.spend(a, ask));
     shown.id = None;
     let answer = if yes { "allowed" } else { "denied" };
-    let closed = vec![
-        Say::Event(Body::RequestClosed { request: id.clone(), answer: answer.into() }),
-        Say::Event(Body::AgentState { agent: f.agent.clone(), state: AgentState::Running }),
-    ];
-    f.say(closed).await.map_err(|e| no(&e))?;
+    let closed = Body::RequestClosed { request: id.clone(), answer: answer.into() };
+    slot.standing.goes_on(f, &id.0, vec![Say::Event(closed)]).await.map_err(|e| no(&e))?;
     if yes { Ok(id) } else { Err(said_no(&open.why)) }
 }
 
