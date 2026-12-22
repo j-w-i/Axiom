@@ -332,7 +332,9 @@ async fn a_client_that_only_ends_its_side_is_answered() {
     raw.shutdown().await.unwrap();
     let mut got = String::new();
     tokio::time::timeout(LONG, raw.read_to_string(&mut got)).await.unwrap().unwrap();
-    assert!(got.lines().count() == 2 && got.contains("\"session\":"), "{got}");
+    // Between them may be the word that the list of sessions is another.
+    let answers = got.lines().filter(|l| !l.starts_with("{\"sessions\":")).count();
+    assert!(answers == 2 && got.contains("\"session\":"), "{got}");
 }
 
 // ---- strangers ----
