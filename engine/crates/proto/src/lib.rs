@@ -19,6 +19,7 @@ mod schedules;
 pub mod script;
 pub mod terminal;
 mod told;
+mod usage;
 
 pub use awake::{Awake, Held, StayAwake};
 pub use filled::{Filled, PROMPT};
@@ -27,6 +28,7 @@ pub use prompts::{Hears, Moment};
 pub use quota::{AccountLimits, LimitStop, PlanWindow, WindowKind};
 pub use schedules::*;
 pub use told::{Continued, Why};
+pub use usage::{USAGE_COSTS, USAGE_ROWS, UsageBy, UsageCost, UsageRow, UsageSum};
 
 pub use questions::{Ask, AskOption, Pick};
 
@@ -1596,6 +1598,19 @@ pub enum Call {
     AwakeLook {},
     #[serde(rename = "awake.set")]
     AwakeSet { stay: StayAwake },
+    /// What was used from `from` on and before `to` (milliseconds), and what it cost, as programs
+    /// and providers said. Answers with [`UsageSum`].
+    #[serde(rename = "usage.sum")]
+    UsageSum {
+        from: u64,
+        to: u64,
+        #[serde(default)]
+        by: UsageBy,
+        /// Minutes from UTC to where its person is, for whom a day begins at midnight. Absent: as
+        /// on the host's computer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset_minutes: Option<i32>,
+    },
     /// A person has seen what an agent came to.
     #[serde(rename = "agent.seen")]
     Seen { session: SessionId, agent: AgentId },

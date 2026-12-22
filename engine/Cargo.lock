@@ -110,6 +110,7 @@ dependencies = [
  "axiom-proto",
  "proptest",
  "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",

@@ -47,6 +47,7 @@ mod store;
 mod terminals;
 mod texts;
 mod transcripts;
+pub mod usage;
 pub mod vault;
 mod waiting;
 

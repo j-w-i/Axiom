@@ -7,11 +7,12 @@ use std::{path::Path, time::Duration};
 
 use axiom_proto::{
     AgentId, AgentState, Arranged, Body, Event, ItemId, ItemKind, Outcome, QuestionId, RequestId,
-    RunId, SessionId, SessionInfo, limits, questions,
+    RunId, SessionId, SessionInfo, UsageBy, UsageSum, limits, questions,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
 mod arranged;
+mod usage;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -53,7 +54,7 @@ impl Error {
     }
 }
 
-const SCHEMA: i64 = 6;
+const SCHEMA: i64 = 7;
 /// How long opening waits for another process.
 const OPENING: Duration = Duration::from_secs(1);
 /// How long a read does. It needs to only while another process recovers the file.
@@ -243,6 +244,10 @@ impl Journal {
             if v < 6 {
                 tx.execute_batch(arranged::TABLE)?;
             }
+            if v < 7 {
+                tx.execute_batch(usage::TABLES)?;
+                usage::fill(&tx)?;
+            }
             tx.pragma_update(None, "user_version", SCHEMA)?;
             tx.commit()?;
         }
@@ -406,6 +411,7 @@ impl Journal {
                     _ => {}
                 }
                 track(&tx, id, e.seq, &e.body)?;
+                usage::note(&tx, id, e)?;
                 put.execute(params![
                     id.0,
                     as_i64(e.seq),
@@ -904,6 +910,11 @@ impl Reader {
         let mut q =
             self.db.prepare_cached("select body from finished where session=? and agent=?")?;
         Ok(q.query_row(params![id.0, agent.0], |r| r.get(0)).optional()?)
+    }
+    /// What was used from `from` on and before `to`, and what it cost; a day begins at midnight
+    /// `offset` minutes from UTC.
+    pub fn used(&self, from: u64, to: u64, by: UsageBy, offset: i32) -> Result<UsageSum> {
+        usage::sum(&self.db, from, to, by, offset)
     }
     /// The sessions that are set aside or snoozed.
     pub fn away(&self) -> Result<Vec<(SessionId, Arranged)>> {

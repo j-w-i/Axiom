@@ -927,6 +927,34 @@ fn main() -> Result<(), serde_json::Error> {
                 snoozed: true,
             }])?,
         },
+        Message::Ok {
+            id: 70,
+            result: serde_json::to_value({
+                let cost = |amount, lane, provenance| UsageCost {
+                    amount,
+                    currency: "USD".into(),
+                    lane,
+                    provenance,
+                };
+                let row = UsageRow {
+                    key: Some("c_1".into()),
+                    harness: Some("codex".into()),
+                    input: Some(1200),
+                    cache_read: Some(80),
+                    output: Some(40),
+                    provenance: Some(Provenance::Reported),
+                    costs: vec![
+                        cost(1.5, Lane::Program, Provenance::Estimated),
+                        cost(0.25, Lane::Key, Provenance::Reported),
+                    ],
+                    runs: 3,
+                    untold: 1,
+                    unpriced: 2,
+                    ..UsageRow::default()
+                };
+                UsageSum { all: row.clone(), rows: vec![row], more: 1 }
+            })?,
+        },
     ] {
         println!("{}", serde_json::to_string(&m)?);
     }

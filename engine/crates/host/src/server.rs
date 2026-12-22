@@ -43,6 +43,7 @@ use crate::{
     session::{Joined, Opened, Refused, Say, Session, encode, lines},
     store::Store,
     texts::{self, Texts},
+    usage,
     waiting::{self, Waiting},
 };
 
@@ -2808,6 +2809,9 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             let s = st.clone();
             blocking(move || s.awake.set(stay)).await??;
             value(st.awake.now())
+        }
+        Call::UsageSum { from, to, by, offset_minutes } => {
+            value(usage::sum(&st.store, from, to, by, offset_minutes).await?)
         }
         Call::Continue { session, agent, run, key, anew } => {
             told::go_on(st, session, agent, run, key, anew).await

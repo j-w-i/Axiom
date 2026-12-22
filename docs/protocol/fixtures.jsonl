@@ -48,3 +48,4 @@
 {"id":49,"result":[{"revision":2,"session":"s_4","was":{"aside":5,"aside_why":"after 14 days"}}]}
 {"id":51,"result":{"days":14}}
 {"id":50,"result":[{"agent":"a_1","at":4,"name":"Main","need":"asks","request":"q_1","session":"s_3","snoozed":true,"subject":"make","title":"Later","what":"Run"}]}
+{"id":70,"result":{"all":{"cache_read":80,"costs":[{"amount":1.5,"currency":"USD","lane":"program","provenance":"estimated"},{"amount":0.25,"currency":"USD","lane":"key","provenance":"reported"}],"harness":"codex","input":1200,"key":"c_1","output":40,"provenance":"reported","runs":3,"unpriced":2,"untold":1},"more":1,"rows":[{"cache_read":80,"costs":[{"amount":1.5,"currency":"USD","lane":"program","provenance":"estimated"},{"amount":0.25,"currency":"USD","lane":"key","provenance":"reported"}],"harness":"codex","input":1200,"key":"c_1","output":40,"provenance":"reported","runs":3,"unpriced":2,"untold":1}]}}
