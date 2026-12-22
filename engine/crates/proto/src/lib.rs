@@ -9,6 +9,7 @@ use serde_json::Value;
 pub mod git;
 pub mod limits;
 pub mod script;
+pub mod terminal;
 
 /// Raised when a change would be misread by the other side.
 pub const PROTOCOL: u32 = 1;
@@ -994,6 +995,15 @@ pub struct Screen {
     pub app_cursor: bool,
     #[serde(default, skip_serializing_if = "not")]
     pub bracketed: bool,
+    /// A program has the whole screen, and there is nothing to scroll back through.
+    #[serde(default, skip_serializing_if = "not")]
+    pub alternate: bool,
+    /// What the program wants to be told of the mouse, and whether in the form that has no limit of
+    /// columns (SGR).
+    #[serde(default, skip_serializing_if = "terminal::Mouse::none")]
+    pub mouse: terminal::Mouse,
+    #[serde(default, skip_serializing_if = "not")]
+    pub sgr: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<String>,
 }

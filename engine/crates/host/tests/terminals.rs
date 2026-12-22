@@ -192,3 +192,21 @@ async fn what_has_ended_can_be_read_until_its_room_is_needed() {
     let now = all(&mut c).await;
     assert!(more.iter().all(|t| now.iter().any(|x| x.terminal == *t)));
 }
+
+#[tokio::test]
+async fn a_program_with_the_whole_screen_is_told_of_and_answered() {
+    let f = fixture();
+    let (mut c, s) = start(&f).await;
+    let t = open(&mut c, &s, "").await;
+    // It asks where the cursor is, and shows the answer it reads.
+    let program = "#!/bin/sh\nstty raw -echo\nprintf '\\033[?1049h\\033[?1002h\\033[?1006h\\033[4;7H\\033]2;evil\\007\\033[21t\\033[6n'\n\
+        a=$(dd bs=1 count=6 2>/dev/null | tr -d '\\033')\nprintf '\\033[1;1Hgot %s.' \"$a\"\nsleep 67\n";
+    std::fs::write(f.dir.path().join("w/asks.sh"), program).unwrap();
+    let call = Call::TerminalInput { terminal: t.clone(), text: "sh asks.sh\r".into() };
+    c.call(call).await.unwrap();
+    let screen = until(&mut c, &t, "got [4;7R.").await;
+    assert!(screen.alternate && screen.sgr, "{screen:?}");
+    assert_eq!(screen.mouse, axiom_proto::terminal::Mouse::Drag);
+    assert_eq!(screen.most_back, 0);
+    c.call(Call::TerminalClose { terminal: t, force: true }).await.unwrap();
+}

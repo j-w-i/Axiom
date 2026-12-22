@@ -2,6 +2,10 @@
 /// decodes what it writes, so the two cannot drift apart unnoticed.
 library;
 
+import 'terminal_modes.dart';
+
+export 'terminal_modes.dart';
+
 const int protocol = 1;
 
 T _enum<T extends Enum>(List<T> all, Object? v, T other) =>
@@ -604,6 +608,9 @@ class Screen {
     this.mostBack = 0,
     this.appCursor = false,
     this.bracketed = false,
+    this.alternate = false,
+    this.mouse = Mouse.none,
+    this.sgr = false,
     this.ended,
   });
   Screen.decode(Json j)
@@ -623,6 +630,9 @@ class Screen {
       mostBack = j['most_back'] as int? ?? 0,
       appCursor = j['app_cursor'] == true,
       bracketed = j['bracketed'] == true,
+      alternate = j['alternate'] == true,
+      mouse = Mouse.of(j['mouse']),
+      sgr = j['sgr'] == true,
       ended = j['ended'] as String?;
   final String terminal, title;
   final int version, cols, back, mostBack;
@@ -633,6 +643,13 @@ class Screen {
 
   /// Arrow keys as an application has them; pasted text marked.
   final bool appCursor, bracketed;
+
+  /// A program has the whole screen: there is nothing to scroll back through.
+  final bool alternate;
+
+  /// What the program wants to be told of the mouse; and whether without a limit of columns.
+  final Mouse mouse;
+  final bool sgr;
   final String? ended;
 
   /// Its text, a line for each row.

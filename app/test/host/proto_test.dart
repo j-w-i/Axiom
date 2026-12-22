@@ -156,6 +156,7 @@ void main() {
     final sc = Screen.decode(result(16)! as Json);
     expect([sc.terminal, sc.version, sc.cols, sc.cursor, sc.title], ['t_1', 7, 80, (0, 5), 'T']);
     expect([sc.back, sc.mostBack, sc.appCursor, sc.bracketed, sc.ended], [3, 40, true, true, null]);
+    expect([sc.alternate, sc.mouse, sc.sgr], [true, Mouse.drag, true]);
     expect(sc.text, '\$ red\n');
     final ch = Changes.decode(result(17)! as Json);
     expect(
