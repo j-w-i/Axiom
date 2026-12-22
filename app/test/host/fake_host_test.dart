@@ -22,6 +22,9 @@ class FakeHost {
   /// The answer to `host.waiting`.
   List<Object> needs = [];
 
+  /// And to `account.limits`.
+  List<Object> plans = [];
+
   /// The answer to `host.status`; null answers nothing at all.
   Json? status = {'result': <String, Object?>{}};
 
@@ -64,6 +67,8 @@ class FakeHost {
             say({'id': id, 'result': h.sessions});
           case 'host.waiting':
             say({'id': id, 'result': h.needs});
+          case 'account.limits':
+            say({'id': id, 'result': h.plans});
           case 'host.status':
             if (h.status case final s?) say({'id': id, ...s});
           case 'session.create':
@@ -384,6 +389,38 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(h.asked.where((m) => m == 'agent.seen').length, 2);
     expect(st.phase, HostPhase.connected);
+  });
+
+  test('how much of a plan is used is asked for at once, and when it has changed', () async {
+    final st = store();
+    addTearDown(st.dispose);
+    Json of(double used) => {
+      'harness': 'codex',
+      'windows': [
+        {'id': 'w', 'name': 'week', 'used': used, 'provenance': 'reported', 'at': 1},
+      ],
+    };
+    double? used() => st.planOf('codex', null).firstOrNull?.used;
+    Future<void> until(double want) async {
+      for (var i = 0; i < 200 && used() != want; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(used(), want);
+    }
+
+    // Kept from before: nothing will say that it has changed.
+    h.plans = [of(.25)];
+    await st.start();
+    await until(.25);
+    h.plans = [of(.5)];
+    for (var i = 0; i < 50; i++) {
+      h.last!.write('${json.encode({'limits': i})}\n');
+    }
+    await until(.5);
+    expect(st.planOf('codex', 'c_1'), isEmpty, reason: 'another account is another');
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    final asked = h.asked.where((m) => m == 'account.limits').length;
+    expect(asked, lessThan(52), reason: 'never two at once');
   });
 
   test('closing with data in flight raises nothing', () async {
