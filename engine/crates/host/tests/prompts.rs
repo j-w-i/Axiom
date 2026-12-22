@@ -312,10 +312,16 @@ async fn a_prompt_of_one_name_is_heard_once_over_a_restart() {
     t.working().await;
     let q = t.say_to(&a, "second;", Some("k2")).await.unwrap();
     t.restart().await;
-    // One that was heard, and one that waits.
+    // One that was heard, and one that waits: that one is said now, as nobody is at work.
     assert_eq!(t.say_to(&a, "first;", Some("k1")).await.unwrap()["run"], v["run"]);
-    assert_eq!(t.say_to(&a, "second;", Some("k2")).await.unwrap()["run"], q["run"]);
-    t.then(&acp(&[hear("second;\n\nthird;"), words("ok"), end(2, "end_turn")]));
+    t.then(&acp(&[hear("second;"), words("ok"), end(2, "end_turn")]));
+    let again = t.say_to(&a, "second;", Some("k2")).await.unwrap();
+    assert_ne!(again["run"], q["run"]);
+    assert_eq!(t.say_to(&a, "second;", Some("k2")).await.unwrap(), again);
+    t.allow_start().await;
+    t.ended_with(Outcome::Completed).await;
+    t.restart().await;
+    t.then(&acp(&[hear("third;"), words("ok"), end(2, "end_turn")]));
     // Another's name is another's.
     t.say_to(&a, "third;", Some("k")).await.unwrap();
     t.allow_start().await;
@@ -400,4 +406,25 @@ async fn what_is_taken_back_the_moment_it_is_said_is_not_told() {
     t.cancel(&v).await;
     t.ended_with(Outcome::Cancelled).await;
     assert_eq!(journal(&t.f).pending(&t.s, &a).unwrap(), []);
+}
+
+/// The host went before it answered, and what was said to an agent that was not at work is said
+/// again: it is told it, and does not wait for a third word.
+#[tokio::test]
+async fn said_again_to_an_agent_that_is_not_at_work_it_is_told() {
+    let mut t = T::new(&acp(&[hear("first;"), words("thinking"), on()])).await;
+    let a = t.agent("goose", Access::Ask).await;
+    t.say_to(&a, "first;", Some("k1")).await.unwrap();
+    t.allow_start().await;
+    t.working().await;
+    t.say_to(&a, "second;", Some("k \"2\"\\")).await.unwrap();
+    t.restart().await;
+    t.then(&acp(&[hear("second;"), words("ok"), end(2, "end_turn")]));
+    t.say_to(&a, "second;", Some("k \"2\"\\")).await.unwrap();
+    t.allow_start().await;
+    t.ended_with(Outcome::Completed).await;
+    assert_eq!(t.told(&["first;", "second;"]), [1, 1]);
+    let all = history(&t.f, &t.s);
+    let said = |b: &&Body| matches!(b, Body::ItemEnded { text, .. } if text == "second;");
+    assert_eq!(all.iter().filter(said).count(), 1);
 }

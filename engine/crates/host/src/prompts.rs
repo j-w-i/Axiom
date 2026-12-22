@@ -130,6 +130,8 @@ pub async fn waits(
 pub enum Before {
     /// In this run.
     Said(RunId),
+    /// In this run, and it waits still.
+    Waits(RunId),
     /// It was lost, and is nowhere: this was its item.
     Lost(ItemId),
 }
@@ -143,8 +145,10 @@ pub async fn before(
     agent: &AgentId,
     key: &str,
 ) -> Result<Option<Before>, WireError> {
-    let all =
-        store.last_with(session.clone(), key.to_owned(), AMONG, BEGINS).await.map_err(internal)?;
+    // As the journal has it, without its quotes: a name may have characters that are escaped there.
+    let written = serde_json::to_string(key).map_err(internal)?;
+    let written = written[1..written.len() - 1].to_owned();
+    let all = store.last_with(session.clone(), written, AMONG, BEGINS).await.map_err(internal)?;
     let said =
         all.into_iter().find_map(|b| match b {
             Body::ItemStarted {
@@ -155,7 +159,11 @@ pub async fn before(
     let Some((item, run)) = said else { return Ok(None) };
     let _telling = slot.telling.lock().await;
     let waits = store.pending(session.clone(), agent.clone()).await.map_err(internal)?;
-    let kept = waits.iter().any(|(i, _)| *i == item)
-        || !matches!(fate(store, session, agent, &item).await?, Fate::Waits(_));
-    Ok(Some(if kept { Before::Said(run) } else { Before::Lost(item) }))
+    if waits.iter().any(|(i, _)| *i == item) {
+        return Ok(Some(Before::Waits(run)));
+    }
+    Ok(Some(match fate(store, session, agent, &item).await? {
+        Fate::Waits(_) => Before::Lost(item),
+        Fate::Heard | Fate::Taken => Before::Said(run),
+    }))
 }

@@ -587,9 +587,9 @@ struct Words {
     later: Vec<(ItemId, String)>,
     /// All there have been, by when they came: nothing is told twice.
     came: HashMap<ItemId, usize>,
-}
     /// So many have come.
     n: usize,
+}
 
 impl Words {
     fn new(now: Vec<(ItemId, String)>) -> Self {
@@ -615,7 +615,6 @@ impl Words {
         w.chain.filter(|_| !after)
     }
 
-    /// The turn is over: all of them, in the order in which they came.
     /// Those that wait for the end of the turn no longer are let go: a turn may be long, and what is
     /// taken back in it is not held until it is over. One that is wanted now comes once more.
     fn only(&mut self, waits: &HashSet<ItemId>) {
@@ -629,6 +628,7 @@ impl Words {
         });
     }
 
+    /// The turn is over: all of them, in the order in which they came.
     fn turned(&mut self) {
         self.now.append(&mut self.later);
         self.now.sort_by_key(|w| self.came.get(&w.0).copied());
@@ -917,8 +917,8 @@ impl Attempt {
                 },
                 Some(w) = inbox.recv(), if !stopping && words.now.is_empty() => {
                     let after = self.after(&w);
-                    self.asked_by(words.put(w, after));
                     words.only(&self.slot.later());
+                    self.asked_by(words.put(w, after));
                     // One that takes one thing at a time is not even asked: it is told what waits
                     // after this turn, and until then it can be taken back.
                     if words.now.is_empty() || self.steer == Steer::No {

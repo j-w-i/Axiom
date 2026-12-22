@@ -1249,7 +1249,7 @@ async fn prompt(
         Some(t) => (t.by.clone(), Some((t.by.clone(), t.text.clone()))),
         None => (String::new(), None),
     };
-    let spoken = slot.speak().await?;
+    let mut spoken = slot.speak().await?;
     // Looked for while nobody else can speak: said again, it is not heard again.
     if let Some(v) = key.as_deref().and_then(|k| slot.answered(k)) {
         return Ok(v);
@@ -1258,18 +1258,27 @@ async fn prompt(
     if let Some(k) = &key
         && let Some(b) = prompts::before(&st.store, &slot, &session, &agent, k).await?
     {
-        match b {
-            Before::Said(run) => {
+        spoken = match (b, spoken) {
+            // Its person wants it said, and nobody is at work who would hear it: it is said now.
+            (Before::Waits(_), Spoken::Start(turnstile)) => {
+                slot.wakes.store(0, Relaxed);
+                let run = start(st, session, agent, turnstile, Opening::Waits).await?;
+                let answer = json!({ "run": run, "queued": false });
+                slot.remember(k.clone(), answer.clone());
+                return Ok(answer);
+            }
+            (Before::Said(run) | Before::Waits(run), _) => {
                 let answer = json!({ "run": run, "queued": false });
                 slot.remember(k.clone(), answer.clone());
                 return Ok(answer);
             }
             // It is said anew, in another item.
-            Before::Lost(item) => {
+            (Before::Lost(item), spoken) => {
                 let agent = agent.clone();
                 said(st, &session, vec![Say::Event(Body::PromptTaken { agent, item })]).await?;
+                spoken
             }
-        }
+        };
     }
     let after = when == When::After;
     let turnstile = match spoken {
@@ -1286,6 +1295,7 @@ async fn prompt(
             let show = shown.as_ref().map_or(&text, |s| &s.1);
             // What it does once it has it is at the asking of those who told it (SI-23).
             let chain = told.map(|t| t.chain.into_iter().chain([agent.clone()]).collect());
+            let saying = slot.saying.lock().await;
             said(
                 st,
                 &session,
@@ -1295,11 +1305,11 @@ async fn prompt(
             st.store
                 .put_pending(session, agent, item.clone(), text.clone())
                 .await
-            let saying = slot.saying.lock().await;
                 .map_err(|e| internal(e.to_string()))?;
             if after {
                 slot.later().insert(item.clone());
             }
+            drop(saying);
             let answer = json!({ "run": ear.tell(text, item, chain), "queued": true });
             if let Some(k) = key {
                 slot.remember(k, answer.clone());
@@ -1309,7 +1319,6 @@ async fn prompt(
         Spoken::Start(t) => t,
     };
     if told.is_none() {
-            drop(saying);
         slot.wakes.store(0, Relaxed);
     }
     let chain = told.map(|t| t.chain).unwrap_or_default();
