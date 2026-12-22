@@ -90,6 +90,14 @@ String whenWords(When w, DateTime now) => switch (w) {
   UnknownWhen() => 'At a time this version does not know',
 };
 
+/// Whether it was for a single time, and that has passed.
+bool isOver(ScheduleInfo k, DateTime now) {
+  if (k.on) return false;
+  final w = k.what.when;
+  final d = w is OnceAt ? DateTime.tryParse(w.day) : null;
+  return d != null && !DateTime(d.year, d.month, d.day, 0, (w as OnceAt).minute).isAfter(now);
+}
+
 /// What came of one time that it was due. [asks]: what it began waits for its person.
 (AgentState, String) turnWords(Turn t, DateTime now, {required bool asks}) {
   final at = momentWords(t.at, now);
@@ -108,7 +116,10 @@ String whenWords(When w, DateTime now) => switch (w) {
       'Cut short when the host stopped, begun $at',
     ),
     Turn(came: Came.refused) => (AgentState.failed, 'Could not start $at$why'),
-    Turn(came: Came.missed) => (AgentState.waiting, 'Missed $at: Axiom was not running then'),
+    Turn(came: Came.missed) => (
+      AgentState.waiting,
+      'Missed $at: Axiom was not running, or the computer slept',
+    ),
     Turn(came: Came.skipped) => (AgentState.waiting, 'Skipped $at: the one before was not done'),
     _ => (AgentState.waiting, 'Came $at'),
   };
@@ -238,7 +249,12 @@ class _SchedulesPageState extends State<SchedulesPage> {
         ? null
         : s.modelsOf(x.connection ?? '')?.where((m) => m.id == model).firstOrNull?.name;
     final folder = s.folderAt(k.what.workspace)?.name ?? _tail(k.what.workspace);
-    final past = _open.contains(k.id) ? k.past : k.past.take(1);
+    // The last, and what is at work: it may wait for its person behind times that were skipped.
+    final short = [
+      for (final (i, x) in k.past.indexed)
+        if (i == 0 || _isOpen(x)) x,
+    ];
+    final past = _open.contains(k.id) ? k.past : short;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -262,8 +278,7 @@ class _SchedulesPageState extends State<SchedulesPage> {
                       // Of one that comes once, that is said already.
                       if (k.next case final n? when k.what.when is! OnceAt)
                         'next ${momentWords(n, now)}',
-                      if (!k.on && k.stopped == null)
-                        k.what.when is OnceAt && k.past.isNotEmpty ? 'over' : 'paused',
+                      if (!k.on && k.stopped == null) isOver(k, now) ? 'over' : 'paused',
                     ].join(', '),
                     style: t.type.label.ink(c.ink2),
                   ),
@@ -358,7 +373,7 @@ class _SchedulesPageState extends State<SchedulesPage> {
           Row(
             children: [
               Expanded(child: _turn(t, x, now)),
-              if (i == 0 && k.past.length > 1)
+              if (i == 0 && k.past.length > short.length)
                 AxButton(
                   label: _open.contains(k.id) ? 'Less' : 'Earlier',
                   tone: AxTone.quiet,
@@ -403,8 +418,8 @@ class _SchedulesPageState extends State<SchedulesPage> {
     );
   }
 
-  static bool _atWork(ScheduleInfo k) =>
-      k.past.any((t) => t.came == Came.started && t.outcome == null);
+  static bool _isOpen(Turn t) => t.came == Came.started && t.outcome == null;
+  static bool _atWork(ScheduleInfo k) => k.past.any(_isOpen);
 
   /// The line of one time it came, and the way to what it began.
   Widget _turn(AxTheme t, Turn x, DateTime now) {
@@ -559,7 +574,7 @@ class ScheduleDraft extends StartDraft {
     try {
       final k = was;
       // One its person paused stays so; one that is over, or that the host stopped, is meant again.
-      final on = k == null || k.on || k.stopped != null || k.what.when is OnceAt;
+      final on = k == null || k.on || k.stopped != null || isOver(k, now());
       await store.setSchedule(
         Schedule(
           name: name.text.trim(),

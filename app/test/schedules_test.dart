@@ -202,7 +202,7 @@ void main() {
     );
     expect(
       words(Turn(at(22, 1), Came.missed)),
-      'Missed today at 01:00: Axiom was not running then',
+      'Missed today at 01:00: Axiom was not running, or the computer slept',
     );
   });
 
@@ -402,6 +402,49 @@ void main() {
       ...paused.what.encode(),
       'execution': {...x.encode(), 'harness': ''},
     });
+  });
+
+  testWidgets('a paused one for a single time stays so until that has passed', (t) async {
+    ScheduleInfo once(String day, {List<Turn> past = const []}) =>
+        ScheduleInfo('k_5', what('Release notes', OnceAt(day, 990)), on: false, past: past);
+    // It has been tried by hand, and is still to come.
+    final paused = once('2026-12-24', past: [Turn(at(22, 10), Came.started, session: 's_1')]);
+    await page(t, [paused]);
+    expect(find.text('Once, Thu 24 Dec at 16:30, paused'), findsOneWidget);
+    await page(t, [once('2026-12-21')]);
+    expect(find.text('Once, yesterday at 16:30, over'), findsOneWidget);
+    for (final (k, on) in [(paused, false), (once('2026-12-21'), true)]) {
+      late ScheduleDraft d;
+      final s = await page(t, [
+        k,
+      ], edit: (s) => d = ScheduleDraft(s, was: k, now: () => now)..day = '2026-12-28');
+      await d.start(key, () => true);
+      expect(s.calls.where((c) => c.first == 'schedule').single.sublist(1, 3), ['k_5', on]);
+    }
+  });
+
+  testWidgets('what waits is in sight, also after later times were skipped', (t) async {
+    final s = await page(
+      t,
+      [
+        ScheduleInfo(
+          'k_1',
+          review.what,
+          next: at(23, 9),
+          past: [
+            Turn(at(22, 9), Came.skipped, before: 1),
+            Turn(at(18, 9), Came.started, session: 's_1'),
+          ],
+        ),
+      ],
+      first: (s) => s.needs = const [
+        Waits('s_1', 'Morning review', 'a_1', 'Lead', 'q', 'asks to start', '', 1),
+      ],
+    );
+    expect(find.textContaining('Skipped today'), findsOneWidget);
+    await press(t, find.textContaining('Waits for you since Fri 18 Dec'));
+    expect(s.calls.last, ['open', 's_1']);
+    expect(find.text('Earlier'), findsNothing, reason: 'there is nothing more');
   });
 
   testWidgets('in a narrow window with large words nothing is cut off', (t) async {
