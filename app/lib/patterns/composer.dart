@@ -31,7 +31,11 @@ class Composer extends StatefulWidget {
     this.autofocus = false,
     this.high = 25,
     this.earlier,
+    this.sign = AxIcon.up,
   });
+
+  /// On the key that takes it: up where it is sent.
+  final AxIcon sign;
 
   /// What it is heard as, if not by its placeholder.
   final String? label;
@@ -246,7 +250,7 @@ class _ComposerState extends State<Composer> {
                         ],
                         if (!empty || widget.onStop == null)
                           AxButton.icon(
-                            AxIcon.up,
+                            widget.sign,
                             key: const ValueKey('send'),
                             label: widget.action,
                             tone: AxTone.primary,

@@ -265,6 +265,26 @@ class StartDraft extends ChangeNotifier {
 
   /// The session it is to be another agent of; null: a session of its own.
   final String? into;
+
+  /// What its page is over, and says of what it does.
+  String get heading => into != null ? 'Add an agent' : 'What should we work on?';
+  String get act => into != null ? 'Add agent' : 'Start session';
+  AxIcon get sign => AxIcon.up;
+  String get asks =>
+      into != null ? 'What it should do. You can also say it later' : 'Describe a task';
+
+  /// It has a name of its own, written over the words, such as this one.
+  String? get names => into != null ? 'Name, such as Reviewer' : null;
+
+  /// What it needs besides before it can begin, in a sentence without its end.
+  String? get wants => null;
+
+  /// How that sentence ends, and what it does then.
+  String get to => 'to begin';
+  String get doing => 'Starting';
+
+  /// What is set over the words besides a name.
+  Widget? over(BuildContext context) => null;
   final say = TextEditingController(), folder = TextEditingController();
   final model = TextEditingController(), name = TextEditingController();
 
@@ -412,6 +432,48 @@ class StartDraft extends ChangeNotifier {
     if (!_gone) notifyListeners();
   }
 
+  /// As something was set up before.
+  void take(
+    Execution x, {
+    required String at,
+    required Access access,
+    required bool trust,
+    required bool apart,
+  }) {
+    _recalled = _picked = true;
+    folder.text = at;
+    if (runsAccounts(store, x.harness)) {
+      harness = runnerOf(store, x.harness)?.chosen ?? true ? chosenRunner : x.harness;
+      connection = x.connection;
+    } else {
+      harness = x.harness;
+      account = x.connection;
+    }
+    model.text = x.model ?? '';
+    effort = x.effort ?? '';
+    speed = x.speed ?? '';
+    this
+      ..access = access
+      ..apart = apart
+      ..trust = trust;
+  }
+
+  /// What it runs on, as it is set up now; [c] is the account of an account's model.
+  Execution execution(Connection? c) {
+    final other = !ofAccounts, written = model.text.trim();
+    return Execution(
+      harness: harness,
+      provider: other ? null : c!.provider,
+      model: written.isEmpty ? null : written,
+      connection: other ? account : c!.id,
+      effort: efforts.contains(effort) ? effort : null,
+      speed: (info?.speeds.contains(speed) ?? false) ? speed : null,
+    );
+  }
+
+  /// Whether the folder's own settings may take effect, where that is a question.
+  bool get trusted => (needsTrust || !ofAccounts) && trust;
+
   Timer? _named;
 
   /// What can be said to a model that is in no list is asked for a moment after it has been named.
@@ -483,17 +545,8 @@ class StartDraft extends ChangeNotifier {
     });
     try {
       final text = say.text.trim(), where = wholePath(folder.text.trim());
-      final other = !ofAccounts, written = model.text.trim();
       // As it was when Start was pressed.
-      final trusted = (needsTrust || other) && trust;
-      final x = Execution(
-        harness: harness,
-        provider: other ? null : c!.provider,
-        model: written.isEmpty ? null : written,
-        connection: other ? account : c!.id,
-        effort: efforts.contains(effort) ? effort : null,
-        speed: (info?.speeds.contains(speed) ?? false) ? speed : null,
-      );
+      final trusted = this.trusted, x = execution(c);
       final as = [harness, '$trusted', '$worksApart'].join('\n');
       var m = _made;
       if (m == null || m.folder != where || (m.agent != null && m.follows != as)) {

@@ -36,6 +36,7 @@ enum AxIcon {
   chat,
   refresh,
   star,
+  clock,
   more;
 
   (double, String, String) get _data => iconData[name]!;

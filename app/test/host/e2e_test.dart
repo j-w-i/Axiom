@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:axiom/host/host_store.dart';
 import 'package:axiom/host/link.dart';
 import 'package:axiom/host/proto.dart';
+import 'package:axiom/host/schedule.dart';
 import 'package:axiom/host/session_model.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -107,6 +108,55 @@ void main() {
     expect(all.firstWhere((l) => l.what == 'Agents in a session').most, greaterThan(1));
     expect(all.any((l) => l.unit == LimitUnit.unknown), isFalse);
     s.dispose();
+  });
+
+  test('a schedule is kept by the host, and what it starts waits for its person', () async {
+    final s = HostStore(paths: paths, binary: null, spawn: false);
+    addTearDown(s.dispose);
+    await s.start();
+    // A program of the person's own, which is never let start here.
+    final mine = Directory('${dir.path}/mine')..createSync();
+    final work = Directory('${dir.path}/w')..createSync();
+    final program = '${mine.path}/agent-x${Platform.isWindows ? '.exe' : ''}';
+    File(fakeAgent).copySync(program);
+    final harness = await s.setProgram(args: const [], vars: const [], name: 'X', path: program);
+    Schedule what({bool trust = true, When when = const EveryMinutes(60)}) => Schedule(
+      name: 'Review',
+      workspace: work.path,
+      execution: Execution(harness: harness),
+      access: Access.ask,
+      trust: trust,
+      text: 'Look.',
+      when: when,
+    );
+    for (final wrong in [
+      what(trust: false),
+      what(when: const EveryMinutes(1)),
+      what(when: const OnceAt('2020-01-01', 0)),
+    ]) {
+      await expectLater(s.setSchedule(wrong), throwsA(isA<Failed>()));
+    }
+    await s.setSchedule(what());
+    var k = s.schedules.single;
+    expect([k.on, k.what.name, (k.what.when as EveryMinutes).minutes], [true, 'Review', 60]);
+    expect(k.next, greaterThan(DateTime.now().millisecondsSinceEpoch));
+    // A day of the week and a minute, as they were said.
+    await s.setSchedule(what(when: const OnDays(540, [7])), id: k.id);
+    final next = DateTime.fromMillisecondsSinceEpoch(s.schedules.single.next!);
+    expect([next.weekday, next.hour, next.minute], [DateTime.sunday, 9, 0]);
+    await s.turnSchedule(k.id, false);
+    expect([s.schedules.single.on, s.schedules.single.next], [false, null]);
+    final session = await s.runSchedule(k.id);
+    for (var i = 0; i < 500 && !s.needs.any((w) => w.session == session); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(s.needs.single.need, Need.asks);
+    expect(s.sessions.single.id, session);
+    await s.loadSchedules();
+    k = s.schedules.single;
+    expect([k.past.single.came, k.past.single.session], [Came.started, session]);
+    await s.removeSchedule(k.id);
+    expect(s.schedules, isEmpty);
   });
 
   test('a wrong token and a missing host are errors with words', () async {

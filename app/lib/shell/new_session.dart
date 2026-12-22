@@ -48,7 +48,7 @@ class _StartPageState extends State<StartPage> {
   void initState() {
     super.initState();
     d.recall();
-    if (d.into != null) {
+    if (d.names != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? _name.requestFocus() : null);
     }
   }
@@ -83,7 +83,7 @@ class _StartPageState extends State<StartPage> {
   Widget _page(BuildContext context) {
     final s = d.store;
     final t = Ax.of(context), c = t.colors;
-    final own = d.ofAccounts, adds = d.into != null;
+    final own = d.ofAccounts, adds = d.into != null, to = d.to;
     final all = s.own;
     final chosen = all.where((x) => x.id == d.connection).firstOrNull ?? all.firstOrNull;
     if (chosen != null) {
@@ -95,22 +95,24 @@ class _StartPageState extends State<StartPage> {
     final missing = s.phase != HostPhase.connected
         ? 'Waiting for the host.'
         : own && chosen == null
-        ? 'Add an account to begin.'
+        ? 'Add an account $to.'
         : own && !filled(d.model)
-        ? 'Choose a model to begin.'
+        ? 'Choose a model $to.'
         : !own && other == null
         ? 'That harness is not on this computer any more.'
         : own && other != null && other.program == null
         ? '${other.name} is not on this computer: Settings says how to install it.'
         : !adds && !filled(d.folder)
-        ? 'Choose a folder to begin.'
+        ? 'Choose a folder $to.'
         : d.needsTrust && !d.trust
-        ? '${other?.name ?? 'It'} cannot ignore the folder\'s own settings: allow them to begin.'
-        : adds && !filled(d.name)
-        ? 'Name it to begin.'
-        : null;
+        ? '${other?.name ?? 'It'} cannot ignore the folder\'s own settings: allow them $to.'
+        : d.names != null && !filled(d.name)
+        ? 'Name it $to.'
+        : d.wants == null
+        ? null
+        : '${d.wants} $to.';
     final said = d.busy
-        ? 'Starting'
+        ? d.doing
         : missing ??
               (!own
                   ? 'Runs outside Axiom\'s sandbox. You approve each start.'
@@ -124,23 +126,20 @@ class _StartPageState extends State<StartPage> {
       children: [
         Semantics(
           header: true,
-          child: Text(
-            adds ? 'Add an agent' : 'What should we work on?',
-            textAlign: TextAlign.center,
-            style: t.type.heading,
-          ),
+          child: Text(d.heading, textAlign: TextAlign.center, style: t.type.heading),
         ),
         const SizedBox(height: 22),
         Composer(
           key: ObjectKey(d),
           label: 'Task',
-          placeholder: adds ? 'What it should do. You can also say it later' : 'Describe a task',
-          action: adds ? 'Add agent' : 'Start session',
+          placeholder: d.asks,
+          action: d.act,
+          sign: d.sign,
           controller: d.say,
           ready: ready,
-          autofocus: !adds,
+          autofocus: d.names == null,
           high: 64,
-          header: !adds
+          header: d.names == null
               ? null
               : Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -149,7 +148,7 @@ class _StartPageState extends State<StartPage> {
                       padding: const EdgeInsets.fromLTRB(AxSpace.edge, 13, AxSpace.edge, 10),
                       child: AxEditable(
                         label: 'Name',
-                        placeholder: 'Name, such as Reviewer',
+                        placeholder: d.names!,
                         controller: d.name,
                         focusNode: _name,
                         style: t.type.uiStrong.copyWith(fontSize: 15),
@@ -161,6 +160,7 @@ class _StartPageState extends State<StartPage> {
                       padding: EdgeInsets.symmetric(horizontal: AxSpace.edge),
                       child: Hairline(),
                     ),
+                    ?d.over(context),
                   ],
                 ),
           onSubmit: (_) => _start(chosen),

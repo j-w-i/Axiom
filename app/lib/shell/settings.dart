@@ -24,7 +24,11 @@ class SettingsPage extends StatelessWidget {
     this.onChoose,
     this.onLook,
     this.texts,
+    this.onSchedules,
   });
+
+  /// Shows what starts at a time; null without a host.
+  final VoidCallback? onSchedules;
 
   /// Which model writes short texts; null without a host.
   final Widget? texts;
@@ -159,6 +163,12 @@ class SettingsPage extends StatelessWidget {
           if (runs.where((h) => h.chosen && h.program == null).firstOrNull case final h?)
             _Install(h, onLook),
           ?texts,
+          if (onSchedules case final f?)
+            row(
+              'Schedules',
+              'The same task every morning, every few hours, or once at a time.',
+              AxButton(label: 'Open', onPressed: f),
+            ),
         ]),
       ],
       const SizedBox(height: 24),

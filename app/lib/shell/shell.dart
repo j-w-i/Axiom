@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 
 import '../host/host_store.dart';
 import '../host/proto.dart';
+import '../host/schedule.dart';
 import '../host/session_model.dart';
 import '../patterns/agent_bar.dart';
 import '../patterns/beside.dart';
@@ -37,6 +38,7 @@ import 'folder.dart';
 import 'terminal.dart';
 import 'texts.dart';
 import 'new_session.dart';
+import 'schedules.dart';
 import 'settings.dart';
 import 'start.dart';
 import 'talk.dart';
@@ -57,7 +59,7 @@ class Shell extends StatefulWidget {
 }
 
 /// What the display shows.
-enum _View { work, start, agent, accounts, settings }
+enum _View { work, start, agent, accounts, settings, schedules, schedule }
 
 class _ShellState extends State<Shell> with WidgetsBindingObserver {
   String? _agent;
@@ -124,6 +126,19 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         ..folder.text = widget.store.current?.workspace ?? '';
     }
     _show(_View.agent);
+  }
+
+  /// A schedule, while it is set up. A new one is kept as it was left.
+  ScheduleDraft? _schedule;
+
+  void _setSchedule(ScheduleInfo? k) {
+    if (_schedule == null || k != null || _schedule!.was != null) {
+      final was = _schedule;
+      // The page that shows it listens until the next frame.
+      if (was != null) WidgetsBinding.instance.addPostFrameCallback((_) => was.dispose());
+      _schedule = ScheduleDraft(widget.store, was: k);
+    }
+    _show(_View.schedule);
   }
 
   /// Where its person was last is where the window opens, once.
@@ -312,6 +327,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       (Command.settings, AxIcon.list),
     ])
       Found(c.label, () => _run(c), icon: icon, keys: c.keys),
+    Found('Schedules', () => _show(_View.schedules), icon: AxIcon.clock),
+    Found('New schedule', () => _setSchedule(null), icon: AxIcon.clock),
     if (s.current case final m?) ...[
       if (m.workspace != null)
         Found(
@@ -432,6 +449,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     _drafts.dispose();
     _start.dispose();
     _more?.dispose();
+    _schedule?.dispose();
     super.dispose();
   }
 
@@ -497,6 +515,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
               onFind: () => setState(() => _finding = true),
               onSettings: () => _show(_View.settings),
               onAccounts: () => _show(_View.accounts),
+              onSchedules: () => _show(_View.schedules),
               onHide: () => setState(() => _list = false),
               onAnswer: _answer,
               onOpen: _open,
@@ -506,6 +525,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
               _View.agent => 'New agent',
               _View.accounts => 'Accounts',
               _View.settings => 'Settings',
+              _View.schedules => 'Schedules',
+              _View.schedule => _schedule?.was == null ? 'New schedule' : 'Edit schedule',
               _View.work => null,
             };
             // What is said of the host goes before anything else.
@@ -556,6 +577,25 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                     unawaited(widget.store.chooseHarness(id).catchError((Object _) {})),
                 onLook: () => unawaited(widget.store.loadHarnesses().catchError((Object _) {})),
                 texts: TextsChoice(widget.store),
+                onSchedules: () => _show(_View.schedules),
+              ),
+              _ when _view == _View.schedules => SchedulesPage(
+                s,
+                onNew: () => _setSchedule(null),
+                onEdit: _setSchedule,
+                onOpen: _open,
+              ),
+              _ when _view == _View.schedule && _schedule != null => StartPage(
+                _schedule!,
+                key: ObjectKey(_schedule),
+                onStarted: (_) {
+                  final done = _schedule;
+                  _schedule = null;
+                  _show(_View.schedules);
+                  WidgetsBinding.instance.addPostFrameCallback((_) => done?.dispose());
+                },
+                onAccounts: () => _show(_View.accounts),
+                onCancel: () => _show(_View.schedules),
               ),
               _ when _view == _View.accounts => AccountsPage(
                 s,
@@ -636,7 +676,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                                         onLeave: switch (_view) {
                                           _View.start when s.current != null => _back,
                                           _View.agent ||
+                                          _View.schedules ||
                                           _View.settings when s.current != null => _back,
+                                          _View.schedule => () => _show(_View.schedules),
                                           _ => null,
                                         },
                                         onAccounts: () => _show(_View.accounts),
@@ -1106,6 +1148,7 @@ class _Side extends StatelessWidget {
     required this.onStart,
     required this.onSettings,
     required this.onAccounts,
+    required this.onSchedules,
     required this.onOpen,
     required this.onAnswer,
     required this.onFind,
@@ -1126,7 +1169,7 @@ class _Side extends StatelessWidget {
 
   /// In this folder, if one is named.
   final ValueChanged<String?> onStart;
-  final VoidCallback onSettings, onAddAgent, onAccounts;
+  final VoidCallback onSettings, onAddAgent, onAccounts, onSchedules;
 
   void _then(VoidCallback f) {
     close?.call();
@@ -1342,6 +1385,16 @@ class _Side extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // Not before there is one: they are made from Settings and the search.
+              if (store.schedules.isNotEmpty || view == _View.schedules) ...[
+                NavRow(
+                  AxIcon.clock,
+                  'Schedules',
+                  selected: view == _View.schedules || view == _View.schedule,
+                  onPressed: onSchedules,
+                ),
+                const SizedBox(height: 3),
+              ],
               NavRow(
                 AxIcon.list,
                 'Settings',
