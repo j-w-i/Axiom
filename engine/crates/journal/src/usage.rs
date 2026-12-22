@@ -356,36 +356,37 @@ pub(crate) fn sum(
         UsageBy::Account => "connection, harness".into(),
         UsageBy::Session => "session, null".into(),
     };
-    // One look at it: nothing is added between the three.
+    // One look at it: nothing is added between the two.
     let tx = db.unchecked_transaction()?;
     let mut all = Groups::default();
     {
+        // The greatest costs first, should there be too many kinds.
         let mut q = tx.prepare_cached(&format!(
             "select {key}, sum(input), sum(cache_read), sum(cache_write), sum(output),
                sum(reasoning), max(case when input is null and cache_read is null and
                  cache_write is null and output is null and reasoning is null then null
-                 else provenance end)
-             from usage where at>=? and at<? group by 1, 2"
+                 else provenance end), sum(cost), currency, lane, cost_provenance
+             from usage where at>=? and at<? group by 1, 2, 10, 11, 12 order by 9 desc"
         ))?;
         let mut rows = q.query([from, to])?;
         while let Some(r) = rows.next()? {
             let n = |i: usize| r.get::<_, Option<i64>>(i).map(|n| n.map(as_u64));
             let (tokens, sure) = ([n(2)?, n(3)?, n(4)?, n(5)?, n(6)?], r.get(7)?);
-            all.each(r, |row| tokens_to(row, tokens, sure))?;
-        }
-        let mut q = tx.prepare_cached(&format!(
-            "select {key}, sum(cost), currency, lane, cost_provenance from usage
-             where at>=? and at<? and cost is not null group by 1, 2, 4, 5, 6 order by 3 desc"
-        ))?;
-        let mut rows = q.query([from, to])?;
-        while let Some(r) = rows.next()? {
-            let cost = UsageCost {
-                amount: r.get(2)?,
-                currency: r.get(3)?,
-                lane: from_word(r.get(4)?).unwrap_or_default(),
-                provenance: from_word(r.get(5)?).unwrap_or(Provenance::Unknown),
+            let cost = match r.get::<_, Option<f64>>(8)? {
+                Some(amount) => Some(UsageCost {
+                    amount,
+                    currency: r.get(9)?,
+                    lane: from_word(r.get(10)?).unwrap_or_default(),
+                    provenance: from_word(r.get(11)?).unwrap_or(Provenance::Unknown),
+                }),
+                None => None,
             };
-            all.each(r, |row| cost_to(row, &cost))?;
+            all.each(r, |row| {
+                tokens_to(row, tokens, sure);
+                if let Some(c) = &cost {
+                    cost_to(row, c);
+                }
+            })?;
         }
         // Of what still runs, more may be said.
         let mut q = tx.prepare_cached(&format!(
