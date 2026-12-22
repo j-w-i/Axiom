@@ -256,6 +256,12 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   /// What the search looks through in place of everything: what an agent was asked.
   List<Found>? _prompts;
 
+  /// The search goes, and the next one is of everything.
+  void _found() {
+    _finding = false;
+    _prompts = null;
+  }
+
   void _amongPrompts(AgentModel a) {
     final all = promptsOf(a), n = all.length;
     setState(() {
@@ -448,7 +454,10 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   /// The window's own keys, wherever the keyboard is. What it takes nobody else is given.
   bool _key(KeyEvent e) {
-    if (!_pressed(e)) return false;
+    // Held down it says itself again, to nobody either.
+    final again = e is KeyRepeatEvent && e.physicalKey == _took?.physicalKey;
+    if (e is KeyDownEvent) _took = null;
+    if (!again && !_pressed(e)) return false;
     _took = e;
     return true;
   }
@@ -612,14 +621,14 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   /// A folder that was asked for from outside: a session could begin there, and nothing does.
   void _folder(String path) {
     if (!mounted) return;
-    setState(() => _finding = false);
+    setState(_found);
     _startIn(path);
   }
 
   /// The same with words for its box: they are shown there, and its person sends them or does not.
   void _filled(String path, Filled words) {
     if (!mounted) return;
-    setState(() => _finding = false);
+    setState(_found);
     _start.handed.take(path, words);
     _show(_View.start);
   }
@@ -1032,10 +1041,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                         among: _prompts == null
                             ? 'Search sessions and actions'
                             : 'Search the prompts of this conversation',
-                        onClose: () => setState(() {
-                          _finding = false;
-                          _prompts = null;
-                        }),
+                        onClose: () => setState(_found),
                       ),
                     ),
                   ),

@@ -6,6 +6,7 @@ import 'package:axiom/patterns/session_panel.dart';
 import 'package:axiom/patterns/transcript_parts.dart';
 import 'package:axiom/shell/find.dart';
 import 'package:axiom/shell/keys_page.dart';
+import 'package:axiom/shell/model_picker.dart';
 import 'package:axiom/shell/settings.dart';
 import 'package:axiom/shell/shell.dart';
 import 'package:axiom/shell/terminal.dart';
@@ -163,6 +164,13 @@ void main() {
           'teleport': ['main+shift+t'],
         });
         expect(next.allUsual().isUsual, isTrue);
+        // By hand a letter may be written large.
+        expect(
+          Keymap.decode({
+            'find': ['main+J'],
+          }).holder(k('main+j')),
+          Command.find,
+        );
         // Two commands with one key: the first has it.
         final both = Keymap.decode({
           'find': ['f3'],
@@ -342,6 +350,7 @@ void main() {
     await t.tap(find.text('Reset all keys'));
     await settled(t);
     expect(prefs.value, const Prefs());
+    expect(find.bySemanticsLabel('All keys are as they come'), findsOneWidget);
     expect(find.text('Reset all keys'), findsNothing);
   });
 
@@ -439,6 +448,97 @@ void main() {
     await t.ensureVisible(find.text('Reset'));
     await t.pump();
     await snap(t, 'keys-small');
+  });
+
+  for (final mac in [true, false]) {
+    testWidgets('what types a character is told from what is a key', (t) async {
+      Future<KeyChord?> press(
+        List<LogicalKeyboardKey> held,
+        LogicalKeyboardKey k, [
+        PhysicalKeyboardKey at = PhysicalKeyboardKey.keyK,
+      ]) async {
+        for (final h in held) {
+          await t.sendKeyDownEvent(h);
+        }
+        final got = KeyChord.of(
+          KeyDownEvent(physicalKey: at, logicalKey: k, timeStamp: Duration.zero),
+        );
+        for (final h in held) {
+          await t.sendKeyUpEvent(h);
+        }
+        return got;
+      }
+
+      const typed = LogicalKeyboardKey(0x2DA);
+      // With Option a letter is another character: it is known by where it is, on macOS.
+      expect(await press([alt], typed), mac ? k('alt+k') : const KeyChord(typed, alt: true));
+      if (!mac) {
+        // AltGr, which the test's keyboard does not have.
+        const at = PhysicalKeyboardKey.altRight, graph = LogicalKeyboardKey.altGraph;
+        final keys = HardwareKeyboard.instance;
+        keys.handleKeyEvent(
+          const KeyDownEvent(physicalKey: at, logicalKey: graph, timeStamp: Duration.zero),
+        );
+        expect(await press([ctrl], LogicalKeyboardKey.keyQ), isNull);
+        keys.handleKeyEvent(
+          const KeyUpEvent(physicalKey: at, logicalKey: graph, timeStamp: Duration.zero),
+        );
+      }
+      // The system's own key elsewhere.
+      expect(await press([cmd], LogicalKeyboardKey.keyK), mac ? k('main+k') : isNull);
+    }, variant: TargetPlatformVariant.only(mac ? TargetPlatform.macOS : TargetPlatform.linux));
+  }
+
+  testWidgets('a key the window took is nobody else\'s while it is held down', (t) async {
+    await shell(t);
+    final heard = <LogicalKeyboardKey>[], root = FocusManager.instance.rootScope;
+    root.onKeyEvent = (_, e) {
+      heard.add(e.logicalKey);
+      return KeyEventResult.ignored;
+    };
+    addTearDown(() => root.onKeyEvent = null);
+    final b = LogicalKeyboardKey.keyB;
+    await t.sendKeyDownEvent(ctrl);
+    expect(await t.sendKeyDownEvent(b), isTrue);
+    await settled(t);
+    final shown = find.text('Accounts').evaluate().length;
+    expect(await t.sendKeyRepeatEvent(b), isTrue);
+    await settled(t);
+    expect(find.text('Accounts').evaluate().length, shown, reason: 'it is done once');
+    expect(heard, isNot(contains(b)));
+    await t.sendKeyUpEvent(b);
+    // Another one that it did not take goes where it went.
+    expect(await t.sendKeyDownEvent(LogicalKeyboardKey.keyJ), isFalse);
+    expect(await t.sendKeyRepeatEvent(LogicalKeyboardKey.keyJ), isFalse);
+    expect(heard, contains(LogicalKeyboardKey.keyJ));
+    await t.sendKeyUpEvent(LogicalKeyboardKey.keyJ);
+    await t.sendKeyUpEvent(ctrl);
+  });
+
+  testWidgets('a number is a model while they are chosen from, and a session after', (t) async {
+    final (s, _) = await shell(t);
+    s.sessions = [
+      for (final id in ['s1', 's2'])
+        SessionInfo.decode({
+          'id': id,
+          'title': id,
+          'created': 0,
+          'updated': 0,
+          'last_seq': 0,
+          'running': false,
+        }),
+    ];
+    bool opened() => s.calls.any((c) => c.first == 'open');
+    await chord(t, [ctrl, shift, LogicalKeyboardKey.keyM]);
+    expect(find.byType(ModelPicker), findsOneWidget);
+    await chord(t, [ctrl, LogicalKeyboardKey.digit2]);
+    expect(opened(), isFalse);
+    if (find.byType(ModelPicker).evaluate().isNotEmpty) {
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settled(t);
+    }
+    await chord(t, [ctrl, LogicalKeyboardKey.digit2]);
+    expect(opened(), isTrue);
   });
 
   testWidgets('no key goes round what a yes waits for', (t) async {

@@ -291,7 +291,7 @@ class StartDraft extends ChangeNotifier {
   final model = TextEditingController(), name = TextEditingController();
 
   /// What came for the box from outside.
-  late final handed = Handed(say, folder)..addListener(tell);
+  late final handed = Handed(say, folder, asItWas: _asItWas)..addListener(tell);
 
   /// What it runs with: unless its person chooses, an account's model in whichever runs them.
   String harness = chosenRunner;
@@ -411,6 +411,22 @@ class StartDraft extends ChangeNotifier {
   }
 
   String _where = '';
+
+  /// What it runs with and what it may do, to be had again: another folder can bring its own.
+  VoidCallback _asItWas() {
+    final (h, c, a, m) = (harness, connection, account, model.text);
+    final (e, s, may, picked) = (effort, speed, access, _picked);
+    return () => change(() {
+      harness = h;
+      connection = c;
+      account = a;
+      model.text = m;
+      effort = e;
+      speed = s;
+      access = may;
+      _picked = picked;
+    });
+  }
 
   bool _recalled = false;
 
