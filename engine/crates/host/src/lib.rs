@@ -17,6 +17,7 @@ mod editor;
 mod faults;
 mod files;
 mod folders;
+pub mod hidden;
 mod limits;
 mod log;
 pub mod mcp;
