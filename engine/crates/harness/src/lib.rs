@@ -212,6 +212,11 @@ impl Harness {
         matches!(self, Harness::Claude(_) | Harness::Codex)
     }
 
+    /// Whether it may say how much of a plan is used ([`Caps::quota`]), before it is started.
+    pub fn tells_limits(&self) -> bool {
+        matches!(self, Harness::Claude(_) | Harness::Codex)
+    }
+
     /// Whether it can be told to be fast, before it is started.
     pub fn takes_speed(&self) -> bool {
         // `fastMode` in `--settings`: code.claude.com/docs/en/fast-mode, read 2026-11-26.

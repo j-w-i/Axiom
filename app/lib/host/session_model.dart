@@ -108,12 +108,25 @@ class AgentModel extends ChangeNotifier {
   List<Todo> steps = const [];
   String? stepsText;
   bool get plans => steps.isNotEmpty || stepsText != null;
+
+  /// How full its context is, 0 to 1; and in tokens, where that is said.
   double? context;
+  int? contextUsed, contextWindow;
   Known contextKnown = Known.unknown;
+
+  void _full(double? share, Known known, {int? used, int? window}) {
+    context = share;
+    contextKnown = known;
+    contextUsed = used;
+    contextWindow = window;
+  }
 
   /// How its last run ended, if it ended badly; what the provider or harness said.
   Outcome? ended;
   String? error;
+
+  /// What it runs on was spent, when its last run ended.
+  LimitStop? limit;
   final List<ItemModel> items = [];
 
   /// It goes on from another's conversation: those items are its own too. Of a branch of Axiom's own
@@ -222,6 +235,13 @@ class SessionModel extends ChangeNotifier {
         return true;
       case AgentChanged(:final agent, :final execution, :final access):
         if (agents[agent] case final a?) {
+          final was = a.execution;
+          // Another model has another window, and another account does not know what was said.
+          if ((was.model, was.connection) != (execution.model, execution.connection)) {
+            a
+              .._full(null, Known.unknown)
+              ..limit = null;
+          }
           a
             ..execution = execution
             ..access = access;
@@ -240,15 +260,17 @@ class SessionModel extends ChangeNotifier {
           a
             ..run = run
             ..ended = null
+            ..limit = null
             ..error = null;
           touched.add(a);
         }
         return true;
-      case RunEnded(:final run, :final outcome, :final error):
+      case RunEnded(:final run, :final outcome, :final error, :final limit):
         if (agents[_runs.remove(run)] case final a?) {
           a
             ..run = null
             ..ended = outcome
+            ..limit = limit
             ..error = error == null ? null : visible(error);
           // Whatever its last state said, nothing of it runs any more.
           if (a.phase == AgentPhase.running || a.phase == AgentPhase.asking) {
@@ -297,12 +319,17 @@ class SessionModel extends ChangeNotifier {
       case RequestClosed(:final request):
         requests.remove(request);
         return true;
-      case UsageReported(:final agent, :final usage, :final provenance, :final cut):
-        // An answer that broke off says nothing of how full the context is.
-        if (agents[agent] case final a? when !cut) {
-          a
-            ..context = usage.context
-            ..contextKnown = provenance;
+      case UsageReported(:final agent, :final usage, :final provenance, :final cut, :final aside):
+        // One that says nothing of how full the context is leaves what is known; an answer that broke
+        // off, or was given to something else than the conversation, says nothing of it.
+        if (agents[agent] case final a? when !cut && !aside && usage.context != null) {
+          a._full(usage.context, provenance);
+          touched.add(a);
+        }
+      case AgentContext(:final agent, :final used, :final window, :final provenance):
+        if (agents[agent] case final a?) {
+          final share = used == null || window == null || window <= 0 ? null : used / window;
+          a._full(share, provenance, used: used, window: window);
           touched.add(a);
         }
       case TodoSaid(:final agent, :final steps, :final text):

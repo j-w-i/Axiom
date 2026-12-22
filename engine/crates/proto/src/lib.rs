@@ -1054,6 +1054,9 @@ pub struct HarnessInfo {
     /// It can be told how hard to try (`low`, `medium`, `high`).
     #[serde(default)]
     pub effort: bool,
+    /// It may say how much of its account's plan is used, while it runs.
+    #[serde(default, skip_serializing_if = "not")]
+    pub tells_limits: bool,
     /// What an account of it beside the first is called as a provider, if there can be any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accounts: Option<String>,
@@ -1821,6 +1824,7 @@ pub const KNOWN: &[&str] = &[
     "request.opened",
     "request.closed",
     "usage",
+    "agent.context",
     "todo",
 ];
 

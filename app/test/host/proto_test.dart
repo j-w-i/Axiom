@@ -37,6 +37,13 @@ void main() {
     expect((b[AgentStateChanged]! as AgentStateChanged).state, AgentPhase.asking);
     final ended = b[RunEnded]! as RunEnded;
     expect([ended.outcome, ended.error], [Outcome.failed, 'why']);
+    final stop = ended.limit!;
+    expect([stop.window, stop.resetsAt, stop.billing], ['5 hours', 1795600000000, true]);
+    final full = b[AgentContext]! as AgentContext;
+    expect(
+      [full.agent, full.used, full.window, full.provenance],
+      ['a_1', 84000, 200000, Known.estimated],
+    );
     final tool = b[ItemStarted]! as ItemStarted;
     expect([tool.kind, tool.name, (tool.args! as Json)['path']], [ItemKind.tool, 'read', 'x']);
     expect((b[ItemDelta]! as ItemDelta).text, 'tö\n"k"');
@@ -75,7 +82,7 @@ void main() {
     expect([s.id, s.lastSeq, s.running], ['s_1', 3, true]);
     expect((messages[3] as Failed).code, 'not_found');
     expect((messages[4] as Fault).words, 'cannot be read');
-    expect((messages.last as FolderOpened).path, '/w');
+    expect(messages.whereType<FolderOpened>().single.path, '/w');
     final status = (messages[5] as Answered).result! as Json;
     expect([status['damaged'], (status['faults']! as List<Object?>).length], ['why', 1]);
     final cut = (messages[6] as Events).events;
@@ -115,6 +122,27 @@ void main() {
       final l = HostLimit.decode({'of': 'x', 'what': 'y', 'most': most, 'unit': unit});
       expect(l.amount, want);
     }
+  });
+
+  test('how much of each plan is used arrives, and that it changed', () {
+    Object? result(int id) => messages.whereType<Answered>().firstWhere((m) => m.id == id).result;
+    final all = [for (final j in result(26)! as List<Object?>) AccountLimits.decode(j! as Json)];
+    expect([for (final a in all) (a.harness, a.connection)], [('claude', 'c_2'), ('codex', null)]);
+    expect(all[1].windows, isEmpty);
+    final [hours, week] = all[0].windows;
+    expect(
+      [hours.id, hours.name, hours.kind, hours.used, hours.minutes, hours.reached, hours.known],
+      ['five_hour', '5 hours', WindowKind.session, .83, 300, true, Known.reported],
+    );
+    expect([hours.resetsAt, hours.at], [1795600000000, 1795590000000]);
+    // What was not said is not nothing.
+    expect(
+      [week.kind, week.used, week.resetsAt, week.minutes, week.reached],
+      [WindowKind.week, null, null, null, false],
+    );
+    final w = Waits.decode((result(27)! as List<Object?>).single! as Json);
+    expect([w.need, w.resetsAt], [Need.limit, 1795600000000]);
+    expect(messages.whereType<LimitsChanged>().single.count, 4);
   });
 
   test('what a person reads in a folder arrives, and what agents left running', () {
@@ -392,6 +420,48 @@ void main() {
         [a.phase, a.ended, a.error],
         [AgentPhase.failed, Outcome.failed, '429 from the provider'],
       );
+    });
+
+    test('how full a context is stands until it is said again, or is not known', () {
+      final m = SessionModel('s')..apply(start());
+      final a = m.agents['a']!;
+      List<Object?> now() => [a.context, a.contextUsed, a.contextWindow, a.contextKnown];
+      m.apply([e(4, const AgentContext('a', 50, null, Known.reported))]);
+      expect(now(), [null, 50, null, Known.reported]);
+      m.apply([e(5, const AgentContext('a', 50, 200, Known.reported))]);
+      expect(now(), [.25, 50, 200, Known.reported]);
+      // What was used in a turn, or beside the conversation, says nothing of it.
+      m.apply([
+        e(6, UsageReported('a', Usage.decode({'output': 9}), Known.reported)),
+        e(7, UsageReported('a', Usage.decode({'context': .9}), Known.reported, aside: true)),
+        e(8, UsageReported('a', Usage.decode({'context': .9}), Known.reported, cut: true)),
+      ]);
+      expect(now(), [.25, 50, 200, Known.reported]);
+      m.apply([
+        e(9, UsageReported('a', Usage.decode({'context': .5}), Known.reported)),
+      ]);
+      expect(now(), [.5, null, null, Known.reported]);
+      m.apply([e(10, const AgentContext('a', null, null, Known.reported))]);
+      expect(now().take(3), [null, null, null]);
+      // Another model has another window.
+      m.apply([e(11, const AgentContext('a', 50, 200, Known.reported))]);
+      m.apply([e(12, const AgentChanged('a', Execution(harness: 'h', effort: 'low'), null))]);
+      expect(a.context, .25);
+      m.apply([e(13, const AgentChanged('a', Execution(harness: 'h', model: 'n'), null))]);
+      expect(now(), [null, null, null, Known.unknown]);
+    });
+
+    test('a limit is known until it works again', () {
+      const stop = LimitStop(window: '5 hours', resetsAt: 9);
+      final m = SessionModel('s')
+        ..apply([
+          ...start(),
+          e(4, const RunStarted('r', 'a')),
+          e(5, const RunEnded('r', Outcome.failed, 'no more', limit: stop)),
+        ]);
+      expect(m.agents['a']!.limit?.window, '5 hours');
+      m.apply([e(6, const RunStarted('r2', 'a'))]);
+      expect(m.agents['a']!.limit, isNull);
     });
 
     test('names cannot hide or reorder anything', () {

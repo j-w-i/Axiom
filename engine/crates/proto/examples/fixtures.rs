@@ -143,12 +143,6 @@ fn main() -> Result<(), serde_json::Error> {
             window: Some(200_000),
             provenance: Provenance::Estimated,
         },
-        Body::AgentContext {
-            agent: AgentId("a_1".into()),
-            used: None,
-            window: None,
-            provenance: Provenance::Reported,
-        },
     ];
     let cut = vec![
         Event {
@@ -494,6 +488,7 @@ fn main() -> Result<(), serde_json::Error> {
                 accounts_need_trust: true,
                 access: vec![Access::Read, Access::Ask, Access::Work],
                 effort: false,
+                tells_limits: true,
                 accounts: None,
                 own: false,
                 runs: vec!["anthropic".into(), "lm-studio".into()],

@@ -174,6 +174,7 @@ impl Known {
             // As it runs an account's model, set up by Axiom.
             accounts_need_trust: self.runs.is_some() && access(false, true).is_empty(),
             effort: self.harness.takes_effort(),
+            tells_limits: self.harness.tells_limits(),
             accounts: crate::connections::provider_of(&self.id).map(str::to_owned),
             // Those that run accounts' models run them as Axiom sets them up for that.
             access: if self.runs.is_some() { access(true, true) } else { trusted },
