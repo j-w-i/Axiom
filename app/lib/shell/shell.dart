@@ -329,7 +329,10 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   /// The window's own keys, wherever the keyboard is. What it takes nobody else is given.
   bool _key(KeyEvent e) {
-    if (!_pressed(e)) return false;
+    // Held down it says itself again, to nobody either.
+    final again = e is KeyRepeatEvent && e.physicalKey == _took?.physicalKey;
+    if (e is KeyDownEvent) _took = null;
+    if (!again && !_pressed(e)) return false;
     _took = e;
     return true;
   }

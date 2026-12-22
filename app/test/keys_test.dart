@@ -441,6 +441,24 @@ void main() {
     await snap(t, 'keys-small');
   });
 
+  testWidgets('a key the window took is nobody else\'s while it is held down', (t) async {
+    await shell(t);
+    final b = LogicalKeyboardKey.keyB;
+    await t.sendKeyDownEvent(ctrl);
+    expect(await t.sendKeyDownEvent(b), isTrue);
+    await settled(t);
+    final shown = find.text('Accounts').evaluate().length;
+    expect(await t.sendKeyRepeatEvent(b), isTrue);
+    await settled(t);
+    expect(find.text('Accounts').evaluate().length, shown, reason: 'it is done once');
+    await t.sendKeyUpEvent(b);
+    // Another one that it did not take goes where it went.
+    expect(await t.sendKeyDownEvent(LogicalKeyboardKey.keyJ), isFalse);
+    expect(await t.sendKeyRepeatEvent(LogicalKeyboardKey.keyJ), isFalse);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.keyJ);
+    await t.sendKeyUpEvent(ctrl);
+  });
+
   testWidgets('no key goes round what a yes waits for', (t) async {
     final prefs = Prefs(keys: const Keymap().take(Command.allow, k('main+alt+k')));
     final (s, _) = await shell(t, was: prefs);
