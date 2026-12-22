@@ -363,12 +363,14 @@ class PlanWarning extends StatelessWidget {
       if (w == null) return const SizedBox.shrink();
       final v = windowOf(w, now);
       final of = w.id == 'plan' ? '' : ' (${_named(w)})';
-      final resets = v.resets == null ? '' : ' It resets ${v.resets}.';
+      final what = w.reached
+          ? 'The limit of this account\'s plan is reached$of.'
+          : '${v.text} of this account\'s plan is used$of.';
+      if (v.resets == null) return _Said(what);
+      // How long it still is changes with every minute: aloud, only when.
       return _Said(
-        w.reached
-            ? 'The limit of this account\'s plan is reached$of.$resets'
-            : '${v.text} of this account\'s plan is used$of.$resets',
-        warns: true,
+        '$what It resets ${v.resets}.',
+        spoken: '$what It resets ${_when(w.resetsAt!, now)}.',
       );
     });
   }
@@ -398,14 +400,19 @@ class LimitLine extends StatelessWidget {
 }
 
 class _Said extends StatelessWidget {
-  const _Said(this.words, {this.warns = true});
+  const _Said(this.words, {this.warns = true, this.spoken});
   final String words;
+
+  /// Where that is something else: said again whenever it changes.
+  final String? spoken;
   final bool warns;
   @override
   Widget build(BuildContext context) {
     final t = Ax.of(context), c = t.colors;
     return Semantics(
       liveRegion: true,
+      label: spoken,
+      excludeSemantics: spoken != null,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

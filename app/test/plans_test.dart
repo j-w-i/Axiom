@@ -306,6 +306,17 @@ void main() {
     expect(find.textContaining('plan'), findsNothing);
   });
 
+  testWidgets('a warning is spoken once, and not again with every minute', (t) async {
+    final s = store(plans);
+    addTearDown(s.dispose);
+    await page(t, Center(child: PlanWarning(s, 'claude', 'c_w')), size: const Size(700, 200));
+    String said() => t.getSemantics(find.textContaining('plan is used')).label;
+    final before = said();
+    EachMinute.clock = () => now.add(minute * 7);
+    await t.pump(const Duration(minutes: 1));
+    expect(said(), before);
+  });
+
   testWidgets('with letters twice as large each service still says its figure', (t) async {
     final s = store([
       ...plans,
