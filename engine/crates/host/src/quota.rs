@@ -35,6 +35,8 @@ type Key = (String, Option<String>);
 pub struct Quota {
     file: PathBuf,
     all: Mutex<BTreeMap<Key, Vec<PlanWindow>>>,
+    /// Held while the file is written: by one at a time, and the last with the last word.
+    writes: Mutex<()>,
     changed: watch::Sender<u64>,
 }
 
@@ -76,7 +78,12 @@ impl Quota {
             let windows = a.windows.into_iter().take(WINDOWS);
             ((a.harness, a.connection), windows.collect())
         });
-        Self { file: file.into(), all: Mutex::new(all.collect()), changed: watch::Sender::new(0) }
+        Self {
+            file: file.into(),
+            all: Mutex::new(all.collect()),
+            writes: Mutex::new(()),
+            changed: watch::Sender::new(0),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, BTreeMap<Key, Vec<PlanWindow>>> {
@@ -141,7 +148,7 @@ impl Quota {
         new
     }
 
-    /// An account that is gone has no limits.
+    /// An account that is gone has no limits, on the drive either.
     pub fn forget(&self, connection: &str) {
         let mut all = self.lock();
         let n = all.len();
@@ -149,6 +156,7 @@ impl Quota {
         let gone = all.len() != n;
         drop(all);
         if gone {
+            self.write();
             self.changed.send_modify(|n| *n += 1);
         }
     }
@@ -199,11 +207,15 @@ impl Quota {
     }
 
     pub fn write(&self) {
-        let all = self.list(0);
-        let text = serde_json::to_string_pretty(&all).unwrap_or_default();
-        if let Err(e) = private_file(&self.file, &text) {
+        if let Err(e) = self.put_down() {
             log::note(format!("{}: {e}", self.file.display()));
         }
+    }
+
+    fn put_down(&self) -> std::io::Result<()> {
+        let _one = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        let text = serde_json::to_string_pretty(&self.list(0))?;
+        private_file(&self.file, &text)
     }
 
     /// Writes it down as it changes, until this is dropped. What came after the last time is for
@@ -357,6 +369,7 @@ mod tests {
         assert_eq!(again.list(NOW), q.list(NOW));
         q.forget("c_1");
         assert_eq!(q.list(NOW).len(), 2);
+        assert_eq!(Quota::open(&d.path().join("quota.json")).list(NOW).len(), 2, "at once");
     }
 
     #[test]
@@ -458,6 +471,25 @@ mod tests {
         // One that reset long ago is not what stops it now.
         let s = q.stop("claude", None, named, Some((NOW + HOUR) / 1000), NOW + 3 * HOUR);
         assert_eq!((s.window, s.resets_at), (None, None));
+    }
+
+    #[test]
+    fn two_that_write_at_once_leave_the_last_word() {
+        let (d, q) = open();
+        let file = d.path().join("quota.json");
+        std::thread::scope(|s| {
+            for t in 0..4 {
+                let q = &q;
+                s.spawn(move || {
+                    for n in 0..40u64 {
+                        let used = Some((n * 4 + t) as f64 / 1000.0);
+                        q.put("codex", None, &limit(&format!("w{t}"), used, None), NOW);
+                        q.put_down().unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(Quota::open(&file).list(NOW), q.list(NOW));
     }
 
     #[test]
