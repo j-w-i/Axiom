@@ -61,6 +61,20 @@ pub enum Kind {
     Other,
 }
 
+/// A file's size, and when it was last written to, milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stand {
+    pub size: u64,
+    pub changed: u64,
+}
+
+/// What a folder holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    pub name: String,
+    pub folder: bool,
+}
+
 const MOST_LINKS: usize = 40;
 
 /// Opens the root that holds `place` and walks to it. `roots` are from the session's record and
@@ -223,6 +237,34 @@ impl Spot {
             return Err(FsError::NotFile(self.shown().into()));
         }
         Ok((f, m.len()))
+    }
+
+    /// A plain file to be read piece by piece, and how it stands.
+    pub fn reader(&self) -> Result<(std::fs::File, Stand), FsError> {
+        if self.kind != Kind::File {
+            return Err(FsError::NotFile(self.shown().into()));
+        }
+        let (f, size) = self.open()?;
+        let f = f.into_std();
+        let since = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).ok();
+        let changed = f.metadata().and_then(|m| m.modified()).ok().and_then(since);
+        let changed = changed.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        Ok((f, Stand { size, changed }))
+    }
+
+    /// What is in a folder: its plain files and folders, no links, those with names that can be
+    /// written down. At most `most` entries are looked at; whether that was all.
+    pub fn names(&self, most: usize) -> Result<(Vec<Named>, bool), FsError> {
+        let mut entries = self.folder()?.entries().map_err(|e| self.err(e))?;
+        let mut out = Vec::new();
+        for e in entries.by_ref().take(most).flatten() {
+            let Ok(kind) = e.file_type() else { continue };
+            let Ok(name) = e.file_name().into_string() else { continue };
+            if kind.is_file() || kind.is_dir() {
+                out.push(Named { name, folder: kind.is_dir() });
+            }
+        }
+        Ok((out, entries.next().is_none()))
     }
 
     /// The whole file, if it has at most `most` bytes.
@@ -416,6 +458,25 @@ mod tests {
         assert!(t.find("").unwrap().folder().unwrap().exists("a"));
         assert!(t.find("a").unwrap().folder().unwrap().exists("f"));
         assert!(matches!(find(&[], &t.root), Err(FsError::Outside(_))));
+    }
+
+    #[test]
+    fn names_are_of_files_and_folders_and_not_of_links() {
+        let t = t();
+        symlink(&t.out, t.path("l")).unwrap();
+        symlink("a/f", t.path("l2")).unwrap();
+        std::fs::write(t.path("g"), "abc").unwrap();
+        let (mut all, whole) = t.find("").unwrap().names(10).unwrap();
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+        let all: Vec<_> = all.iter().map(|n| (n.name.as_str(), n.folder)).collect();
+        assert_eq!((all, whole), (vec![("a", true), ("g", false)], true));
+        assert!(!t.find("").unwrap().names(1).unwrap().1);
+        let (mut f, how) = t.find("g").unwrap().reader().unwrap();
+        let mut text = String::new();
+        f.read_to_string(&mut text).unwrap();
+        assert_eq!((text.as_str(), how.size), ("abc", 3));
+        assert!(how.changed > 1_600_000_000_000);
+        assert!(t.find("a").unwrap().reader().is_err());
     }
 
     #[test]

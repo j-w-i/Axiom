@@ -697,3 +697,26 @@ fn the_record_of_one_session_the_last_first() {
     assert_eq!(of("t", None, 10), [body("t", 2)]);
     assert!(of("u", None, 10).is_empty());
 }
+
+#[test]
+fn a_session_comes_whole_or_not_at_all() {
+    let mut j = Journal::in_memory().unwrap();
+    let (id, a) = (SessionId("s_b".into()), AgentId("a".into()));
+    let first = |at| Event {
+        seq: 1,
+        at,
+        body: Body::SessionCreated { title: "T".into(), workspace: Some("/w".into()) },
+    };
+    let titled = |seq| Event { seq, at: 20, body: Body::SessionTitled { title: "U".into() } };
+    // A number is missing: nothing of it is there, and it can come again.
+    assert!(j.bring(&id, &[first(10), titled(3)], &a, "{}").is_err());
+    assert_eq!(j.session(&id).unwrap(), None);
+    assert!(j.bring(&id, &[titled(1)], &a, "{}").is_err());
+    assert!(j.bring(&id, &[first(10), titled(2)], &a, "{}").unwrap());
+    let s = j.session(&id).unwrap().unwrap();
+    assert_eq!((s.title.as_str(), s.created, s.updated, s.last_seq), ("U", 10, 20, 2));
+    // The second time changes nothing.
+    assert!(!j.bring(&id, &[first(99)], &a, "other").unwrap());
+    assert_eq!(j.session(&id).unwrap().unwrap(), s);
+    assert_eq!(j.read(&id, 0, usize::MAX).unwrap().len(), 2);
+}

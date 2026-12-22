@@ -238,6 +238,40 @@ impl Journal {
         Ok(Event { seq: 1, at, body })
     }
 
+    /// A session that is there with all of what was said in it, and its agent, at once: all of it or
+    /// nothing. False, and nothing changed, if there is a session of that name. `events` begin with
+    /// the session's own.
+    pub fn bring(
+        &mut self,
+        id: &SessionId,
+        events: &[Event],
+        agent: &AgentId,
+        setup: &str,
+    ) -> Result<bool> {
+        let Some((first, rest)) = events.split_first() else {
+            return Err(Error::Damaged("a session without a beginning".into()));
+        };
+        let Body::SessionCreated { title, workspace } = &first.body else {
+            return Err(Error::Damaged("a session begins with its creation".into()));
+        };
+        self.commit(Durability::Intent, |j| {
+            let new = j.db.prepare_cached(
+                "insert or ignore into session(id, title, workspace, created, updated, last_seq)
+                 values(?,?,?,?,?,1)",
+            )?
+            .execute(params![id.0, title, workspace, as_i64(first.at), as_i64(first.at)])?;
+            if new == 0 {
+                return Ok(false);
+            }
+            j.db.prepare_cached("insert into event(session, seq, at, body) values(?,1,?,?)")?
+                .execute(params![id.0, as_i64(first.at), serde_json::to_string(&first.body)?])?;
+            j.append_in(id, rest)?;
+            j.db.prepare_cached("insert into agent(session, id, setup) values(?,?,?)")?
+                .execute(params![id.0, agent.0, setup])?;
+            Ok(true)
+        })
+    }
+
     /// Appends in order. Sequence numbers must follow on; nothing is written if they do not.
     pub fn append(&mut self, id: &SessionId, events: &[Event]) -> Result<()> {
         self.append_group(&[(id, events)])?.pop().unwrap_or(Ok(()))
