@@ -299,7 +299,7 @@ class _SchedulesPageState extends State<SchedulesPage> {
             ),
             const SizedBox(width: 12),
             AxPopover(
-              width: 220,
+              width: MediaQuery.textScalerOf(context).scale(220),
               alignEnd: true,
               anchor: (_, open, toggle) => AxButton.icon(
                 AxIcon.more,
@@ -377,7 +377,7 @@ class _SchedulesPageState extends State<SchedulesPage> {
                 AxButton(
                   label: _open.contains(k.id) ? 'Less' : 'Earlier',
                   tone: AxTone.quiet,
-                  size: 26,
+                  size: MediaQuery.textScalerOf(context).scale(26),
                   onPressed: () =>
                       setState(() => _open.contains(k.id) ? _open.remove(k.id) : _open.add(k.id)),
                 ),
@@ -386,20 +386,18 @@ class _SchedulesPageState extends State<SchedulesPage> {
         if (_leaving == k.id)
           Padding(
             padding: const EdgeInsets.only(top: 10, bottom: 2),
-            child: Row(
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Expanded(
-                  child: Text(
-                    'Remove it? The sessions it has begun stay.',
-                    style: t.type.label.ink(c.ink2),
-                  ),
-                ),
+                Text('Remove it? The sessions it has begun stay.', style: t.type.label.ink(c.ink2)),
                 AxButton(
                   label: 'Keep',
                   autofocus: true,
                   onPressed: () => setState(() => _leaving = null),
                 ),
-                const SizedBox(width: 8),
                 AxButton(
                   label: 'Remove',
                   onPressed: busy
@@ -492,6 +490,9 @@ class ScheduleDraft extends StartDraft {
 
   /// What is changed; null: another is made.
   final ScheduleInfo? was;
+
+  /// The host has it.
+  bool saved = false;
   final DateTime Function() now;
   final time = TextEditingController(text: '09:00');
   _Kind _kind = _Kind.days;
@@ -505,9 +506,6 @@ class ScheduleDraft extends StartDraft {
   }
 
   /// `9`, `9:30`, `21.05`, `9 pm`: the minute of the day, or null.
-
-  /// The host has it.
-  bool saved = false;
   static int? minuteOf(String s) {
     final m = RegExp(
       r'^(\d{1,2})(?:[:.](\d{2}))?\s*([ap])?\.?(?:m\.?)?$',
@@ -589,6 +587,7 @@ class ScheduleDraft extends StartDraft {
         id: k?.id,
         on: on,
       );
+      saved = true;
       return k?.id ?? '';
     } on Object catch (e) {
       problem = wordsOf(e);
@@ -602,7 +601,6 @@ class ScheduleDraft extends StartDraft {
   @override
   void dispose() {
     time.dispose();
-      saved = true;
     super.dispose();
   }
 }

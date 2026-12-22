@@ -513,6 +513,59 @@ void main() {
     expect(find.byType(SchedulesPage), findsNothing);
   });
 
+  // No window is smaller (macos, windows, linux: the runners say so).
+  for (final words in [1.0, 2.0]) {
+    testWidgets('fits 760 by 520 with words at $words', (t) async {
+      final s = Planned()
+        ..connections = const [key]
+        ..harnesses = const [dsh]
+        ..current = working()
+        ..sessions = [before]
+        ..schedules = all;
+      addTearDown(s.dispose);
+      final prefs = ValueNotifier(const Prefs());
+      addTearDown(prefs.dispose);
+      Future<void> at(Size size, double words) async {
+        await mount(
+          t,
+          PrefsScope(prefs, child: Shell(s)),
+          size: size,
+          dpr: 1,
+          textScale: words,
+        );
+        await settled(t);
+        expect(t.takeException(), isNull);
+      }
+
+      // Gone to where there is room, and then made small.
+      const wide = Size(1440, 900), small = Size(760, 520);
+      await at(wide, 1);
+      await press(t, find.text('Schedules'));
+      await at(small, words);
+      expect(find.byType(SchedulesPage), findsOneWidget);
+      await snap(t, 'schedules-small-$words');
+      final earlier = find.widgetWithText(AxButton, 'Earlier');
+      expect(t.getSize(earlier).height, greaterThanOrEqualTo(24 * words));
+      await press(t, find.text('Earlier'));
+      await press(t, labelled('More of Morning review'));
+      await press(t, find.text('Remove…'));
+      await t.ensureVisible(find.text('Keep'));
+      await settled(t);
+      expect(t.takeException(), isNull);
+      await snap(t, 'schedules-small-remove-$words');
+      await press(t, find.text('Keep'));
+      await press(t, labelled('More of Morning review'));
+      await press(t, find.text('Edit…'));
+      for (final kind in ['On days', 'Every', 'Once']) {
+        await press(t, find.text(kind));
+        expect(t.takeException(), isNull, reason: kind);
+        await t.ensureVisible(find.text(kind));
+        await settled(t);
+        await snap(t, 'schedule-small-$kind-$words');
+      }
+    });
+  }
+
   testWidgets('one that is changed does not take the place of one that is written', (t) async {
     final s = await shell(t, [review]);
     await press(t, find.text('Schedules'));
