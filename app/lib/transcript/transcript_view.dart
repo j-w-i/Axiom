@@ -1439,7 +1439,8 @@ class TableBlock extends StatelessWidget {
   }
 }
 
-String _bytes(int n) => n < 1000
+/// How much that is, for a person.
+String bytesOf(int n) => n < 1000
     ? '$n B'
     : n < 1000000
     ? '${(n / 1000).round()} kB'
@@ -1564,11 +1565,11 @@ class ToolRow extends StatelessWidget {
         ? ''
         : detailOf(args);
     final shown = item.argsCut > 0 && !patch
-        ? '${_bytes(item.argsCut)} of arguments, not kept'
+        ? '${bytesOf(item.argsCut)} of arguments, not kept'
         : oneLine(literal(cutTo(detail, 800)), 400);
     final result = item.result;
     final summary = item.resultCut > 0
-        ? '${_bytes(item.resultCut)}, not kept'
+        ? '${bytesOf(item.resultCut)}, not kept'
         : result is Map
         ? oneLine('${result['summary'] ?? ''}', 160)
         : '';

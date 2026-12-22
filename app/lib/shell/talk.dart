@@ -16,6 +16,7 @@ import '../ui/overlay.dart';
 import '../ui/prefs.dart';
 import '../ui/status.dart';
 import '../ui/tokens.dart';
+import 'bring.dart';
 import 'drafts.dart';
 import 'model_picker.dart';
 import 'offers.dart';
@@ -296,6 +297,8 @@ class _TalkState extends State<Talk> {
                   ),
                 ),
               ),
+            if (widget.live && widget.session.brought?.agent == a.id)
+              OriginalNote(s, widget.session, key: ValueKey(('original', widget.session.id))),
             Composer(
               key: ValueKey(a.id),
               placeholder: a.loop

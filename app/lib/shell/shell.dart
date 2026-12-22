@@ -28,6 +28,7 @@ import '../ui/surface.dart';
 import '../ui/tokens.dart';
 import '../ui/zoom.dart';
 import 'allowed.dart';
+import 'bring.dart';
 import 'browser.dart';
 import 'changes.dart';
 import 'drafts.dart';
@@ -57,7 +58,7 @@ class Shell extends StatefulWidget {
 }
 
 /// What the display shows.
-enum _View { work, start, agent, accounts, settings }
+enum _View { work, start, agent, accounts, settings, bring }
 
 class _ShellState extends State<Shell> with WidgetsBindingObserver {
   String? _agent;
@@ -211,6 +212,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     _show(_View.start);
   }
 
+  /// The folder whose earlier conversations are brought in.
+  String? _from;
+  void _bringIn(String? folder) {
+    _from = folder;
+    _show(_View.bring);
+  }
+
   final _commands = Commands();
 
   /// Another session: the one so far from the open one in the list, around its end.
@@ -312,6 +320,12 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       (Command.settings, AxIcon.list),
     ])
       Found(c.label, () => _run(c), icon: icon, keys: c.keys),
+    Found(
+      'Bring in earlier conversations',
+      () => _bringIn(s.current?.workspace),
+      detail: 'of Claude Code or Codex',
+      icon: AxIcon.chat,
+    ),
     if (s.current case final m?) ...[
       if (m.workspace != null)
         Found(
@@ -494,6 +508,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
               }),
               onAddAgent: () => _addAgent(s.current!.id),
               onStart: _startIn,
+              onBring: _bringIn,
               onFind: () => setState(() => _finding = true),
               onSettings: () => _show(_View.settings),
               onAccounts: () => _show(_View.accounts),
@@ -506,6 +521,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
               _View.agent => 'New agent',
               _View.accounts => 'Accounts',
               _View.settings => 'Settings',
+              _View.bring => 'Earlier conversations',
               _View.work => null,
             };
             // What is said of the host goes before anything else.
@@ -536,6 +552,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                 _start,
                 onStarted: (_) => _show(_View.work),
                 onAccounts: () => _show(_View.accounts),
+                onBring: () => _bringIn(wholePath(_start.folder.text.trim())),
                 onCancel: s.current == null ? null : _back,
               ),
               // Only while its session is the one that is open.
@@ -559,6 +576,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
               ),
               _ when _view == _View.accounts => AccountsPage(
                 s,
+                onDone: () => _show(s.current == null ? _View.start : _View.work),
+              ),
+              _ when _view == _View.bring => BringPage(
+                s,
+                folder: _from,
+                key: ValueKey(('bring', _from)),
+                onOpen: _open,
                 onDone: () => _show(s.current == null ? _View.start : _View.work),
               ),
               HostStore(phase: HostPhase.starting, current: null) => const _Word(
@@ -636,7 +660,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                                         onLeave: switch (_view) {
                                           _View.start when s.current != null => _back,
                                           _View.agent ||
-                                          _View.settings when s.current != null => _back,
+                                          _View.settings ||
+                                          _View.bring when s.current != null => _back,
                                           _ => null,
                                         },
                                         onAccounts: () => _show(_View.accounts),
@@ -1104,6 +1129,7 @@ class _Side extends StatelessWidget {
     required this.onAgent,
     required this.onAddAgent,
     required this.onStart,
+    required this.onBring,
     required this.onSettings,
     required this.onAccounts,
     required this.onOpen,
@@ -1126,6 +1152,9 @@ class _Side extends StatelessWidget {
 
   /// In this folder, if one is named.
   final ValueChanged<String?> onStart;
+
+  /// Of this folder.
+  final ValueChanged<String> onBring;
   final VoidCallback onSettings, onAddAgent, onAccounts;
 
   void _then(VoidCallback f) {
@@ -1231,7 +1260,12 @@ class _Side extends StatelessWidget {
               : Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    FolderMenu(store, g.folder!, name: g.name),
+                    FolderMenu(
+                      store,
+                      g.folder!,
+                      name: g.name,
+                      onBring: () => _then(() => onBring(g.folder!)),
+                    ),
                     AxButton.icon(
                       AxIcon.plus,
                       label: 'New session in ${g.name}',

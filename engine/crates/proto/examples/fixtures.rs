@@ -128,6 +128,14 @@ fn main() -> Result<(), serde_json::Error> {
             ],
             text: Some("# P".into()),
         },
+        Body::SessionBrought(Box::new(BroughtIn {
+            agent: AgentId("a_1".into()),
+            program: "claude".into(),
+            id: "0b1f3c1e-1111-4222-8333-944455556666".into(),
+            at: 2000,
+            until: 40,
+            left: LeftOut { messages: 12, lines: 1, secrets: 2, beginning: true, end: true },
+        })),
     ];
     let cut = vec![
         Event {
@@ -508,28 +516,6 @@ fn main() -> Result<(), serde_json::Error> {
                 }],
             })?,
         },
-        Message::Open { open: "/w".into() },
-        Message::Events {
-            session: SessionId("s_1".into()),
-            events: vec![Event {
-                seq: 20,
-                at: 1020,
-                body: Body::SessionBrought(Box::new(BroughtIn {
-                    agent: AgentId("a_1".into()),
-                    program: "claude".into(),
-                    id: "0b1f3c1e-1111-4222-8333-944455556666".into(),
-                    at: 2000,
-                    until: 40,
-                    left: LeftOut {
-                        messages: 12,
-                        lines: 1,
-                        secrets: 2,
-                        beginning: true,
-                        end: true,
-                    },
-                })),
-            }],
-        },
         Message::Ok {
             id: 26,
             result: serde_json::to_value(Looked {
@@ -578,6 +564,7 @@ fn main() -> Result<(), serde_json::Error> {
                 state: OriginalState::Changed,
             })?,
         },
+        Message::Open { open: "/w".into() },
     ] {
         println!("{}", serde_json::to_string(&m)?);
     }
