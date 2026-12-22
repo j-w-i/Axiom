@@ -4,13 +4,13 @@
 //! Its own sandbox contains it, and what it says it runs with is compared with what it was told
 //! before the first prompt. Left out: signing in, rate-limit resets, reviews, fork and revert,
 //! dynamic tools, questions of tools to a person (`item/tool/requestUserInput`) and of MCP servers
-//! (both are refused), amendments to its own rules, prompts other than text, and how full its context
-//! is (its documentation does not say how its figures add up to that).
+//! (both are refused), amendments to its own rules, and prompts other than text. How full its context
+//! is, is an estimate: its documentation does not say what its figures of the last turn are of.
 
 use std::collections::BTreeMap;
 
 use axiom_policy::{Access, Place, audit::Containment};
-use axiom_proto::{ModelTotal, Outcome, Provenance, Usage};
+use axiom_proto::{ModelTotal, Outcome, Provenance, Usage, WindowKind};
 use serde_json::{Value, json};
 
 use crate::{
@@ -20,6 +20,11 @@ use crate::{
     talk::{Keep, Out, Talk, Word, has, id, list, owned, text},
     vars::only,
 };
+
+/// What the plan's limits are asked by.
+const LIMITS: &str = "limits";
+/// Windows of its plan that are followed.
+const WINDOWS: usize = 16;
 
 pub(crate) const ARGS: [&str; 1] = ["app-server"];
 
@@ -97,7 +102,10 @@ pub(crate) struct Codex {
     stop: bool,
     asks: BTreeMap<String, Asked>,
     made: u64,
-    error: Option<String>,
+    /// What it said failed, and why if it named that.
+    error: Option<(String, Stopped)>,
+    /// What is known of its plan's windows, by id: what it tells later is only what has changed.
+    limits: BTreeMap<String, Limit>,
 }
 
 impl Codex {
@@ -127,6 +135,7 @@ impl Codex {
             asks: BTreeMap::new(),
             made: 0,
             error: None,
+            limits: BTreeMap::new(),
         }
     }
 }
@@ -143,6 +152,12 @@ impl Talk for Codex {
 
     fn heard(&mut self, v: Value, o: &mut Out) {
         match read(v) {
+            Msg::Reply { id, result } if id == LIMITS => {
+                // One without a plan has none, and says so with an error.
+                if let Ok(v) = result {
+                    self.all_limits(&v, o);
+                }
+            }
             Msg::Reply { id, result } => match self.calls.answered(&id) {
                 Some(w) => self.reply(w, result, o),
                 None => o.unknown("a reply to nothing", &json!({"id": id})),
@@ -241,7 +256,7 @@ impl Codex {
             (Want::Turn, Ok(v)) => self.in_turn(id(&v, "/turn/id"), o),
             (Want::Turn, Err(f)) => {
                 (self.busy, self.stop) = (false, false);
-                done(Outcome::Failed, "error", Some(f.message), o);
+                done(Outcome::Failed, "error", Some((f.message, Stopped::Other)), o);
             }
             (Want::Steer, Err(f)) => o.event(Event::NotHeard { why: f.message }),
             (Want::Steer | Want::Other, _) => {}
@@ -333,6 +348,77 @@ impl Codex {
             model: owned(v, "/model"),
             caps: self.caps.clone(),
         })));
+        // Asked once, of a program that runs all the same; later it tells what changes. By a name of
+        // its own: nothing waits for the answer.
+        o.send.push(json!({"id": LIMITS, "method": "account/rateLimits/read"}));
+    }
+
+    /// The answer has all of them, by the limit's id; an older one only its first.
+    fn all_limits(&mut self, v: &Value, o: &mut Out) {
+        match v.pointer("/rateLimitsByLimitId").and_then(Value::as_object) {
+            Some(all) if !all.is_empty() => {
+                for one in all.values().take(WINDOWS) {
+                    self.windows(one, o);
+                }
+            }
+            _ => self.windows(v.pointer("/rateLimits").unwrap_or(&Value::Null), o),
+        }
+    }
+
+    /// Only what is in it is new.
+    fn windows(&mut self, v: &Value, o: &mut Out) {
+        let of = id(v, "/limitId").unwrap_or_else(|| "codex".into());
+        let named = text(v, "/limitName").or((of != "codex").then_some(of.as_str()));
+        let mut said = Vec::new();
+        for w in ["primary", "secondary"] {
+            let Some(l) = v.pointer(&format!("/{w}")).filter(|l| !l.is_null()) else { continue };
+            let n = |at: &str| l.pointer(at).and_then(Value::as_u64);
+            let key = format!("{of}/{w}");
+            let was = self.limits.get(&key);
+            let minutes = n("/windowDurationMins").or(was.and_then(|l| l.minutes));
+            let (kind, name) = window(minutes, w);
+            let name = named.map_or(name.clone(), |of| format!("{name}, {of}"));
+            let used = l.pointer("/usedPercent").and_then(Value::as_f64).map(|u| u / 100.0);
+            let resets_at = n("/resetsAt");
+            said.push(Limit { id: key, name, kind, used, resets_at, minutes, reached: None });
+        }
+        // It says that a limit is reached, not which of the two windows it is. One whose share is said
+        // and is not all of it is not that one: what was paid for beside the plan may have run out.
+        let hit = has(v, "/rateLimitReachedType");
+        let full = |l: &Limit| l.used.is_some_and(|u| u >= 1.0);
+        let one = said.iter().any(full);
+        for mut l in said {
+            l.reached = match (hit, l.used) {
+                (true, None) if !one => Some(true),
+                (_, Some(_)) => Some(full(&l)),
+                _ => None,
+            };
+            if self.limits.len() < WINDOWS || self.limits.contains_key(&l.id) {
+                let k = self.limits.entry(l.id.clone()).or_default();
+                *k = Limit {
+                    resets_at: l.resets_at.or(k.resets_at),
+                    reached: l.reached.or(k.reached),
+                    ..l.clone()
+                };
+            }
+            o.event(Event::Limit(l));
+        }
+    }
+
+    /// A word of its own for why it failed, and which window that was, where one is known to be full.
+    fn why(&self, e: Option<&Value>) -> Stopped {
+        match e.and_then(kind_of).as_deref() {
+            Some("usageLimitExceeded") => {
+                let full = self.limits.values().filter(|l| l.reached == Some(true));
+                let last = full.max_by_key(|l| l.resets_at);
+                Stopped::Limit {
+                    window: last.map(|l| l.name.clone()),
+                    resets_at: last.and_then(|l| l.resets_at),
+                }
+            }
+            Some("unauthorized") => Stopped::SignedOut,
+            _ => Stopped::Other,
+        }
     }
 
     fn in_turn(&mut self, turn: Option<String>, o: &mut Out) {
@@ -427,7 +513,9 @@ impl Codex {
                 o.event(Event::Plan(Plan { id, steps, text: owned(p, "/explanation") }));
             }
             "thread/tokenUsage/updated" if ours => usage(p, o),
-            "account/rateLimits/updated" => limits(p, o),
+            "account/rateLimits/updated" => {
+                self.windows(p.pointer("/rateLimits").unwrap_or(&Value::Null), o);
+            }
             "serverRequest/resolved" => {
                 let rpc = p.pointer("/requestId");
                 let id = self.asks.iter().find(|a| Some(&a.1.rpc) == rpc).map(|a| a.0.clone());
@@ -441,7 +529,7 @@ impl Codex {
                 if p.pointer("/willRetry") == Some(&json!(true)) {
                     o.notice(Level::Warning, format!("It tries again: {words}"));
                 } else {
-                    self.error = Some(words);
+                    self.error = Some((words, self.why(p.pointer("/error"))));
                 }
             }
             "warning" | "guardianWarning" => {
@@ -467,14 +555,16 @@ impl Codex {
         }
         (self.busy, self.turn, self.stop) = (false, None, false);
         let status = text(p, "/turn/status").unwrap_or_default();
-        let error = p.pointer("/turn/error").filter(|e| !e.is_null()).map(|e| fault(Some(e)));
+        let error = p.pointer("/turn/error").filter(|e| !e.is_null());
+        let error = error.map(|e| (fault(Some(e)), self.why(Some(e))));
         let error = error.or(self.error.take());
         match status {
             "completed" => done(Outcome::Completed, status, None, o),
             "interrupted" => done(Outcome::Cancelled, status, None, o),
             "failed" => {
-                let words = error.unwrap_or_else(|| "it failed and did not say how".into());
-                done(Outcome::Failed, status, Some(words), o);
+                let error = error
+                    .unwrap_or_else(|| ("it failed and did not say how".into(), Stopped::Other));
+                done(Outcome::Failed, status, Some(error), o);
             }
             s => done(Outcome::Unknown, s, error, o),
         }
@@ -519,6 +609,11 @@ impl Codex {
             }
             "contextCompaction" => {
                 if completed {
+                    if parent.is_none() {
+                        let (used, window) = (None, None);
+                        let provenance = Provenance::Estimated;
+                        o.event(Event::Context(Filled { used, window, provenance }));
+                    }
                     o.notice(Level::Info, "The agent shortened its context");
                 }
                 return;
@@ -694,8 +789,24 @@ const QUIET: &[&str] = &[
     "error",
 ];
 
-fn done(outcome: Outcome, stop: &str, error: Option<String>, o: &mut Out) {
-    o.say.push(Word::Done(Done { outcome, stop: stop.to_owned(), error }, Keep::Nothing));
+fn done(outcome: Outcome, stop: &str, error: Option<(String, Stopped)>, o: &mut Out) {
+    let (error, why) = error.unzip();
+    o.say.push(Word::Done(Done { outcome, stop: stop.to_owned(), error, why }, Keep::Nothing));
+}
+
+/// What a person would call a window of so many minutes; `at` where that is not said.
+fn window(minutes: Option<u64>, at: &str) -> (WindowKind, String) {
+    let Some(m) = minutes else { return (WindowKind::Other, at.to_owned()) };
+    let of = |n: u64, one: &str| if n == 1 { one.to_owned() } else { format!("{n} {one}s") };
+    let day = 24 * 60;
+    match m {
+        // A month is said as 28 to 31 days.
+        m if (28 * day..=31 * day).contains(&m) => (WindowKind::Month, "month".into()),
+        m if m == 7 * day => (WindowKind::Week, "week".into()),
+        m if m <= day && m % 60 == 0 => (WindowKind::Session, of(m / 60, "hour")),
+        m if m <= day => (WindowKind::Session, of(m, "minute")),
+        m => (WindowKind::Other, of(m.div_ceil(day), "day")),
+    }
 }
 
 fn scoped(scope: &Option<String>, id: &str) -> String {
@@ -715,13 +826,17 @@ fn summary(p: &Value) -> String {
     format!("{}{more}", text(p, "/summary").unwrap_or_default())
 }
 
-fn fault(e: Option<&Value>) -> String {
-    let Some(e) = e else { return "it did not say what failed".into() };
-    let kind = match e.pointer("/codexErrorInfo") {
+fn kind_of(e: &Value) -> Option<String> {
+    match e.pointer("/codexErrorInfo") {
         Some(Value::String(s)) => Some(s.clone()),
         Some(Value::Object(m)) => m.keys().next().cloned(),
         _ => None,
-    };
+    }
+}
+
+fn fault(e: Option<&Value>) -> String {
+    let Some(e) = e else { return "it did not say what failed".into() };
+    let kind = kind_of(e);
     let mut words = text(e, "/message").unwrap_or("it did not say what failed").to_owned();
     if let Some(k) = kind {
         words += &format!(" ({k})");
@@ -765,23 +880,11 @@ fn usage(p: &Value, o: &mut Out) {
         provenance: Some(Provenance::Reported),
         ..Spent::default()
     }));
-}
-
-/// Only what is in it is new.
-fn limits(p: &Value, o: &mut Out) {
-    let name = text(p, "/rateLimits/limitName").or(text(p, "/rateLimits/limitId"));
-    for w in ["primary", "secondary"] {
-        let Some(l) = p.pointer(&format!("/rateLimits/{w}")).filter(|l| !l.is_null()) else {
-            continue;
-        };
-        let n = |at: &str| l.pointer(at).and_then(Value::as_u64);
-        o.event(Event::Limit(Limit {
-            name: format!("{} {w}", name.unwrap_or("plan")),
-            used: n("/usedPercent").map(|u| u as f64 / 100.0),
-            resets_at: n("/resetsAt"),
-            minutes: n("/windowDurationMins"),
-            status: owned(p, "/rateLimits/rateLimitReachedType"),
-        }));
+    let n = |at: &str| p.pointer(at).and_then(Value::as_u64).filter(|n| *n > 0);
+    if let Some(used) = n("/tokenUsage/last/totalTokens") {
+        let window = n("/tokenUsage/modelContextWindow");
+        let provenance = Provenance::Estimated;
+        o.event(Event::Context(Filled { used: Some(used), window, provenance }));
     }
 }
 

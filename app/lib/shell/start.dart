@@ -19,6 +19,7 @@ import 'drafts.dart';
 import 'handed.dart';
 import 'offers.dart';
 import 'models_part.dart';
+import 'plans.dart';
 import 'programs.dart';
 
 /// What the host said, in a sentence.
@@ -727,6 +728,7 @@ class _AccountsPageState extends State<AccountsPage> {
           (!region || _region.text.trim().isNotEmpty) &&
           (from == null || _key.text.trim().isNotEmpty);
       return PageFrame(problem: _problem, [
+        PlansPart(widget.store),
         if (widget.store.connections.isNotEmpty) ...[
           Card([
             for (final x in widget.store.connections)

@@ -176,6 +176,7 @@ class HostStore extends ChangeNotifier {
     unawaited(loadLists().catchError((_) {}));
     unawaited(loadTexts().catchError((_) {}));
     unawaited(loadNeeds());
+    unawaited(loadPlans());
     if (current case final c? when c.fault == null) await _follow(c);
     notifyListeners();
   }
@@ -291,6 +292,36 @@ class HostStore extends ChangeNotifier {
       _asksNeeds = false;
     }
   }
+
+  /// How much of each account's plan is used, as far as its program has said.
+  List<AccountLimits> plans = const [];
+  bool _asksPlans = false, _plansAgain = false;
+
+  Future<void> loadPlans() async {
+    if (_asksPlans) {
+      _plansAgain = true;
+      return;
+    }
+    _asksPlans = true;
+    try {
+      do {
+        _plansAgain = false;
+        final r = await _live.call('account.limits');
+        if (_disposed) return;
+        plans = [for (final j in r! as List<Object?>) AccountLimits.decode(j! as Json)];
+        notifyListeners();
+      } while (_plansAgain);
+    } on Object {
+      // It is asked for again with the next connection, or the next change.
+    } finally {
+      _asksPlans = false;
+    }
+  }
+
+  /// The windows of one account; of the program's own sign-in, without [connection].
+  List<PlanWindow> planOf(String harness, String? connection) =>
+      plans.where((a) => a.harness == harness && a.connection == connection).firstOrNull?.windows ??
+      const [];
 
   final _seen = <(String, String, int)>{};
 
@@ -984,6 +1015,8 @@ class HostStore extends ChangeNotifier {
         unawaited(_follow(current!));
       case WaitingChanged():
         unawaited(loadNeeds());
+      case LimitsChanged():
+        unawaited(loadPlans());
       case FolderOpened(:final path, :final filled):
         filled == null ? onFolder?.call(path) : onFilled?.call(path, filled);
       case Fault(:final session, :final words) when session == c?.id:

@@ -26,10 +26,14 @@ class SettingsPage extends StatelessWidget {
     this.onLook,
     this.texts,
     this.onSchedules,
+    this.plans,
   });
 
   /// Shows what starts at a time; null without a host.
   final VoidCallback? onSchedules;
+
+  /// How much of accounts' plans is used; null without a host.
+  final Widget? plans;
 
   /// Which model writes short texts; null without a host.
   final Widget? texts;
@@ -179,6 +183,7 @@ class SettingsPage extends StatelessWidget {
         ]),
       ],
       const SizedBox(height: 24),
+      ?plans,
       Semantics(header: true, child: Text('Advanced', style: t.type.title)),
       const SizedBox(height: 12),
       Card([

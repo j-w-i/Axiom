@@ -6,20 +6,21 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axiom_harness::{
-    Answer, By, Caps, ChoiceKind, Diff, Done, Error, Event, Events, Frame, Frames, Gone, Handle,
-    Harness, KNOWN, Kind, Level, Lost, Name, Names, NotFound, Program, Progress, Prompts, Question,
-    Ready, Server, Settled, Site, Start, Took, Trust, Why, find, find::take,
+    Answer, By, Caps, ChoiceKind, Diff, Done, Error, Event, Events, Filled, Frame, Frames, Gone,
+    Handle, Harness, KNOWN, Kind, Level, Lost, Name, Names, NotFound, Program, Progress, Prompts,
+    Question, Ready, Server, Settled, Site, Start, Stopped, Took, Trust, Why, find, find::take,
 };
 use axiom_policy::{
     Access, Approval, Ask, Place, Reach, Unsandboxed, audit::Containment, rules::Decision,
 };
 use axiom_proto::{
-    AgentState, Answerable, Body, HarnessInfo, ItemId, ItemKind, Lane, ModelInfo, OriginalState,
-    Outcome, Provenance, RequestId, RunId, Todo, TodoState, Usage, UsedOn, limits,
+    AgentState, Answerable, Body, HarnessInfo, ItemId, ItemKind, Lane, LimitStop, ModelInfo,
+    OriginalState, Outcome, Provenance, RequestId, RunId, Todo, TodoState, Usage, UsedOn, limits,
+    now_ms,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -33,12 +34,16 @@ use crate::{
     desk::Desk,
     import,
     programs::How,
+    quota::Told,
     said::{Deed, Ended, FROM_AGENT, FROM_AXIOM, Refused, Say, Word, said},
 };
 
 /// A program that has nothing to do for this long is ended; it goes on where it was when it is
 /// spoken to.
 pub const IDLE: Duration = Duration::from_secs(60 * 60);
+
+/// How full its context is, is told no more often than this, and once more when a run ends.
+const FILLED: Duration = Duration::from_secs(5);
 
 /// A harness this host can drive.
 #[derive(Debug, Clone)]
@@ -171,6 +176,7 @@ impl Known {
             // As it runs an account's model, set up by Axiom.
             accounts_need_trust: self.runs.is_some() && access(false, true).is_empty(),
             effort: self.harness.takes_effort(),
+            tells_limits: self.harness.tells_limits(),
             accounts: crate::connections::provider_of(&self.id).map(str::to_owned),
             // Those that run accounts' models run them as Axiom sets them up for that.
             access: if self.runs.is_some() { access(true, true) } else { trusted },
@@ -258,7 +264,8 @@ impl Worker {
         self.floor.say(begun(&self.floor, run)).await?;
         let Err(r) = self.opening(run, before, prompt).await else { return Ok(()) };
         let error = Some(r.to_string());
-        let _ = self.floor.say(ended(&self.floor, run, Outcome::Failed, error)).await;
+        let end = Ended { outcome: Outcome::Failed, error, limit: None };
+        let _ = self.floor.say(ended(&self.floor, run, &end)).await;
         Err(r)
     }
 
@@ -291,12 +298,15 @@ impl Worker {
             Ok(e) => return e,
             Err(Halt::Cancelled) => (Outcome::Cancelled, None),
             Err(Halt::Failed(why)) => (Outcome::Failed, Some(why)),
-            Err(Halt::Gone) => return Ended { outcome: Outcome::Interrupted, error: None },
+            Err(Halt::Gone) => {
+                return Ended { outcome: Outcome::Interrupted, error: None, limit: None };
+            }
         };
-        if self.floor.say(ended(&self.floor, &run, outcome, error.clone())).await.is_ok() {
+        let end = Ended { outcome, error, limit: None };
+        if self.floor.say(ended(&self.floor, &run, &end)).await.is_ok() {
             let _ = self.floor.sync().await;
         }
-        Ended { outcome, error }
+        end
     }
 
     async fn go(&mut self, run: &RunId, cancel: &mut watch::Receiver<bool>) -> Result<Ended, Halt> {
@@ -443,7 +453,9 @@ impl Worker {
             runs_on: None,
             connection: self.setup.execution.connection.clone(),
             plan: None,
-            limit: None,
+            told: Told::default(),
+            filled: None,
+            filled_said: None,
             early: None,
         };
         let (agents, setup) = (self.floor.agents.clone(), self.setup.clone());
@@ -565,7 +577,12 @@ struct Attempt {
     runs_on: Option<String>,
     connection: Option<String>,
     plan: Option<axiom_harness::Plan>,
-    limit: Option<String>,
+    /// What was said of its plan's limits.
+    told: Told,
+    /// How full its context is, and what of that was told, and when: a program says it with every
+    /// answer.
+    filled: Option<Filled>,
+    filled_said: Option<(Filled, Instant)>,
     /// A turn that ended before it was followed.
     early: Option<Done>,
 }
@@ -635,12 +652,17 @@ impl Attempt {
         self.asked.abort_all();
         while self.asked.join_next().await.is_some() {}
         let mut errors = None;
+        let mut why = None;
         let (outcome, error, gone) = match r {
-            Ok(d) => (d.outcome, d.error, false),
+            Ok(d) => {
+                why = d.why;
+                (d.outcome, d.error, false)
+            }
             // Whether it still works on it is not known: it is ended.
             Err(Stop::Failed(why)) => (Outcome::Failed, Some(why), true),
             Err(Stop::Closed) => {
-                let _ = done.send((Ended { outcome: Outcome::Interrupted, error: None }, inbox));
+                let end = Ended { outcome: Outcome::Interrupted, error: None, limit: None };
+                let _ = done.send((end, inbox));
                 let _ = self.handle.cancel().await;
                 return true;
             }
@@ -679,13 +701,16 @@ impl Attempt {
         } else {
             (error, gone)
         };
-        let mut say = self.close(outcome);
-        say.extend(ended(&self.floor, &run, outcome, error.clone()));
+        let limit = why.filter(|_| outcome == Outcome::Failed).and_then(|w| self.spent(w));
+        let end = Ended { outcome, error, limit };
+        let mut say = self.fill(true);
+        say.extend(self.close(outcome));
+        say.extend(ended(&self.floor, &run, &end));
         if self.floor.say(say).await.is_ok() {
             let _ = self.floor.sync().await;
         }
         self.run = None;
-        let _ = done.send((Ended { outcome, error }, inbox));
+        let _ = done.send((end, inbox));
         gone
     }
 
@@ -697,7 +722,8 @@ impl Attempt {
     ) -> Result<Done, Stop> {
         let mut noted: HashSet<ItemId> = words.iter().map(|w| w.0.clone()).collect();
         self.opened(cancel).await?;
-        let mut done = Done { outcome: Outcome::Completed, stop: String::new(), error: None };
+        let mut done =
+            Done { outcome: Outcome::Completed, stop: String::new(), error: None, why: None };
         while !words.is_empty() && done.outcome == Outcome::Completed && !*cancel.borrow() {
             while let Ok(w) = inbox.try_recv() {
                 if let Some(item) = w.item
@@ -934,8 +960,43 @@ impl Attempt {
         Ok(self.floor.say(say).await?)
     }
 
+    /// What a run ended at, if what it runs on is spent.
+    fn spent(&self, why: Stopped) -> Option<LimitStop> {
+        let (id, c) = (&self.id, self.connection.as_deref());
+        match why {
+            Stopped::Limit { window, resets_at } => {
+                Some(self.floor.agents.quota.stop(id, c, window, resets_at, now_ms()))
+            }
+            Stopped::Billing => Some(LimitStop { billing: true, ..LimitStop::default() }),
+            Stopped::SignedOut | Stopped::Other => None,
+        }
+    }
+
+    /// How full its context is, if that is something else than what was told: now and then, or `now`.
+    fn fill(&mut self, now: bool) -> Vec<Say> {
+        let Some(f) = self.filled else { return Vec::new() };
+        let told = self.filled_said.as_ref();
+        if told.is_some_and(|t| t.0 == f || (!now && t.1.elapsed() < FILLED)) {
+            return Vec::new();
+        }
+        self.filled_said = Some((f, Instant::now()));
+        vec![Say::Event(Body::AgentContext {
+            agent: self.floor.agent.clone(),
+            used: f.used,
+            window: f.window,
+            provenance: f.provenance,
+        })]
+    }
+
     /// Tells the session what the program said.
     async fn tell(&mut self, e: Event) -> Result<(), Stop> {
+        if let Event::Context(f) = e {
+            self.filled = Some(f);
+        }
+        let full = self.fill(false);
+        if !full.is_empty() {
+            self.floor.say(full).await?;
+        }
         match e {
             Event::Ready(r) => self.is_ready(*r).await?,
             Event::Session(s) if self.resumes => self.floor.resume(Some(s)).await,
@@ -1070,14 +1131,21 @@ impl Attempt {
                 self.notice(&format!("What was said was not taken: {why}")).await?;
             }
             Event::Limit(l) => {
-                let Some(used) = l.used.filter(|u| *u >= 0.9) else { return Ok(()) };
-                let words = format!("{}: {:.0} % of {} is used.", self.name, used * 100.0, l.name);
-                if self.limit.as_ref() != Some(&words) {
+                let (c, now) = (self.connection.as_deref(), now_ms());
+                // Its account was removed meanwhile, and with it what is known of its plan.
+                if c.is_some_and(|c| !self.floor.agents.connections.has(c)) {
+                    return Ok(());
+                }
+                let known = self.floor.agents.quota.put(&self.id, c, &l, now);
+                // Outside a run nothing is shown, and so nothing was told.
+                if self.run.is_some()
+                    && let Some(words) = self.told.of(&self.name, &known, now)
+                {
                     self.notice(&words).await?;
-                    self.limit = Some(words);
                 }
             }
             Event::Began { .. }
+            | Event::Context(_)
             | Event::Session(_)
             | Event::Notice { .. }
             | Event::Unknown { .. }
@@ -1338,13 +1406,15 @@ fn begun(f: &Floor, run: &RunId) -> Vec<Say> {
     ]
 }
 
-fn ended(f: &Floor, run: &RunId, outcome: Outcome, error: Option<String>) -> Vec<Say> {
-    let now = match outcome {
+fn ended(f: &Floor, run: &RunId, end: &Ended) -> Vec<Say> {
+    let now = match end.outcome {
         Outcome::Completed => AgentState::Done,
         Outcome::Failed => AgentState::Failed,
         _ => AgentState::Paused,
     };
-    vec![Say::Event(Body::RunEnded { run: run.clone(), outcome, error }), state(f, now)]
+    let Ended { outcome, error, limit } = end.clone();
+    let limit = limit.map(Box::new);
+    vec![Say::Event(Body::RunEnded { run: run.clone(), outcome, error, limit }), state(f, now)]
 }
 
 fn opened(f: &Floor, id: &RequestId, ask: &Ask, what: &str) -> Vec<Say> {

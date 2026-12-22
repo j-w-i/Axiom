@@ -4,6 +4,9 @@ library;
 
 import 'earlier.dart';
 import 'filled.dart';
+import 'limits.dart';
+
+export 'limits.dart';
 
 const int protocol = 1;
 
@@ -771,6 +774,7 @@ class Waits {
     this.subject,
     this.at, {
     this.need = Need.asks,
+    this.resetsAt,
   });
   Waits.decode(Json j)
     : need = _enum(Need.values, j['need'] ?? 'asks', Need.unknown),
@@ -781,8 +785,12 @@ class Waits {
       request = j['request'] as String? ?? '',
       what = j['what'] as String? ?? '',
       subject = j['subject']! as String,
-      at = j['at']! as int;
+      at = j['at']! as int,
+      resetsAt = j['resets_at'] as int?;
   final Need need;
+
+  /// Of a limit: when it resets, if that is known.
+  final int? resetsAt;
 
   /// [subject]: how it begins. All of it is where it is asked.
   final String session, title, agent, name, request, what, subject;
@@ -801,6 +809,7 @@ class HarnessInfo {
     this.access = const [],
     this.accounts,
     this.effort = false,
+    this.tellsLimits = false,
     this.own = false,
     this.runs = const [],
     this.chosen = false,
@@ -815,6 +824,7 @@ class HarnessInfo {
       accountsNeedTrust = j['accounts_need_trust'] as bool? ?? true,
       accounts = j['accounts'] as String?,
       effort = j['effort'] as bool? ?? false,
+      tellsLimits = j['tells_limits'] as bool? ?? false,
       own = j['own'] as bool? ?? false,
       runs = [for (final p in j['runs'] as List<Object?>? ?? const []) p! as String],
       chosen = j['chosen'] as bool? ?? false,
@@ -833,6 +843,9 @@ class HarnessInfo {
 
   /// It can be told how hard to try.
   final bool effort;
+
+  /// It may say how much of its account's plan is used, while it runs.
+  final bool tellsLimits;
 
   /// What an account of it beside the first is called as a provider, if there can be any.
   final String? accounts;
@@ -1082,6 +1095,7 @@ sealed class Body {
           j['run']! as String,
           _enum(Outcome.values, j['outcome'], Outcome.unknown),
           j['error'] as String?,
+          limit: j['limit'] == null ? null : LimitStop.decode(j['limit']! as Json),
         ),
         'item.started' => ItemStarted(
           j['item']! as String,
@@ -1127,6 +1141,12 @@ sealed class Body {
           cut: j['cut'] as bool? ?? false,
           aside: j['aside'] as bool? ?? false,
         ),
+        'agent.context' => AgentContext(
+          j['agent']! as String,
+          j['used'] as int?,
+          j['window'] as int?,
+          _enum(Known.values, j['provenance'], Known.unknown),
+        ),
         'todo' => TodoSaid(
           j['agent']! as String,
           [for (final s in (j['steps'] as List<Object?>?) ?? const []) Todo.decode(s! as Json)],
@@ -1155,6 +1175,7 @@ sealed class Body {
     'request.opened',
     'request.closed',
     'usage',
+    'agent.context',
     'todo',
     'session.brought',
   };
@@ -1221,10 +1242,13 @@ class RunStarted extends Body {
 }
 
 class RunEnded extends Body {
-  const RunEnded(this.run, this.outcome, this.error);
+  const RunEnded(this.run, this.outcome, this.error, {this.limit});
   final String run;
   final Outcome outcome;
   final String? error;
+
+  /// It failed because what it runs on is spent.
+  final LimitStop? limit;
 }
 
 class ItemStarted extends Body {
@@ -1319,6 +1343,16 @@ class UsageReported extends Body {
   final bool aside;
 }
 
+/// How full an agent's context is, in tokens, in place of what was said before.
+class AgentContext extends Body {
+  const AgentContext(this.agent, this.used, this.window, this.provenance);
+  final String agent;
+
+  /// Null: not known any more. [window] is null until it is known.
+  final int? used, window;
+  final Known provenance;
+}
+
 enum TodoState { todo, doing, done, unknown }
 
 /// One of the things an agent means to do.
@@ -1391,6 +1425,7 @@ sealed class Message {
       final f = j['filled'] as Json?;
       return FolderOpened(path, f == null ? null : Filled.decode(f));
     }
+    if (j case {'limits': final int n}) return LimitsChanged(n);
     if (j case {'id': final int id, 'error': final Json e}) {
       return Failed(id, e['code'] as String? ?? 'unknown', e['message'] as String? ?? '');
     }
@@ -1417,6 +1452,12 @@ class FolderOpened extends Message {
 
 class WaitingChanged extends Message {
   const WaitingChanged(this.count);
+  final int count;
+}
+
+/// What is known of accounts' plans is something else now.
+class LimitsChanged extends Message {
+  const LimitsChanged(this.count);
   final int count;
 }
 

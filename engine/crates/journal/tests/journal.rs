@@ -188,7 +188,12 @@ fn recovery_ends_what_was_open_and_keeps_the_text() {
             cut_short("z", "partial"),
             cut_short("c", "more"),
             Body::RequestClosed { request: RequestId("q".into()), answer: "expired".into() },
-            Body::RunEnded { run: RunId("r".into()), outcome: Outcome::Interrupted, error: None },
+            Body::RunEnded {
+                run: RunId("r".into()),
+                outcome: Outcome::Interrupted,
+                error: None,
+                limit: None
+            },
             paused("a"),
             paused("asks"),
         ]

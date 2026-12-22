@@ -294,6 +294,8 @@ class Asked extends HostStore {
   Suggested suggested = const Suggested('', TextsModel('', '', '', ''));
   @override
   Future<void> loadTexts() async {
+    // As from a host: never while the page that asks is being built.
+    await null;
     super.texts = writes;
     notifyListeners();
   }
@@ -857,14 +859,9 @@ void main() {
     final s = await shell(t, session: working());
     expect(find.byType(ContextGauge), findsNothing, reason: 'nothing is known');
     s.current!.apply([
-      Event(
-        60,
-        60,
-        UsageReported('a', Usage.decode({'input': 10, 'context': .42}), Known.reported),
-      ),
       const Event(
-        61,
-        61,
+        60,
+        60,
         AgentChanged(
           'a',
           Execution(
@@ -875,6 +872,11 @@ void main() {
           ),
           Access.work,
         ),
+      ),
+      Event(
+        61,
+        61,
+        UsageReported('a', Usage.decode({'input': 10, 'context': .42}), Known.reported),
       ),
     ]);
     await settled(t);
@@ -891,6 +893,20 @@ void main() {
     ]);
     expect(s.current!.agents['a']!.context, null);
     expect(s.current!.agents['a']!.access, Access.work);
+    // Another model has another window: how much of it is used, nobody has said.
+    s.current!.apply([
+      Event(64, 64, UsageReported('a', Usage.decode({'context': .42}), Known.reported)),
+      const Event(
+        65,
+        65,
+        AgentChanged(
+          'a',
+          Execution(harness: 'dsh', provider: 'anthropic', model: 'other', connection: 'c1'),
+          Access.work,
+        ),
+      ),
+    ]);
+    expect(s.current!.agents['a']!.context, null);
   });
 
   testWidgets('what an agent changed is shown as a diff', (t) async {

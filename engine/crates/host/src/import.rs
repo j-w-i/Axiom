@@ -239,7 +239,7 @@ fn events(told: Told, setup: &Setup, mut from: BroughtIn, program: &str) -> Vec<
     }));
     let label = all.len();
     let (mut run, mut at): (Option<RunId>, u64) = (None, begin);
-    let ended = |run| Body::RunEnded { run, outcome: Outcome::Completed, error: None };
+    let ended = |run| Body::RunEnded { run, outcome: Outcome::Completed, error: None, limit: None };
     let mut between = Some(left.messages).filter(|n| *n > 0);
     for p in pieces {
         // Never back: a file written by several can go back a little.

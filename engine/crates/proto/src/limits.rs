@@ -175,7 +175,12 @@ impl Body {
                 execution.fit();
             }
             Body::AgentChanged { execution, .. } => execution.fit(),
-            Body::RunEnded { error, .. } => clip_opt(error, LONG),
+            Body::RunEnded { error, limit, .. } => {
+                clip_opt(error, LONG);
+                if let Some(l) = limit {
+                    clip_opt(&mut l.window, NAME);
+                }
+            }
             Body::ItemStarted { name, args, args_cut, .. } => {
                 clip(name, NAME);
                 cut_value(args, args_cut);
@@ -232,7 +237,10 @@ impl Body {
                 clip(&mut b.program, NAME);
                 clip(&mut b.id, NAME);
             }
-            Body::RequestOpened { .. } | Body::AgentState { .. } | Body::RunStarted { .. } => {}
+            Body::RequestOpened { .. }
+            | Body::AgentState { .. }
+            | Body::AgentContext { .. }
+            | Body::RunStarted { .. } => {}
         }
     }
 }
@@ -321,7 +329,12 @@ mod tests {
                 access: None,
                 plan: false,
             },
-            Body::RunEnded { run: r.clone(), outcome: Outcome::Failed, error: some() },
+            Body::RunEnded {
+                run: r.clone(),
+                outcome: Outcome::Failed,
+                error: some(),
+                limit: Some(Box::new(LimitStop { window: some(), ..LimitStop::default() })),
+            },
             Body::ItemStarted {
                 item: i.clone(),
                 run: r,

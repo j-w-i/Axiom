@@ -668,6 +668,7 @@ impl<F: Frames> Attempt<F> {
             outcome: over.outcome,
             stop: format!("{:?}", over.why).to_lowercase(),
             error: over.words.clone(),
+            why: None,
         };
         self.ledger.close(d, &mut last);
         self.waiting.extend(last);

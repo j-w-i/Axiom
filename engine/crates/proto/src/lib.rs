@@ -9,11 +9,13 @@ use serde_json::Value;
 mod filled;
 mod import;
 pub mod limits;
+mod quota;
 mod schedules;
 pub mod script;
 
 pub use filled::{Filled, PROMPT};
 pub use import::*;
+pub use quota::{AccountLimits, LimitStop, PlanWindow, WindowKind};
 pub use schedules::*;
 
 /// Raised when a change would be misread by the other side.
@@ -351,6 +353,9 @@ pub enum Body {
         outcome: Outcome,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        /// It failed because what it runs on is spent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<Box<LimitStop>>,
     },
     #[serde(rename = "item.started")]
     ItemStarted {
@@ -429,6 +434,18 @@ pub enum Body {
         /// agent of Axiom's own loop, in sessions of before decision 0023.
         #[serde(default, skip_serializing_if = "not")]
         aside: bool,
+    },
+    /// How full an agent's context is, in tokens, in place of what was said before. Nothing to add up.
+    #[serde(rename = "agent.context")]
+    AgentContext {
+        agent: AgentId,
+        /// Absent: not known any more, as after it was shortened.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        used: Option<u64>,
+        /// How many there may be, once that is known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<u64>,
+        provenance: Provenance,
     },
     /// What an agent means to do, as it says itself: all of it, in place of what it said before.
     /// Without steps and text there is none any more.
@@ -520,6 +537,9 @@ pub struct Waits {
     pub subject: String,
     /// Since when.
     pub at: u64,
+    /// Of a limit: when it resets, in milliseconds since 1970, if that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<u64>,
 }
 
 /// What has been changed in a folder since its last commit.
@@ -1043,6 +1063,9 @@ pub struct HarnessInfo {
     /// It can be told how hard to try (`low`, `medium`, `high`).
     #[serde(default)]
     pub effort: bool,
+    /// It may say how much of its account's plan is used, while it runs.
+    #[serde(default, skip_serializing_if = "not")]
+    pub tells_limits: bool,
     /// What an account of it beside the first is called as a provider, if there can be any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accounts: Option<String>,
@@ -1394,6 +1417,9 @@ pub enum Call {
     /// to that nobody has seen.
     #[serde(rename = "host.waiting")]
     Waiting {},
+    /// How much of each account's plan is used, as far as the programs that ran on it said.
+    #[serde(rename = "account.limits")]
+    AccountLimits {},
     /// Shows a folder in the windows that are open, as where a session could begin. Nothing begins,
     /// and nothing is allowed. Answers with how many windows there are; with a prompt, which is put
     /// into the box there, also with how many characters of it were `hidden`.
@@ -1787,6 +1813,11 @@ pub enum Message {
     Waiting {
         waiting: usize,
     },
+    /// What is known of accounts' plans is something else now: `account.limits` says what. A count of
+    /// the changes. Sent to every client that has said hello.
+    Limits {
+        limits: u64,
+    },
     /// A person asked in a terminal for this folder to be shown. Only to windows.
     Open {
         open: String,
@@ -1868,6 +1899,7 @@ pub const KNOWN: &[&str] = &[
     "request.opened",
     "request.closed",
     "usage",
+    "agent.context",
     "todo",
     "session.brought",
 ];

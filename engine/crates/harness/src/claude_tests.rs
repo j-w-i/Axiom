@@ -677,15 +677,137 @@ fn usage_and_limits() {
     let e = d.events();
     let Event::Limit(l) = &e[0] else { panic!("{e:?}") };
     let want = Limit {
+        id: "plan".into(),
         name: "plan".into(),
         used: Some(0.83),
         resets_at: Some(1_795_600_000),
-        minutes: None,
-        status: Some("allowed_warning".into()),
+        reached: Some(false),
+        ..Limit::default()
     };
     assert_eq!(*l, want);
     d.hear(json!({"type": "rate_limit_event"}));
     assert_eq!(d.told(), ["unknown limit"]);
+}
+
+/// The five hours and the week are two, and what is known of one is not taken for the other.
+#[test]
+fn each_window_of_a_plan_is_its_own() {
+    let mut d = at_work();
+    for (kind, status) in [
+        ("five_hour", "allowed"),
+        ("seven_day", "allowed_warning"),
+        ("seven_day_opus", "rejected"),
+        ("over_age", "allowed"),
+    ] {
+        d.hear(json!({"type": "rate_limit_event", "rate_limit_info": {"status": status, "rateLimitType": kind}}));
+    }
+    let of = |e: &Event| match e {
+        Event::Limit(l) => {
+            format!("{} '{}' {:?} {:?} {:?}", l.id, l.name, l.kind, l.minutes, l.reached)
+        }
+        e => panic!("{e:?}"),
+    };
+    assert_eq!(
+        d.events().iter().map(of).collect::<Vec<_>>(),
+        [
+            "five_hour '5 hours' Session Some(300) Some(false)",
+            "seven_day 'week' Week Some(10080) Some(false)",
+            "seven_day_opus 'week, opus' Week Some(10080) Some(true)",
+            "over_age 'over age' Other None Some(false)",
+        ]
+    );
+}
+
+#[test]
+fn why_a_turn_failed_is_a_value_and_not_its_words() {
+    let limit = |status: &str, kind: &str, at: u64| json!({"type": "rate_limit_event", "rate_limit_info": {"status": status, "rateLimitType": kind, "resetsAt": at}});
+    let error = |e: &str| json!({"type": "assistant", "parent_tool_use_id": null, "error": e, "message": {"id": "m", "content": []}});
+    let end = |d: &mut D, words: &str| {
+        d.hear(result(json!({"is_error": true, "result": words})));
+        let e = d.events();
+        let Some(Event::Done(x)) = e.last() else { panic!("{e:?}") };
+        x.why.clone().unwrap()
+    };
+    // Too fast is called the same, and is no limit of a plan.
+    let mut d = at_work();
+    d.hear(error("rate_limit"));
+    assert_eq!(end(&mut d, "You have reached your usage limit"), Stopped::Other);
+    // Of two, the one that resets last is what it waits for.
+    d.prompt("x").unwrap();
+    d.hear(limit("rejected", "five_hour", 10));
+    d.hear(limit("rejected", "seven_day", 20));
+    d.hear(error("rate_limit"));
+    let week = Stopped::Limit { window: Some("week".into()), resets_at: Some(20) };
+    assert_eq!(end(&mut d, "no"), week);
+    d.prompt("x").unwrap();
+    d.hear(limit("allowed", "seven_day", 30));
+    d.hear(error("rate_limit"));
+    let hours = Stopped::Limit { window: Some("5 hours".into()), resets_at: Some(10) };
+    assert_eq!(end(&mut d, "no"), hours);
+    // Another error is another, though a window is full.
+    d.prompt("x").unwrap();
+    assert_eq!(end(&mut d, "rate_limit"), Stopped::Other);
+    for (e, want) in
+        [("billing_error", Stopped::Billing), ("authentication_failed", Stopped::SignedOut)]
+    {
+        d.prompt("x").unwrap();
+        d.hear(error(e));
+        assert_eq!(end(&mut d, "no"), want);
+    }
+    d.prompt("x").unwrap();
+    d.hear(result(json!({})));
+    let e = d.events();
+    assert!(matches!(e.last(), Some(Event::Done(x)) if x.why.is_none()), "{e:?}");
+}
+
+/// It tries again by itself: an answer that came is no failure, and what fails later is something else.
+#[test]
+fn an_answer_that_came_after_all_is_not_why_it_failed() {
+    let mut d = at_work();
+    d.hear(json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 10}}));
+    d.hear(json!({"type": "assistant", "parent_tool_use_id": null, "error": "rate_limit", "message": {"id": "m", "content": []}}));
+    d.hear(json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "n", "content": [{"type": "text", "text": "on"}]}}));
+    d.hear(result(json!({"subtype": "error_max_turns", "is_error": true})));
+    let e = d.events();
+    let Some(Event::Done(x)) = e.last() else { panic!("{e:?}") };
+    assert_eq!(x.why, Some(Stopped::Other));
+}
+
+#[test]
+fn how_full_its_context_is() {
+    let say = |parent: Value, id: &str, usage: Value| {
+        json!({"type": "assistant", "parent_tool_use_id": parent,
+        "message": {"id": id, "model": "claude-opus-5-5", "content": [], "usage": usage}})
+    };
+    let some = |n: u64| json!({"input_tokens": 1, "cache_read_input_tokens": n, "cache_creation_input_tokens": 2, "output_tokens": 3});
+    let told = |d: &mut D| -> Vec<(Option<u64>, Option<u64>)> {
+        let of = |e: Event| match e {
+            Event::Context(f) => Some((f.used, f.window)),
+            _ => None,
+        };
+        d.events().into_iter().filter_map(of).collect()
+    };
+    let mut d = at_work();
+    // Nothing was known, and nothing is told to be unknown.
+    d.hear(json!({"type": "system", "subtype": "compact_boundary"}));
+    d.hear(say(Value::Null, "m0", json!({"input_tokens": 0, "output_tokens": 0})));
+    assert_eq!(told(&mut d), []);
+    // Each block of an answer comes with the same figures.
+    d.hear(say(Value::Null, "m1", some(100)));
+    d.hear(say(Value::Null, "m1", some(100)));
+    assert_eq!(told(&mut d), [(Some(106), None)], "until its result, how large it is is not known");
+    // What its agents have in theirs is theirs.
+    d.hear(say(json!("toolu_1"), "m2", some(90_000)));
+    assert_eq!(told(&mut d), []);
+    d.hear(result(json!({"modelUsage": {"claude-opus-5-5[1m]": {"contextWindow": 1_000_000}, "claude-haiku-5-5": {"contextWindow": 200_000}}})));
+    assert_eq!(told(&mut d), [(Some(106), Some(1_000_000))]);
+    d.prompt("x").unwrap();
+    d.hear(say(Value::Null, "m3", some(200)));
+    assert_eq!(told(&mut d), [(Some(206), Some(1_000_000))]);
+    d.hear(json!({"type": "system", "subtype": "compact_boundary"}));
+    assert_eq!(told(&mut d), [(None, None)]);
+    d.hear(result(json!({"modelUsage": {"claude-opus-5-5": {"contextWindow": 200_000}}})));
+    assert_eq!(told(&mut d), []);
 }
 
 #[test]

@@ -20,6 +20,7 @@ import 'handed.dart';
 import 'model_picker.dart';
 import 'offers.dart';
 import 'outside.dart';
+import 'plans.dart';
 import 'start.dart';
 
 /// A conversation that has not begun: where it is written, what it runs on and where it works. What
@@ -246,6 +247,12 @@ class _StartPageState extends State<StartPage> {
             child: Text(said, style: t.type.label.ink(c.ink3)),
           ),
         ),
+        // Said, and nothing more: it may be begun all the same, and no other account is chosen.
+        if (!own)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(AxSpace.edge, 8, AxSpace.edge, 0),
+            child: PlanWarning(s, d.harness, d.on),
+          ),
         if (d.problem case final p?)
           Semantics(
             liveRegion: true,

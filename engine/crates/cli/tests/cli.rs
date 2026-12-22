@@ -246,6 +246,11 @@ async fn the_limits_are_told_in_words_and_as_json() {
     let line = |what: &str| text.lines().find(|l| l.contains(what)).unwrap().to_owned();
     assert!(line("An agent's copy of a folder").ends_with(" GiB"));
     assert_eq!(f.run(&["limits", "more"]).status.code(), Some(1));
+    // Of accounts' plans, nothing has been said to this host.
+    let o = f.run(&["--json", "plans"]);
+    assert_eq!((o.status.code(), clean(&o.stdout).as_str()), (Some(0), "[]\n"));
+    let o = f.run(&["plans"]);
+    assert!(clean(&o.stdout).starts_with("No program has said"), "{o:?}");
 }
 
 /// What needs a program that plays a script (`harness/tests/fake`): as the host's own tests of

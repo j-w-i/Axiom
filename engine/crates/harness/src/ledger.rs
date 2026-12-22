@@ -190,6 +190,10 @@ impl Ledger {
                 let (what, raw) = (head(what, 256).0, head(raw, RAW).0);
                 out.push(Event::Unknown { what, raw, bytes });
             }
+            Event::Limit(l) => {
+                let (id, name) = (head(l.id, 256).0, head(l.name, 256).0);
+                out.push(Event::Limit(crate::event::Limit { id, name, ..l }));
+            }
             e => out.push(e),
         }
         Ok(())
@@ -432,7 +436,7 @@ mod tests {
         Word::Event(Event::Began { by_agent: false })
     }
     fn done(o: Outcome, k: Keep) -> Word {
-        Word::Done(Done { outcome: o, stop: "s".into(), error: None }, k)
+        Word::Done(Done { outcome: o, stop: "s".into(), error: None, why: None }, k)
     }
     fn run(l: &mut Ledger, all: Vec<Word>) -> Vec<String> {
         let mut out = Vec::new();
@@ -608,7 +612,12 @@ mod tests {
 
     #[test]
     fn closing_ends_all_and_begins_nothing() {
-        let d = || Done { outcome: Outcome::Failed, stop: "x".into(), error: Some("w".into()) };
+        let d = || Done {
+            outcome: Outcome::Failed,
+            stop: "x".into(),
+            error: Some("w".into()),
+            why: None,
+        };
         let mut l = Ledger::default();
         let mut out = Vec::new();
         l.close(d(), &mut out);

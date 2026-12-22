@@ -43,6 +43,7 @@ import 'terminal.dart';
 import 'texts.dart';
 import 'new_session.dart';
 import 'schedules.dart';
+import 'plans.dart';
 import 'settings.dart';
 import 'start.dart';
 import 'talk.dart';
@@ -676,6 +677,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                     unawaited(widget.store.chooseHarness(id).catchError((Object _) {})),
                 onLook: () => unawaited(widget.store.loadHarnesses().catchError((Object _) {})),
                 texts: TextsChoice(widget.store),
+                plans: PlansPart(widget.store, known: true),
                 onSchedules: () => _show(_View.schedules),
               ),
               _ when _view == _View.schedules => SchedulesPage(
@@ -945,7 +947,12 @@ ActivityView? _activity(AgentModel a, HostStore s) {
     return ActivityView(AxIcon.shield, _upper(oneLine(literal(asks.opened.what), 60)));
   }
   if (a.ended == Outcome.failed) {
-    return const ActivityView(AxIcon.warn, 'Stopped with an error', failed: true);
+    final words = switch (a.limit) {
+      null => 'Stopped with an error',
+      LimitStop(billing: true) => 'Its account cannot be billed',
+      _ => 'Plan limit reached',
+    };
+    return ActivityView(AxIcon.warn, words, failed: true);
   }
   final last = a.last;
   if (last == null) return null;
@@ -1359,26 +1366,7 @@ class _Side extends StatelessWidget {
               ),
             ),
           ),
-          for (final w in all)
-            NeedsRow(
-              key: ValueKey((w.session, w.agent, w.request)),
-              agent: w.name.isEmpty ? 'An agent' : oneLine(literal(w.name), 40),
-              what: switch (w.need) {
-                Need.failed => 'failed',
-                Need.limit => 'has reached a limit',
-                Need.finished => 'has finished',
-                _ => oneLine(literal(w.what), 60),
-              },
-              state: switch (w.need) {
-                Need.failed || Need.limit => AgentState.failed,
-                Need.finished => AgentState.done,
-                _ => AgentState.asking,
-              },
-              subject: oneLine(literal(w.subject), 120),
-              session: w.title.isEmpty ? 'Session' : oneLine(literal(w.title), 60),
-              age: ageOf(w.at),
-              onOpen: () => _then(() => onAnswer(w)),
-            ),
+          for (final w in all) _need(w),
         ],
       for (final (i, g) in groups.indexed) ...[
         SideHeading(
@@ -1521,6 +1509,18 @@ class _Side extends StatelessWidget {
                 ),
                 const SizedBox(height: 3),
               ],
+              // Built with the store; its session's agents say for themselves when they change.
+              if (m == null)
+                PlanKeys(store, onAccounts: onAccounts)
+              else
+                ListenableBuilder(
+                  listenable: m,
+                  builder: (_, _) => PlanKeys(
+                    store,
+                    onAccounts: onAccounts,
+                    on: (m.agents[agent] ?? m.agents.values.firstOrNull)?.execution,
+                  ),
+                ),
               NavRow(
                 AxIcon.list,
                 'Settings',
@@ -1541,6 +1541,31 @@ class _Side extends StatelessWidget {
         ),
       ],
     );
+  }
+
+  Widget _need(Waits w) {
+    final key = ValueKey((w.session, w.agent, w.request));
+    NeedsRow row() => NeedsRow(
+      key: key,
+      agent: w.name.isEmpty ? 'An agent' : oneLine(literal(w.name), 40),
+      what: switch (w.need) {
+        Need.failed => 'failed',
+        Need.limit => limitWords(w.resetsAt),
+        Need.finished => 'has finished',
+        _ => oneLine(literal(w.what), 60),
+      },
+      state: switch (w.need) {
+        Need.failed || Need.limit => AgentState.failed,
+        Need.finished => AgentState.done,
+        _ => AgentState.asking,
+      },
+      subject: oneLine(literal(w.subject), 120),
+      session: w.title.isEmpty ? 'Session' : oneLine(literal(w.title), 60),
+      age: ageOf(w.at),
+      onOpen: () => _then(() => onAnswer(w)),
+    );
+    // When it resets passes without a word of the host's.
+    return w.resetsAt == null ? row() : EachMinute(key: key, (_, _) => row());
   }
 
   List<({String name, String? folder, List<SessionInfo?> sessions})> _groups() => _groupsOf(store);
@@ -1982,11 +2007,16 @@ class _Display extends StatelessWidget {
                 style: t.type.label.ink(c.ink3),
               ),
             ),
-          if (!acts && a.context != null) ...[
+          if (!acts && (a.context ?? a.contextUsed) != null) ...[
             const SizedBox(width: 10),
             Flexible(
               child: ContextGauge(
-                ContextView(share: a.context, provenance: provenanceOf(a.contextKnown)),
+                ContextView(
+                  share: a.context,
+                  used: a.contextUsed,
+                  window: a.contextWindow,
+                  provenance: provenanceOf(a.contextKnown),
+                ),
               ),
             ),
           ],

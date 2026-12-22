@@ -6,7 +6,7 @@ use axiom_journal::FRAMES;
 use axiom_proto::{Limit, Unit, limits as wire};
 use axiom_tools::copy;
 
-use crate::{agents, connections, delegated, import, peers, schedules, server, transcripts};
+use crate::{agents, connections, delegated, import, peers, quota, schedules, server, transcripts};
 
 /// Of an installed program that is an agent.
 pub fn program() -> axiom_harness::Limits {
@@ -78,6 +78,8 @@ pub fn kept() -> Vec<Limit> {
         bytes(f, "A file that is applied from a copy", copy::LARGEST),
         n(h, "Windows and terminals connected", server::CLIENTS),
         n(h, "Accounts and servers", connections::MOST),
+        n(h, "Accounts whose plan's limits are kept", quota::ACCOUNTS),
+        n(h, "Windows of a plan that are kept", quota::WINDOWS),
         bytes(t, "The diff a commit message is written from", TEXT_DIFF as u64),
         n(t, "Subjects of the last commits sent with it", TEXT_SUBJECTS),
         one(t, "Tokens the model may answer with", u64::from(TEXT_OUTPUT), Unit::Count),

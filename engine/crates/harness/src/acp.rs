@@ -576,7 +576,7 @@ impl Client {
             Outcome::Failed => error.or(words.map(str::to_owned)),
             _ => None,
         };
-        o.say.push(Word::Done(Done { outcome, stop, error }, keep));
+        o.say.push(Word::Done(Done { outcome, stop, error, why: None }, keep));
     }
 
     fn note(&mut self, method: &str, params: &Value, o: &mut Out) {
