@@ -319,7 +319,14 @@ void main() {
     await press(t, 'Start session');
     expect(s.calls.firstWhere((c) => c.first == 'create')[1], 'plan.txt');
     final said = s.calls.singleWhere((c) => c.first == 'with');
-    expect([said[1], said[3], said[4]], ['s_new', '', ['at_0']]);
+    expect(
+      [said[1], said[3], said[4]],
+      [
+        's_new',
+        '',
+        ['at_0'],
+      ],
+    );
   });
 
   testWidgets('what a schedule will say takes no files', (t) async {
