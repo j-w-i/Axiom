@@ -369,6 +369,22 @@ async fn a_new_question_or_a_failure_wakes_it() {
     t.waits_for(Need::Failed).await;
     t.back(&s).await;
 }
+
+/// A person is told of a failure a little after it. That is no new one to who has put it off since.
+#[tokio::test]
+async fn what_had_failed_before_it_was_put_off_does_not_wake_it() {
+    let mut t = T::new().await;
+    let s = t.session("a").await;
+    let a = t.agent(&s, &acp(&[hear("go"), fails(2)])).await;
+    t.prompt(&s, &a, "go").await;
+    t.answer(Answer::Once).await;
+    quiet(&mut t.c).await;
+    t.arrange(&s, Arrange::Snooze { until: None }).await;
+    let w = t.waits_for(Need::Failed).await;
+    assert!(w.snoozed && w.at <= t.info(&s).await.arranged.snoozed_at.unwrap_or(0), "{w:?}");
+    t.stays(&s).await;
+}
+
 /// Off until it is said. What is old is set aside with why, but not what is at work, failed and was
 /// not seen, or is pinned; and what its person brings back stays back.
 #[tokio::test]
