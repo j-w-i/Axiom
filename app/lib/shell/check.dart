@@ -318,8 +318,8 @@ class Checks extends ChangeNotifier {
   final _all = <String, Check>{};
   final _of = <String, String>{};
 
-  /// Agents that are no check of this one.
-  final _others = <AgentModel>{};
+  /// Agents that are no check of this one, and those that have been told nothing yet.
+  final _others = <AgentModel>{}, _fresh = <AgentModel>{};
 
   /// Of the work in [repository], the last first.
   List<Check> of(String repository) => [
@@ -331,20 +331,25 @@ class Checks extends ChangeNotifier {
     var any = false;
     for (final a in session.agents.values) {
       if (_all.containsKey(a.id) || _others.contains(a)) continue;
-      // Its first word says so, whether it has heard it or not. What another agent said does not.
+      // Its first word says so, whether it has heard it or not.
       final first =
           a.items.where((i) => i.kind == ItemKind.prompt).firstOrNull ?? a.waits.firstOrNull?.item;
-      if (a.id == agent || first != null && !first.open) {
-        final r = a.id == agent || first!.name.isNotEmpty ? null : Work.read(first.source);
-        if (r != null && r.$1 == agent) {
-          _of[a.id] = r.$2;
-          _all[a.id] = Check(a, r.$3).._look();
-          a.addListener(_heard);
-          any = true;
-        } else {
-          _others.add(a);
-        }
+      if (a.id != agent && (first == null || first.open)) {
+        if (_fresh.add(a)) a.addListener(_look);
+        continue;
       }
+      if (_fresh.remove(a)) a.removeListener(_look);
+      // What another agent said does not, nor what was said elsewhere.
+      final own = a.id != agent && first!.name.isEmpty && !first.elsewhere;
+      final told = own ? Work.read(first.source) : null;
+      if (told == null || told.$1 != agent) {
+        _others.add(a);
+        continue;
+      }
+      _of[a.id] = told.$2;
+      _all[a.id] = Check(a, told.$3).._look();
+      a.addListener(_heard);
+      any = true;
     }
     if (any) notifyListeners();
   }
@@ -359,6 +364,9 @@ class Checks extends ChangeNotifier {
   @override
   void dispose() {
     session.removeListener(_look);
+    for (final a in _fresh) {
+      a.removeListener(_look);
+    }
     for (final c in _all.values) {
       c.reviewer.removeListener(_heard);
       c.dispose();

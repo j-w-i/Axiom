@@ -79,7 +79,7 @@ class Shell extends StatefulWidget {
 }
 
 /// What the display shows.
-enum _View { work, start, agent, accounts, settings, schedules, schedule, bring }
+enum _View { work, start, agent, check, accounts, settings, schedules, schedule, bring }
 
 class _ShellState extends State<Shell> with WidgetsBindingObserver {
   String? _agent;
@@ -193,6 +193,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   /// Another agent for a session, while it is set up.
   StartDraft? _more;
 
+  /// One that is to check another's work, beside it: what was written for either is kept.
+  CheckDraft? _checks;
+
   /// Has another agent look over what [a] did, as it is now: in its copy, or in the folder as the
   /// panel compares it.
   void _check(SessionModel m, AgentModel a) => _do('It cannot be checked', () async {
@@ -225,21 +228,21 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     }
     if (!mounted || !identical(m, widget.store.current)) return;
     if (w.files.isEmpty) throw const LinkClosed('nothing has changed');
-    final was = _more;
-    _more = CheckDraft(
+    final was = _checks;
+    _checks = CheckDraft(
       widget.store,
       w,
       into: m.id,
       by: a.execution.harness,
       names: {for (final x in m.agents.values) x.name},
     )..folder.text = m.workspace ?? '';
-    _show(_View.agent);
+    _show(_View.check);
     // It is on the screen for this frame still.
     if (was != null) WidgetsBinding.instance.addPostFrameCallback((_) => was.dispose());
   });
 
   void _addAgent(String session) {
-    if (_more?.into != session || _more is CheckDraft) {
+    if (_more?.into != session) {
       _more?.dispose();
       _more = StartDraft(widget.store, into: session)
         ..folder.text = widget.store.current?.workspace ?? '';
@@ -778,6 +781,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     _drafts.dispose();
     _start.dispose();
     _more?.dispose();
+    _checks?.dispose();
     _planned?.dispose();
     _changed?.dispose();
     super.dispose();
@@ -855,7 +859,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
             );
             final page = switch (view) {
               _View.start => 'New session',
-              _View.agent => _more is CheckDraft ? 'New check' : 'New agent',
+              _View.agent => 'New agent',
+              _View.check => 'New check',
               _View.accounts => 'Accounts',
               _View.settings => 'Settings',
               _View.schedules => 'Schedules',
@@ -912,6 +917,16 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                 key: ObjectKey(_more),
                 onStarted: (_) => setState(() {
                   _agent = _more!.last;
+                  _view = _View.work;
+                }),
+                onAccounts: () => _show(_View.accounts),
+                onCancel: _back,
+              ),
+              _ when _view == _View.check && _checks?.into == s.current?.id => StartPage(
+                _checks!,
+                key: ObjectKey(_checks),
+                onStarted: (_) => setState(() {
+                  _agent = _checks!.last;
                   _view = _View.work;
                 }),
                 onAccounts: () => _show(_View.accounts),
@@ -1038,6 +1053,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                                         onLeave: switch (_view) {
                                           _View.start when s.current != null => _back,
                                           _View.agent ||
+                                          _View.check ||
                                           _View.schedules ||
                                           _View.settings ||
                                           _View.bring when s.current != null => _back,

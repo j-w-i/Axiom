@@ -3,6 +3,7 @@ import 'package:axiom/host/session_model.dart';
 import 'package:axiom/patterns/transcript_parts.dart';
 import 'package:axiom/shell/changes.dart';
 import 'package:axiom/shell/check.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'agents_test.dart' hide main;
@@ -206,6 +207,42 @@ void main() {
     expect(told, startsWith('Check of agent a.\n'));
     expect(told, contains('Mind the locks.'));
     expect(told, contains('    +  late final b;'));
+  });
+
+  test('one that is told later, bit by bit, is known as soon as it is told', () {
+    final m = working();
+    var n = m.seq;
+    void one(Body b) => m.apply([Event(++n, n, b)]);
+    final all = Checks(m, 'a');
+    addTearDown(all.dispose);
+    var told = 0;
+    all.addListener(() => told++);
+    one(const AgentAdded('b', 'Reviewer', x, null, access: Access.read));
+    one(const RunStarted('rb', 'b'));
+    one(const AgentStateChanged('b', AgentPhase.running));
+    one(const ItemStarted('pb', 'rb', 'b', ItemKind.prompt, '', null));
+    expect(all.of(''), isEmpty);
+    one(ItemEnded('pb', Outcome.completed, workOf().text(''), null));
+    expect((all.of('').single.on, told), (true, 1));
+    // What it says while it works is not read yet.
+    one(const ItemStarted('ib', 'rb', 'b', ItemKind.prose, '', null));
+    one(const ItemEnded('ib', Outcome.completed, 'lib/cache.dart:11: x', null));
+    expect(all.of('').single.found, isEmpty);
+    one(const RunEnded('rb', Outcome.completed, null));
+    expect(all.of('').single.found.single.words, 'x');
+  });
+
+  testWidgets('what was written for another agent is kept beside a check', (t) async {
+    await changed(t, changes, set: (s) => s.harnesses = const [dsh, claude]);
+    await press(t, find.bySemanticsLabel(RegExp('^Add an agent')).first);
+    await t.enterText(field('Task'), 'Write the tests.');
+    await settled(t);
+    await press(t, find.bySemanticsLabel('Cancel'));
+    await press(t, find.text('Have it checked'));
+    expect(t.widget<EditableText>(field('Task')).controller.text, isEmpty);
+    await press(t, find.bySemanticsLabel('Cancel'));
+    await press(t, find.bySemanticsLabel(RegExp('^Add an agent')).first);
+    expect(t.widget<EditableText>(field('Task')).controller.text, 'Write the tests.');
   });
 
   testWidgets('nothing that has changed cannot be checked', (t) async {
