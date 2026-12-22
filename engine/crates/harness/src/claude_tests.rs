@@ -760,6 +760,19 @@ fn why_a_turn_failed_is_a_value_and_not_its_words() {
     assert!(matches!(e.last(), Some(Event::Done(x)) if x.why.is_none()), "{e:?}");
 }
 
+/// It tries again by itself: an answer that came is no failure, and what fails later is something else.
+#[test]
+fn an_answer_that_came_after_all_is_not_why_it_failed() {
+    let mut d = at_work();
+    d.hear(json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 10}}));
+    d.hear(json!({"type": "assistant", "parent_tool_use_id": null, "error": "rate_limit", "message": {"id": "m", "content": []}}));
+    d.hear(json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "n", "content": [{"type": "text", "text": "on"}]}}));
+    d.hear(result(json!({"subtype": "error_max_turns", "is_error": true})));
+    let e = d.events();
+    let Some(Event::Done(x)) = e.last() else { panic!("{e:?}") };
+    assert_eq!(x.why, Some(Stopped::Other));
+}
+
 #[test]
 fn how_full_its_context_is() {
     let say = |parent: Value, id: &str, usage: Value| {

@@ -540,6 +540,10 @@ impl Claude {
             }
         }
         if parent.is_none() {
+            // It tried again, and an answer came: what fails after that is something else.
+            if !has(v, "/error") {
+                self.error = None;
+            }
             self.answered(v, o);
         }
         let Some(m) = id(v, "/message/id") else { return o.unknown("a message without an id", v) };
