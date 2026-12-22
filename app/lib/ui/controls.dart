@@ -57,7 +57,11 @@ class AxButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = Ax.of(context), c = t.colors;
-    final h = size ?? t.density.control;
+    final base = size ?? t.density.control;
+    // Words that a person has made larger are not cut off by their key.
+    final words = t.type.labelStrong;
+    final line = MediaQuery.textScalerOf(context).scale(words.fontSize! * words.height!);
+    final h = iconOnly || base >= line ? base : line + 4;
     return Pressable(
       label: label,
       hint: shortcut,
