@@ -299,6 +299,8 @@ class Asked extends HostStore {
   Suggested suggested = const Suggested('', TextsModel('', '', '', ''));
   @override
   Future<void> loadTexts() async {
+    // As from a host: never while the page that asks is being built.
+    await null;
     super.texts = writes;
     notifyListeners();
   }
