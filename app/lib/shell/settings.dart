@@ -23,7 +23,11 @@ class SettingsPage extends StatelessWidget {
     this.harnesses = const [],
     this.onChoose,
     this.onLook,
+    this.texts,
   });
+
+  /// Which model writes short texts; null without a host.
+  final Widget? texts;
 
   /// Asks the host for what it keeps everything to; null without a host.
   final Future<List<HostLimit>> Function()? limits;
@@ -135,23 +139,26 @@ class SettingsPage extends StatelessWidget {
           ),
         ),
       ]),
-      if (harnesses.where((h) => h.runsAccounts).toList() case final runs when runs.isNotEmpty) ...[
+      if (harnesses.where((h) => h.runsAccounts).toList() case final runs
+          when runs.isNotEmpty || texts != null) ...[
         const SizedBox(height: 24),
         Semantics(header: true, child: Text('Agents', style: t.type.title)),
         const SizedBox(height: 12),
         Card([
-          row(
-            'Runs the models of your accounts',
-            'Models of a key or of a server on this computer. Claude Code and Codex run their own.',
-            choose(
+          if (runs.isNotEmpty)
+            row(
               'Runs the models of your accounts',
-              [for (final h in runs) AxMenuItem(h.id, h.name)],
-              runs.firstWhere((h) => h.chosen, orElse: () => runs.first).id,
-              (v) => onChoose?.call(v),
+              'Models of a key or of a server on this computer. Claude Code and Codex run their own.',
+              choose(
+                'Runs the models of your accounts',
+                [for (final h in runs) AxMenuItem(h.id, h.name)],
+                runs.firstWhere((h) => h.chosen, orElse: () => runs.first).id,
+                (v) => onChoose?.call(v),
+              ),
             ),
-          ),
           if (runs.where((h) => h.chosen && h.program == null).firstOrNull case final h?)
             _Install(h, onLook),
+          ?texts,
         ]),
       ],
       const SizedBox(height: 24),

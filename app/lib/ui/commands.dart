@@ -34,6 +34,7 @@ enum Command {
   request('Next request', LogicalKeyboardKey.keyJ, shift: true),
   allow('Allow once', LogicalKeyboardKey.keyY, shift: true),
   deny('Deny', LogicalKeyboardKey.keyX, shift: true),
+  suggest('Suggest a commit message', LogicalKeyboardKey.keyG, shift: true),
   area('Next area', LogicalKeyboardKey.f6, bare: true),
   areaBack('Previous area', LogicalKeyboardKey.f6, bare: true, shift: true);
 

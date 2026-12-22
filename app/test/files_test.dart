@@ -217,7 +217,7 @@ void main() {
     ) async {
       final s = Asked()
         ..current = answered('It is in\n\n`lib/cache.dart:300`\n\nand `e.g` is no file.')
-        ..texts = {'lib/cache.dart': cache};
+        ..contents = {'lib/cache.dart': cache};
       await shell(t, s);
       await t.tap(find.textContaining('lib/cache.dart:300', findRichText: true));
       await settled(t);
@@ -261,7 +261,7 @@ void main() {
           'iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGP4z8DwH4YZkDkAm34L9XKwuTwAAAAASUVORK5CYII=';
       final s = Asked()
         ..current = answered('`shot.png`\n\n`gone.rs`')
-        ..texts = {
+        ..contents = {
           'shot.png': FileText('shot.png', size: 60, kind: 'image', image: 'png', bytes: png),
         };
       await shell(t, s);
@@ -299,7 +299,7 @@ void main() {
     testWidgets('by name with its key, and by what is in them', (t) async {
       final s = Asked()
         ..fits = const ['lib/cache.dart', 'test/cache_test.dart']
-        ..texts = {'lib/cache.dart': cache}
+        ..contents = {'lib/cache.dart': cache}
         ..found = const FoundLines([
           Hit('lib/cache.dart', 300, 'line 300 forget()'),
           Hit('test/cache_test.dart', 4, 'forget'),
@@ -584,7 +584,7 @@ void main() {
       t,
     ) async {
       final s = Asked()
-        ..texts = {'lib/cache.dart': cache}
+        ..contents = {'lib/cache.dart': cache}
         ..folders = const [
           FolderInfo('f_1', '/w', commands: [FolderCommand('Dev', 'npm run dev', key: 1)]),
         ];

@@ -6,10 +6,12 @@ import 'package:flutter/widgets.dart';
 import '../host/host_store.dart';
 import '../host/proto.dart';
 import '../host/session_model.dart';
+import '../patterns/model_name.dart';
 import '../patterns/models.dart';
 import '../patterns/session_panel.dart';
 import '../patterns/transcript_parts.dart';
 import '../transcript/safe_text.dart';
+import '../ui/commands.dart';
 import '../ui/controls.dart';
 import '../ui/icons.dart';
 import '../ui/overlay.dart';
@@ -18,6 +20,7 @@ import '../ui/surface.dart';
 import '../ui/tokens.dart';
 import 'drafts.dart';
 import 'start.dart';
+import 'texts.dart';
 
 /// What has been changed in the session's folder since its last commit. Looked at when it is shown,
 /// when a run ends while it is, and when its person asks.
@@ -196,6 +199,77 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
     }
   }
 
+  /// What was suggested, for which chosen files, and what stood in the box before it.
+  Suggested? _suggested;
+  String _before = '';
+  bool _asking = false;
+  String? _notSuggested;
+
+  /// A message for the chosen files, from the model its person chose for short texts. It goes into
+  /// the box to be changed; what was written there can be had back.
+  Future<void> _suggest(List<Changed> chosen) async {
+    setState(() {
+      _asking = true;
+      _notSuggested = null;
+    });
+    final of = (_now, _now.repository);
+    try {
+      final s = await _now.store.suggest(_now.session.id, [
+        for (final f in chosen) (f.path, f.digest),
+      ], repository: _now.repository);
+      // Another repository is shown by now: this is not about it.
+      if (!mounted || of != (_now, _now.repository)) return;
+      setState(() {
+        _suggested = s;
+        // What was written while it was asked is kept as well.
+        _before = _message.text;
+        _message.text = s.message;
+      });
+    } on Object catch (e) {
+      if (mounted) setState(() => _notSuggested = 'Nothing suggested: ${wordsOf(e)}');
+    } finally {
+      if (mounted) setState(() => _asking = false);
+    }
+  }
+
+  /// Who wrote the message, from what, and what it was not shown.
+  Widget _suggestion(AxTheme t) {
+    final c = t.colors, s = _suggested!;
+    final left = s.left.length;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              [
+                'Written by ${modelName(s.to.model)} through ${textsGoTo(s.to)}.',
+                if (!s.whole) 'The diff was too long: it saw only the first of it.',
+                if (left > 0)
+                  'Not sent: ${[for (final l in s.left.take(3)) '${literal(l.path)} (${visible(l.why)})'].join(', ')}'
+                      '${left > 3 ? ', and ${left - 3} more' : ''}.',
+              ].join(' '),
+              style: t.type.small.ink(c.ink3),
+            ),
+          ),
+          if (_before.trim().isNotEmpty)
+            AxButton(
+              label: 'Put mine back',
+              tone: AxTone.quiet,
+              onPressed: () => setState(() {
+                _message.text = _before;
+                _suggested = null;
+              }),
+            ),
+        ],
+      ),
+    );
+  }
+
   bool _can(Changed f) => f.digest != null || f.what == 'removed';
 
   Future<void> _commit(Changes all, List<Changed> chosen) async {
@@ -220,6 +294,7 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
         author: who,
       );
       _message.clear();
+      _suggested = null;
       _branch.clear();
       _onto = false;
       _left.clear();
@@ -370,6 +445,15 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
             lines: 3,
           ),
           const SizedBox(height: 6),
+          if (_suggested != null) _suggestion(t),
+          if (_notSuggested case final w?)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(visible(w), style: t.type.small.ink(c.faultText)),
+              ),
+            ),
           if (_who) ...[
             Text(
               'Git does not say who you are. It is kept with this commit only.',
@@ -406,12 +490,28 @@ class _ChangesViewState extends State<ChangesView> with _Remarks<ChangesView> {
                 ),
               ),
               const SizedBox(width: 6),
+              // Only once its person has chosen who writes them.
+              if (_now.store.texts != null) ...[
+                OnCommand(
+                  Command.suggest,
+                  _busy || _asking || chosen.isEmpty ? null : () => unawaited(_suggest(chosen)),
+                  child: AxButton.icon(
+                    AxIcon.edit,
+                    label: _asking ? 'Asking for a message' : 'Suggest a message',
+                    shortcut: Command.suggest.keys,
+                    onPressed: _busy || _asking || chosen.isEmpty
+                        ? null
+                        : () => unawaited(_suggest(chosen)),
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
               ListenableBuilder(
                 listenable: _message,
                 builder: (context, _) => AxButton(
                   label: chosen.length == 1 ? 'Commit 1 file' : 'Commit ${chosen.length} files',
                   tone: AxTone.primary,
-                  onPressed: _busy || chosen.isEmpty || _message.text.trim().isEmpty
+                  onPressed: _busy || _asking || chosen.isEmpty || _message.text.trim().isEmpty
                       ? null
                       : () => unawaited(_commit(all, chosen)),
                 ),

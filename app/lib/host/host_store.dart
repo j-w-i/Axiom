@@ -170,6 +170,7 @@ class HostStore extends ChangeNotifier {
     unawaited(loadHarnesses().catchError((_) {}));
     unawaited(loadFolders().catchError((_) {}));
     unawaited(loadLists().catchError((_) {}));
+    unawaited(loadTexts().catchError((_) {}));
     unawaited(loadNeeds());
     if (current case final c? when c.fault == null) await _follow(c);
     notifyListeners();
@@ -344,6 +345,43 @@ class HostStore extends ChangeNotifier {
     await _live.call('harness.choose', {'harness': id});
     await loadHarnesses();
   }
+
+  /// The model that writes short texts; none until its person chooses one (decision 0023).
+  TextsModel? texts;
+
+  Future<void> loadTexts() async {
+    final r = await _live.call('texts.chosen');
+    texts = r == null ? null : TextsModel.decode(r as Json);
+    notifyListeners();
+  }
+
+  Future<void> chooseTexts(String connection, String model) async {
+    final r = await _live.call('texts.choose', {'connection': connection, 'model': model});
+    texts = r == null ? null : TextsModel.decode(r as Json);
+    notifyListeners();
+  }
+
+  Future<void> textsOff() async {
+    await _live.call('texts.off');
+    texts = null;
+    notifyListeners();
+  }
+
+  /// A commit message for the files a person chose, each as they saw it (W-43). Commits nothing.
+  Future<Suggested> suggest(
+    String session,
+    List<(String, String?)> files, {
+    String? repository,
+  }) async => Suggested.decode(
+    (await _live.call('git.message', {
+          'session': session,
+          'repository': ?repository,
+          'files': [
+            for (final (path, digest) in files) {'path': path, 'digest': ?digest},
+          ],
+        }, _long))!
+        as Json,
+  );
 
   /// What has been said of how programs are started.
   List<ProgramInfo> programs = const [];
@@ -700,6 +738,8 @@ class HostStore extends ChangeNotifier {
   Future<void> disconnect(String id) async {
     await _live.call('connection.remove', {'connection': id});
     _models.remove(id);
+    // The host has turned it off with its account.
+    if (texts?.connection == id) texts = null;
     await loadConnections();
   }
 

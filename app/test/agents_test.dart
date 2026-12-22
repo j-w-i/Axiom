@@ -88,7 +88,7 @@ class Asked extends HostStore {
   ], 'a_new');
 
   /// What a folder holds, as M4's calls answer: by path.
-  Map<String, FileText> texts = const {};
+  Map<String, FileText> contents = const {};
   Map<String, FileList> dirs = const {};
   List<String> fits = const [];
   FoundLines found = const FoundLines([]);
@@ -98,7 +98,7 @@ class Asked extends HostStore {
     'read',
     path,
     ?agent,
-  ], texts[path] ?? (throw const Failed(1, 'not_found', 'no such file')));
+  ], contents[path] ?? (throw const Failed(1, 'not_found', 'no such file')));
   @override
   Future<FileList> listFiles(String session, String path, {String? agent}) =>
       _do(['list', path], dirs[path] ?? FileList(path, const []));
@@ -279,6 +279,32 @@ class Asked extends HostStore {
     if (ontoDefault) 'onto default',
     ?author,
   ], const Committed(CommitInfo('abcdef1234', 'Ada', 1, 'S'), hooks: true));
+  TextsModel? writes;
+  Suggested suggested = const Suggested('', TextsModel('', '', '', ''));
+  @override
+  Future<void> loadTexts() async {
+    super.texts = writes;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> chooseTexts(String connection, String model) async {
+    await _do(['texts', connection, model], null);
+    writes = TextsModel(connection, 'Work', 'anthropic', model);
+    await loadTexts();
+  }
+
+  @override
+  Future<void> textsOff() async {
+    await _do(['texts off'], null);
+    writes = null;
+    await loadTexts();
+  }
+
+  @override
+  Future<Suggested> suggest(String session, List<(String, String?)> files, {String? repository}) =>
+      _do(['suggest', for (final f in files) f], suggested);
+
   @override
   Future<String> push(String session, {String? repository}) =>
       _do(['push'], 'main is on origin as main');

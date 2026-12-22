@@ -34,6 +34,7 @@ import 'drop.dart';
 import 'find.dart';
 import 'folder.dart';
 import 'terminal.dart';
+import 'texts.dart';
 import 'new_session.dart';
 import 'settings.dart';
 import 'start.dart';
@@ -279,7 +280,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
           Command.model ||
           Command.access ||
           Command.allow ||
-          Command.deny:
+          Command.deny ||
+          Command.suggest:
         // Of what is on the screen. Nothing there: it is nobody's.
         return _commands.run(c);
     }
@@ -552,6 +554,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                 onChoose: (id) =>
                     unawaited(widget.store.chooseHarness(id).catchError((Object _) {})),
                 onLook: () => unawaited(widget.store.loadHarnesses().catchError((Object _) {})),
+                texts: TextsChoice(widget.store),
               ),
               _ when _view == _View.accounts => AccountsPage(
                 s,
