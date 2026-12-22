@@ -23,6 +23,9 @@ class Enclosed {
   /// Where it is on this computer, or what was pasted, or neither: it was sent up before.
   final String? path, text;
 
+  /// Lines of what was pasted: counted once.
+  late final int lines = '\n'.allMatches(text ?? '').length + 1;
+
   /// What the host found it to be, once it has all of it.
   Attached? of;
 
@@ -189,7 +192,7 @@ class EnclosedRow extends StatelessWidget {
 
   Widget _chip(BuildContext context, Enclosed e) {
     final of = e.of, name = oneLine(literal(e.name), 80);
-    final lines = e.text == null ? null : '\n'.allMatches(e.text!).length + 1;
+    final lines = e.text == null ? null : e.lines;
     final dpr = MediaQuery.devicePixelRatioOf(context);
     return Focus(
       canRequestFocus: false,

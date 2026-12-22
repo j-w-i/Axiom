@@ -2384,6 +2384,14 @@ async fn handle(st: &Arc<State>, call: Call) -> Result<Value, WireError> {
             if key.as_ref().is_some_and(|k| k.len() > KEY) {
                 return Err(agents::bad("a prompt's name has at most 100 bytes"));
             }
+            if !with.is_empty() {
+                // Nothing is put anywhere for an agent that is not there, or with words that are
+                // refused.
+                setup(st, &session, &agent).await?;
+                if limits::text_len(&text) > limits::TEXT {
+                    return Err(agents::bad("what is said has between 1 byte and 1 MiB"));
+                }
+            }
             let said = attachments::given(&st.attachments, &st.agents, &agent, text, with).await?;
             if said.0.trim().is_empty() || limits::text_len(&said.0) > limits::TEXT {
                 return Err(agents::bad("what is said has between 1 byte and 1 MiB"));

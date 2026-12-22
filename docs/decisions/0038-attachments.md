@@ -15,4 +15,4 @@
 
 **Trade-offs and risks.** A program that asks before it reads outside its folder asks for these too. Each message copies what goes with it once more, in the folder for what may be lost. An older client shows the paragraph as words. The names of what was attached are in the journal.
 
-**Not built.** Pasting a picture from the clipboard: Flutter has no way to it without code for each system or a plugin. HEIC. **Look again** when a program is seen to ask for every picture.
+**Not built.** A picture in the message itself. Before it is: what is sent to a program is kept among its last messages, and pictures must not be; a provider refuses a request with a picture it cannot read, or with one of more than 2000 pixels a side among many, and then the whole conversation, so the host would have to know that a picture is whole and not only what it begins with; and none of it can be said to work before a real program has been given one. Pasting a picture from the clipboard: Flutter has no way to it without code for each system or a plugin. HEIC. **Look again** when a program is seen to ask for every picture.

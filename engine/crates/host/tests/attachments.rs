@@ -161,6 +161,10 @@ async fn what_is_not_there_or_too_much_is_said_to_nobody() {
         let r = t.c.call(say(&t, &a, "", "k", with)).await;
         assert_eq!(refused(r).code, code);
     }
+    // Nothing is made for an agent that is not there.
+    let nobody = AgentId("a_nobody".into());
+    assert!(t.c.call(say(&t, &nobody, "", "k", vec![f.clone()])).await.is_err());
+    assert!(!t.f.dir.path().join("data-scratch/a_nobody").exists());
     // A key is no attachment, whatever it is called.
     let k = b"-----BEGIN RSA PRIVATE KEY-----\n";
     let call = Call::AttachBegin { name: "notes.txt".into(), bytes: k.len() as u64 };
