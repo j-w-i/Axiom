@@ -414,6 +414,33 @@ void main() {
     expect(find.text('None'), findsWidgets);
   });
 
+  testWidgets('there is room for it in a small window with large text', (t) async {
+    final prefs = ValueNotifier(
+      Prefs(
+        keys: const Keymap()
+            .take(Command.findHere, k('main+alt+shift+f12'))
+            .take(Command.findHere, k('main+alt+shift+f11'), another: true),
+      ),
+    );
+    addTearDown(prefs.dispose);
+    await mount(
+      t,
+      PrefsScope(
+        prefs,
+        child: const AxCanvas(child: SingleChildScrollView(child: KeysPart(open: true))),
+      ),
+      size: const Size(420, 800),
+      textScale: 2,
+      theme: const AxTheme(colors: AxColors.light),
+    );
+    await t.ensureVisible(find.byKey(const ValueKey(Command.findHere)));
+    await t.tap(find.byKey(const ValueKey(Command.findHere)));
+    await settled(t);
+    await t.ensureVisible(find.text('Reset'));
+    await t.pump();
+    await snap(t, 'keys-small');
+  });
+
   testWidgets('no key goes round what a yes waits for', (t) async {
     final prefs = Prefs(keys: const Keymap().take(Command.allow, k('main+alt+k')));
     final (s, _) = await shell(t, was: prefs);

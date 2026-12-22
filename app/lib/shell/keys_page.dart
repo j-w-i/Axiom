@@ -258,10 +258,19 @@ class _KeysPartState extends State<KeysPart> {
                     padding: const EdgeInsets.symmetric(vertical: 2),
                     child: Text('None', style: t.type.label.ink(c.ink3)),
                   ),
-                for (final (i, k) in keys.indexed) ...[
-                  if (i > 0) const SizedBox(width: 6),
-                  Keys(k.label),
-                ],
+                if (keys.isNotEmpty)
+                  Flexible(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      heightFactor: 1,
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        alignment: WrapAlignment.end,
+                        children: [for (final k in keys) Keys(k.label)],
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -361,7 +370,7 @@ class Keys extends StatelessWidget {
       c.ghost,
       radius: AxRadius.tick,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: AxSpace.chip, vertical: 2),
+        padding: const EdgeInsets.symmetric(horizontal: AxSpace.chip + 1, vertical: 2),
         child: Text(label, style: t.type.label.ink(c.ink2)),
       ),
     );
