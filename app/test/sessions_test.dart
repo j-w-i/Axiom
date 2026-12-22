@@ -606,6 +606,24 @@ void main() {
     s.dispose();
   });
 
+  testWidgets('the open one is named from the list of a narrow window', (t) async {
+    final s = some()..current = opened('c', 'Write the guide');
+    await window(t, s, size: const Size(760, 520));
+    await t.tap(find.bySemanticsLabel('Sessions'));
+    await t.pumpAndSettle();
+    final more = find.descendant(of: find.byType(SessionPanel), matching: find.byType(SessionMore));
+    await t.tap(more);
+    await t.pumpAndSettle();
+    await t.tap(find.bySemanticsLabel('Rename…'));
+    await t.pumpAndSettle();
+    expect(find.byType(NameField), findsOneWidget);
+    await t.enterText(find.byType(NameField), 'Guide');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pumpAndSettle();
+    expect(s.acts.single, {'title': 'Guide', 'session': 'c'});
+    s.dispose();
+  });
+
   test('a time to come is said as short as it can be', () {
     final now = DateTime(2026, 12, 21, 14, 20);
     expect(whenOf(DateTime(2026, 12, 21, 17, 5), now), '17:05');

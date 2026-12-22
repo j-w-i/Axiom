@@ -225,6 +225,9 @@ class Desk extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// How many lists are open in which its name is written, before it is where one is.
+  int lists = 0;
+
   Undone? undone;
   Timer? _until;
   bool _held = false, _gone = false;
@@ -390,6 +393,33 @@ class Desk extends ChangeNotifier {
     _until?.cancel();
     super.dispose();
   }
+}
+
+/// A list over the page: while it is there, the open session's name is written in it alone.
+class ListOver extends StatefulWidget {
+  const ListOver(this.desk, {required this.child, super.key});
+  final Desk desk;
+  final Widget child;
+  @override
+  State<ListOver> createState() => _ListOverState();
+}
+
+class _ListOverState extends State<ListOver> {
+  late final Desk _desk = widget.desk;
+  @override
+  void initState() {
+    super.initState();
+    _desk.lists++;
+  }
+
+  @override
+  void dispose() {
+    _desk.lists--;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// Where a session's name is written, in its place. Enter keeps it, and so does going elsewhere;
