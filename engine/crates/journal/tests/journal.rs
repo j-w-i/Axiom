@@ -726,7 +726,7 @@ fn schema_4_is_brought_forward() {
     c.execute_batch(
         "insert into message(session, agent, n, body) values('s', 'a', 0, 'm');
          drop table cut; drop table arranged;
-         drop table said; drop table said_fts; drop table said_left;
+         drop table said; drop table said_fts; drop table said_left; drop table gone;
          pragma user_version=4;",
     )
     .unwrap();
@@ -956,7 +956,7 @@ fn schema_5_is_brought_forward() {
     c.execute_batch(
         "insert into cut(session, agent, item, n, kept) values('s', 'a', 'i', 1, 1);
          drop table arranged;
-         drop table said; drop table said_fts; drop table said_left;
+         drop table said; drop table said_fts; drop table said_left; drop table gone;
          pragma user_version=5;",
     )
     .unwrap();

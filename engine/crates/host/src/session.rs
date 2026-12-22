@@ -46,6 +46,7 @@ enum Cmd {
     Say(Vec<Say>),
     Join(Follower, u64, oneshot::Sender<Joined>),
     Sync(oneshot::Sender<u64>),
+    Leave(oneshot::Sender<Vec<Follower>>),
 }
 
 /// The session takes nothing more: its journal failed. [`Faults`] has the words.
@@ -117,6 +118,12 @@ impl Session {
     pub async fn sync(&self) -> Result<u64, Closed> {
         let (tx, rx) = oneshot::channel();
         self.tx.send(Cmd::Sync(tx)).await.map_err(|_| Closed)?;
+        rx.await.map_err(|_| Closed)
+    }
+    /// It takes nothing more: who follows it, to be told why.
+    pub async fn leave(&self) -> Result<Vec<Follower>, Closed> {
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(Cmd::Leave(tx)).await.map_err(|_| Closed)?;
         rx.await.map_err(|_| Closed)
     }
     /// Resolves when the session takes nothing more.
@@ -270,6 +277,11 @@ impl Actor {
                 Cmd::Sync(tx) => {
                     self.flush(Vec::new()).await?;
                     let _ = tx.send(self.seq);
+                }
+                Cmd::Leave(tx) => {
+                    self.flush(Vec::new()).await?;
+                    let _ = tx.send(std::mem::take(&mut self.followers));
+                    return Err(Closed);
                 }
             }
         }

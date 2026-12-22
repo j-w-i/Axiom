@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedMutexGuard, watch};
 
 use crate::{
-    agents::{Agents, Apart, Setup, bad, plain, real},
+    agents::{Agents, Apart, Setup, bad, plain, real, removed},
     changes,
     paths::{private_dir, private_file},
     said::Deed,
@@ -198,6 +198,37 @@ impl Copies {
 
     async fn turn(&self) -> OwnedMutexGuard<()> {
         self.turn.clone().lock_owned().await
+    }
+
+    /// Removes the copies of these agents and what is known of them, whatever has become of the folder
+    /// they are of. What only they have is lost: the caller has asked.
+    pub async fn erase(&self, s: &SessionId, of: Vec<AgentId>) -> Result<(), WireError> {
+        let turn = self.turn().await;
+        let (data, points, root, s) =
+            (self.data.clone(), self.points.clone(), self.root.clone(), plain(&s.0));
+        work(turn, move |_| {
+            if s.is_empty() {
+                return Err(bad("this has no name for a folder"));
+            }
+            let copies = root.map(|r| r.join(&s));
+            // A link there leads to what is not ours.
+            let own = |d: &Path| d.symlink_metadata().is_ok_and(|m| m.is_dir());
+            for a in of.iter().map(|a| plain(&a.0)).filter(|a| !a.is_empty()) {
+                if let Some(c) = copies.as_ref().filter(|c| own(c)) {
+                    removed(std::fs::remove_dir_all(c.join(&a)))?;
+                }
+                let name = format!("{s}-{a}");
+                removed(std::fs::remove_dir_all(data.join(format!("{name}.before"))))?;
+                removed(std::fs::remove_dir_all(points.join(&name)))?;
+                removed(std::fs::remove_file(data.join(format!("{name}.json"))))?;
+            }
+            if let Some(c) = copies {
+                // Only if it is empty.
+                let _ = std::fs::remove_dir(c);
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Where all of them are.
@@ -727,6 +758,28 @@ pub async fn renew(
     .await
 }
 
+/// How many files or folders are in a copy and not in its folder. One, if not all could be looked at.
+fn only_in(own: &Own, stop: &AtomicBool) -> Result<usize, WireError> {
+    let (_, known) = need(Some(own.clone()))?;
+    let c = copy::changes(&own.folder, &own.copy, &known.files, FILES, stop).map_err(words)?;
+    Ok((c.all.len() + c.ignored + c.odd).max(usize::from(!c.whole)))
+}
+
+/// The same of an agent, if it has a copy. An error: that cannot be told.
+pub async fn only(
+    agents: &Arc<Agents>,
+    session: SessionId,
+    agent: AgentId,
+    setup: Setup,
+) -> Result<usize, WireError> {
+    let turn = agents.copies.turn().await;
+    let a = agents.clone();
+    work(turn, move |stop| {
+        own_of(&a, &session, &agent, &setup)?.map_or(Ok(0), |own| only_in(&own, stop))
+    })
+    .await
+}
+
 /// Nothing of the agent runs meanwhile: the caller sees to that.
 pub async fn remove(
     agents: &Arc<Agents>,
@@ -741,11 +794,8 @@ pub async fn remove(
     let own = work(turn, move |stop| {
         let Some(own) = own_of(&a, &s, &ag, &set_up)? else { return Ok(None) };
         if !lose {
-            let (_, known) = need(Some(own.clone()))?;
-            let c =
-                copy::changes(&own.folder, &own.copy, &known.files, FILES, stop).map_err(words)?;
-            let only = c.all.len() + c.ignored + c.odd;
-            if only > 0 || !c.whole {
+            let only = only_in(&own, stop)?;
+            if only > 0 {
                 return Err(busy(&format!("{only} files or folders are in it only")));
             }
         }

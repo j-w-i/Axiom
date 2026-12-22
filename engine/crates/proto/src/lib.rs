@@ -10,6 +10,7 @@ mod arranged;
 mod awake;
 mod filled;
 pub mod git;
+mod gone;
 mod import;
 pub mod limits;
 mod prompts;
@@ -23,6 +24,7 @@ mod told;
 
 pub use awake::{Awake, Held, StayAwake};
 pub use filled::{Filled, PROMPT};
+pub use gone::{DELETED, Deleted, OnlyIn};
 pub use import::*;
 pub use prompts::{Hears, Moment};
 pub use quota::{AccountLimits, LimitStop, PlanWindow, WindowKind};
@@ -1299,6 +1301,18 @@ pub enum Call {
     /// it was made with.
     #[serde(rename = "session.title")]
     SessionTitle { session: SessionId, title: String },
+    /// Deletes a session that is called `title`, with all that was said in it and what its agents
+    /// had. Refused, and nothing changed, while something runs in it, unless `stop`, and while a copy
+    /// has what is nowhere else, unless `lose`. Answers with [`Deleted`].
+    #[serde(rename = "session.delete")]
+    SessionDelete {
+        session: SessionId,
+        title: String,
+        #[serde(default, skip_serializing_if = "not")]
+        stop: bool,
+        #[serde(default, skip_serializing_if = "not")]
+        lose: bool,
+    },
     /// Arranges a person's sessions: all of `sessions`, from 1 to [`MOST_ARRANGED`], or none.
     /// Answers with an array of [`Before`], for `restore`.
     #[serde(rename = "session.arrange")]

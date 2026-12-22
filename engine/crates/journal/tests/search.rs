@@ -52,7 +52,7 @@ impl T {
         rusqlite::Connection::open(&p)
             .unwrap()
             .execute_batch(
-                "drop table said; drop table said_fts; drop table said_left;
+                "drop table said; drop table said_fts; drop table said_left; drop table gone;
                  pragma user_version=6;",
             )
             .unwrap();

@@ -12,6 +12,7 @@ use axiom_proto::{
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
 mod arranged;
+mod gone;
 mod search;
 
 #[derive(Debug, thiserror::Error)]
@@ -213,6 +214,8 @@ impl Journal {
         // macOS: a FULL commit asks the drive to flush its cache, or it is not durable.
         db.pragma_update(None, "fullfsync", true)?;
         db.pragma_update(None, "foreign_keys", true)?;
+        // What is deleted is not to be read in the file: also what waited, and texts as they came.
+        db.pragma_update(None, "secure_delete", true)?;
         if v < SCHEMA {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             if v == 0 {
@@ -247,6 +250,7 @@ impl Journal {
             }
             if v < 7 {
                 tx.execute_batch(search::TABLES)?;
+                tx.execute_batch(gone::TABLE)?;
             }
             tx.pragma_update(None, "user_version", SCHEMA)?;
             tx.commit()?;
@@ -304,6 +308,11 @@ impl Journal {
             return Err(Error::Damaged("a session begins with its creation".into()));
         };
         self.commit(Durability::Intent, |j| {
+            if j.going(id)? {
+                return Err(Error::Refused(
+                    "it was deleted, and something of it is still to be removed".into(),
+                ));
+            }
             let new = j.db.prepare_cached(
                 "insert or ignore into session(id, title, workspace, created, updated, last_seq)
                  values(?,?,?,?,?,1)",

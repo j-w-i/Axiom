@@ -199,6 +199,20 @@ impl Store {
         })
         .await
     }
+    /// Deletes what the journal has of a session, if it is called so: whose things are left.
+    pub async fn erase(&self, id: SessionId, title: String, at: u64) -> Result<Vec<AgentId>> {
+        self.write(move |j| j.erase(&id, &title, at)).await
+    }
+    pub async fn settle(&self) -> Result<bool> {
+        self.write(Journal::settle).await
+    }
+    pub async fn cleaned(&self, id: SessionId) -> Result<()> {
+        self.write(move |j| j.cleaned(&id)).await
+    }
+    /// The deleted sessions of which something is left, and their agents.
+    pub async fn gone(&self) -> Result<Vec<(SessionId, Vec<AgentId>)>> {
+        self.read_with(Reader::gone).await
+    }
     pub async fn put_agent(&self, id: SessionId, agent: AgentId, setup: String) -> Result<()> {
         self.write(move |j| j.put_agent(&id, &agent, &setup)).await
     }

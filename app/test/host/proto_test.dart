@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:axiom/host/arranged.dart';
 import 'package:axiom/host/earlier.dart';
 import 'package:axiom/host/git.dart';
+import 'package:axiom/host/gone.dart';
 import 'package:axiom/host/link.dart';
 import 'package:axiom/host/proto.dart';
 import 'package:axiom/host/schedule.dart';
@@ -90,6 +91,17 @@ void main() {
       ],
     });
     expect(odd.marks, [(0, 2)]);
+  });
+
+  test('what came of deleting a session arrives', () {
+    final asks = Deleted.decode(answer(62)! as Json), gone = Deleted.decode(answer(63)! as Json);
+    expect([asks.gone, asks.works, gone.gone, gone.works], [false, true, true, false]);
+    expect(
+      [for (final o in asks.only) (o.agent, o.name, o.files)],
+      [('a_1', 'Lead', 3), ('a_2', 'Reviewer', null)],
+    );
+    expect(gone.only, isEmpty);
+    expect(messages.whereType<Fault>().last.words, deletedWords);
   });
 
   test('how sessions are arranged arrives', () {

@@ -970,6 +970,22 @@ fn main() -> Result<(), serde_json::Error> {
             })?,
         },
         Message::Ok { id: 61, result: serde_json::to_value(Searched::default())? },
+        Message::Ok {
+            id: 62,
+            result: serde_json::to_value(Deleted {
+                works: true,
+                only: vec![
+                    OnlyIn { agent: AgentId("a_1".into()), name: "Lead".into(), files: Some(3) },
+                    OnlyIn { agent: AgentId("a_2".into()), name: "Reviewer".into(), files: None },
+                ],
+                ..Deleted::default()
+            })?,
+        },
+        Message::Ok {
+            id: 63,
+            result: serde_json::to_value(Deleted { gone: true, ..Deleted::default() })?,
+        },
+        Message::Fault { session: SessionId("s_8".into()), fault: DELETED.into() },
     ] {
         println!("{}", serde_json::to_string(&m)?);
     }
