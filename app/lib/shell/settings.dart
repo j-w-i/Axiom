@@ -157,8 +157,8 @@ class SettingsPage extends StatelessWidget {
         ),
         row(
           'Keep unsent words',
-          'What you are writing is there again after the window has closed. It is kept on this '
-              'computer, readable by you alone, for 30 days.',
+          'What you are writing is there again after the window has closed. It is kept for 30 '
+              'days, in a file of your own on this computer.',
           AxSwitch(
             label: 'Keep unsent words',
             value: p.keepDrafts,
