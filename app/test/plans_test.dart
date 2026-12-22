@@ -420,6 +420,8 @@ void main() {
     expect([g.used, g.window, g.share], [84000, 200000, .42]);
     EachMinute.clock = () => now.add(hour * 3);
     await t.pump(const Duration(minutes: 1));
+    // Nothing else has happened: the row goes with the time by itself.
+    expect(find.textContaining('limit, reset 14:20', findRichText: true), findsOneWidget);
     expect(find.text('The plan\'s limit (5 hours) reset at 14:20. It can go on.'), findsOneWidget);
     // At work again, it is behind it.
     s.current!.apply(const [

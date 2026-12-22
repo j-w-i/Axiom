@@ -1206,26 +1206,7 @@ class _Side extends StatelessWidget {
               ),
             ),
           ),
-          for (final w in all)
-            NeedsRow(
-              key: ValueKey((w.session, w.agent, w.request)),
-              agent: w.name.isEmpty ? 'An agent' : oneLine(literal(w.name), 40),
-              what: switch (w.need) {
-                Need.failed => 'failed',
-                Need.limit => limitWords(w.resetsAt),
-                Need.finished => 'has finished',
-                _ => oneLine(literal(w.what), 60),
-              },
-              state: switch (w.need) {
-                Need.failed || Need.limit => AgentState.failed,
-                Need.finished => AgentState.done,
-                _ => AgentState.asking,
-              },
-              subject: oneLine(literal(w.subject), 120),
-              session: w.title.isEmpty ? 'Session' : oneLine(literal(w.title), 60),
-              age: ageOf(w.at),
-              onOpen: () => _then(() => onAnswer(w)),
-            ),
+          for (final w in all) _need(w),
         ],
       for (final (i, g) in groups.indexed) ...[
         SideHeading(
@@ -1380,6 +1361,31 @@ class _Side extends StatelessWidget {
         ),
       ],
     );
+  }
+
+  Widget _need(Waits w) {
+    final key = ValueKey((w.session, w.agent, w.request));
+    NeedsRow row() => NeedsRow(
+      key: key,
+      agent: w.name.isEmpty ? 'An agent' : oneLine(literal(w.name), 40),
+      what: switch (w.need) {
+        Need.failed => 'failed',
+        Need.limit => limitWords(w.resetsAt),
+        Need.finished => 'has finished',
+        _ => oneLine(literal(w.what), 60),
+      },
+      state: switch (w.need) {
+        Need.failed || Need.limit => AgentState.failed,
+        Need.finished => AgentState.done,
+        _ => AgentState.asking,
+      },
+      subject: oneLine(literal(w.subject), 120),
+      session: w.title.isEmpty ? 'Session' : oneLine(literal(w.title), 60),
+      age: ageOf(w.at),
+      onOpen: () => _then(() => onAnswer(w)),
+    );
+    // When it resets passes without a word of the host's.
+    return w.resetsAt == null ? row() : EachMinute(key: key, (_, _) => row());
   }
 
   List<({String name, String? folder, List<SessionInfo?> sessions})> _groups() => _groupsOf(store);
