@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "drop_target.h"
+#include "notices.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -32,6 +33,9 @@ class FlutterWindow : public Win32Window {
 
   // What is dragged over it and dropped on it. The system holds it too.
   DropTarget* drop_target_ = nullptr;
+
+  // Says outside the window that something waits.
+  std::unique_ptr<Notices> notices_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

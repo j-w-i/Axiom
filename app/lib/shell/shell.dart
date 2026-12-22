@@ -36,6 +36,7 @@ import 'goes_on.dart';
 import 'folder.dart';
 import 'terminal.dart';
 import 'texts.dart';
+import 'told.dart';
 import 'new_session.dart';
 import 'settings.dart';
 import 'start.dart';
@@ -44,8 +45,11 @@ import 'window.dart';
 
 /// The application's window, on what the host says. Nothing here is specimen data.
 class Shell extends StatefulWidget {
-  const Shell(this.store, {super.key, this.titleInset = 0, this.drags});
+  const Shell(this.store, {super.key, this.titleInset = 0, this.drags, this.notices});
   final HostStore store;
+
+  /// What tells of something outside the window; null: nobody is told there.
+  final Notices? notices;
 
   /// Folders that are dropped on the window.
   final Drags? drags;
@@ -112,6 +116,18 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   static const _roomy = 1180.0;
   final _drafts = Drafts();
+  Teller? _teller;
+
+  /// What the window has before its person.
+  Sight _sight() {
+    final m = widget.store.current;
+    final shown = _view == _View.work && m != null;
+    return (
+      attended: _Display._attended,
+      session: shown ? m.id : null,
+      agent: shown ? m.agents[_agent]?.id ?? m.agents.keys.firstOrNull : null,
+    );
+  }
 
   /// It is asked whether all that were cut short are to go on.
   bool _asksAll = false;
@@ -457,6 +473,23 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     );
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final prefs = PrefsScope.maybeOf(context);
+    if (widget.notices case final n? when prefs != null) {
+      _teller ??= Teller(
+        widget.store,
+        n,
+        prefs,
+        sight: _sight,
+        onAnswer: (w) {
+          if (mounted) _answer(w);
+        },
+      );
+    }
+  }
+
   /// What came meanwhile is before its person now.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -469,6 +502,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     HardwareKeyboard.instance.removeHandler(_key);
     widget.store.onFolder = null;
     widget.drags?.stop();
+    _teller?.dispose();
     _changes?.dispose();
     _look?.dispose();
     _forget?.cancel();
@@ -600,6 +634,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                     unawaited(widget.store.chooseHarness(id).catchError((Object _) {})),
                 onLook: () => unawaited(widget.store.loadHarnesses().catchError((Object _) {})),
                 texts: TextsChoice(widget.store),
+                notices: widget.notices,
               ),
               _ when _view == _View.accounts => AccountsPage(
                 s,

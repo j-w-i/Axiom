@@ -60,7 +60,7 @@ jobs:
         with: { channel: stable, flutter-version: 3.50.0, cache: true }
       - name: Desktop build packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build pkg-config libgtk-3-dev
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build pkg-config libgtk-3-dev dbus
       - run: cargo build -p axiom-host --locked --bins --examples
         working-directory: engine
       - run: flutter pub get --enforce-lockfile
@@ -73,6 +73,9 @@ jobs:
         working-directory: app
       - run: scripts/ci-flutter-test.sh
         shell: bash
+      # Against a service of its own on a bus of its own.
+      - if: runner.os == 'Linux'
+        run: scripts/notices_test.sh
       - name: Build
         working-directory: app
         shell: bash

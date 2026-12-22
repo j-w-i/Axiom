@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -14,6 +15,7 @@ import '../ui/prefs.dart';
 import '../ui/surface.dart';
 import '../ui/tokens.dart';
 import 'start.dart';
+import 'told.dart';
 
 /// What a person chooses about the window.
 class SettingsPage extends StatelessWidget {
@@ -24,7 +26,11 @@ class SettingsPage extends StatelessWidget {
     this.onChoose,
     this.onLook,
     this.texts,
+    this.notices,
   });
+
+  /// What the system shows outside the window; null: nothing of this window's.
+  final Notices? notices;
 
   /// Which model writes short texts; null without a host.
   final Widget? texts;
@@ -139,6 +145,12 @@ class SettingsPage extends StatelessWidget {
           ),
         ),
       ]),
+      if (notices case final n?) ...[
+        const SizedBox(height: 24),
+        Semantics(header: true, child: Text('Notifications', style: t.type.title)),
+        const SizedBox(height: 12),
+        _Told(n, row: row),
+      ],
       if (harnesses.where((h) => h.runsAccounts).toList() case final runs
           when runs.isNotEmpty || texts != null) ...[
         const SizedBox(height: 24),
@@ -234,6 +246,109 @@ class _InstallState extends State<_Install> {
         ],
       ],
     );
+  }
+}
+
+/// What is told outside the window, and whether the system lets it be.
+class _Told extends StatefulWidget {
+  const _Told(this.notices, {required this.row});
+  final Notices notices;
+  final Widget Function(String name, String? words, Widget control) row;
+  @override
+  State<_Told> createState() => _ToldState();
+}
+
+class _ToldState extends State<_Told> {
+  Allowed? _allowed;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_find(widget.notices.allowed));
+  }
+
+  Future<void> _find(Future<Allowed> Function() f) async {
+    final a = await f();
+    if (mounted) setState(() => _allowed = a);
+  }
+
+  /// The system asks its person only once they have chosen to be told.
+  void _set(Prefs p, {required bool on}) {
+    PrefsScope.maybeOf(context)?.value = p;
+    if (on && _allowed == Allowed.unasked) unawaited(_find(widget.notices.ask));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Ax.of(context), c = t.colors;
+    final p = PrefsScope.of(context);
+    final flashes = _allowed == Allowed.flashes;
+    final items = [
+      const AxMenuItem(Tell.off, 'Off'),
+      AxMenuItem(Tell.quiet, flashes ? 'On' : 'Quiet'),
+      if (!flashes) const AxMenuItem(Tell.sound, 'With sound'),
+    ];
+    Widget choose(String label, Tell value, Prefs Function(Tell) f) => AxSelect<Tell>(
+      label: label,
+      named: false,
+      items: items,
+      value: flashes && value == Tell.sound ? Tell.quiet : value,
+      onChanged: (v) => _set(f(v), on: v != Tell.off),
+    );
+    final mac = defaultTargetPlatform == TargetPlatform.macOS;
+    final on = p.tellNeeds != Tell.off || p.tellDone != Tell.off;
+    final (words, act) = switch (_allowed) {
+      Allowed.no when on => (
+        'The system does not let Axiom show notifications.'
+            '${mac ? ' That is changed in System Settings, under Notifications.' : ''}',
+        ('Look again', widget.notices.allowed),
+      ),
+      Allowed.unasked when on => (
+        'Nothing is shown until macOS has asked you.',
+        ('Ask me now', widget.notices.ask),
+      ),
+      Allowed.flashes => (
+        'On Windows the taskbar flashes. Axiom shows no notifications there.',
+        null,
+      ),
+      Allowed.none when on => ('Nothing on this computer shows notifications.', null),
+      _ => (null, null),
+    };
+    return Card([
+      widget.row(
+        'When an agent needs you',
+        'It asks, failed, has reached a limit or was cut short.',
+        choose('When an agent needs you', p.tellNeeds, (v) => p.copyWith(tellNeeds: v)),
+      ),
+      widget.row(
+        'When an agent has finished',
+        null,
+        choose('When an agent has finished', p.tellDone, (v) => p.copyWith(tellDone: v)),
+      ),
+      if (!flashes)
+        widget.row(
+          'Name the session',
+          'By its title, which often begins with what you asked. Otherwise its folder is named.',
+          AxSwitch(
+            label: 'Name the session',
+            value: p.tellNames,
+            onChanged: (v) => _set(p.copyWith(tellNames: v), on: false),
+          ),
+        ),
+      if (words != null)
+        Semantics(
+          liveRegion: true,
+          child: Row(
+            children: [
+              Expanded(child: Text(words, style: t.type.label.ink(c.ink2))),
+              if (act case (final label, final f)) ...[
+                const SizedBox(width: 16),
+                AxButton(label: label, onPressed: () => unawaited(_find(f))),
+              ],
+            ],
+          ),
+        ),
+    ]);
   }
 }
 
