@@ -148,7 +148,10 @@ pub(super) async fn delete(
 async fn only(st: &Arc<State>, session: &SessionId) -> Result<Vec<OnlyIn>, WireError> {
     let mut all = Vec::new();
     for (agent, text) in stored(st, session).await? {
-        let Ok(s) = serde_json::from_str::<Setup>(&text) else { continue };
+        let Ok(s) = serde_json::from_str::<Setup>(&text) else {
+            all.push(OnlyIn { name: agent.0.clone(), agent, files: None });
+            continue;
+        };
         if !s.apart.as_ref().is_some_and(|a| a.made) {
             continue;
         }

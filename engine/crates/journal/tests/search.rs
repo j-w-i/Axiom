@@ -269,6 +269,12 @@ fn a_damaged_index_costs_nobody_their_words() {
     t.j = Journal::open(&t.path()).unwrap();
     t.item(&s, "i2", ItemKind::Prose, "", "after");
     assert_eq!(t.j.read(&s, 0, usize::MAX).unwrap().len(), 5);
+    // Nor does it keep what is to go.
+    let u = t.session("u", "Other");
+    t.j.erase(&s, "Lamp", 1).unwrap();
+    assert_eq!(t.items("before"), [""; 0]);
+    t.item(&u, "i3", ItemKind::Prose, "", "again");
+    assert_eq!(t.items("again"), ["i3"], "it is whole again");
 }
 
 #[test]

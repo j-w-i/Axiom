@@ -39,6 +39,7 @@ pub(crate) const TABLES: &str = "create table said(
      insert into said_left(session, upto)
        select id, last_seq from session order by updated desc, id desc;";
 
+const REBUILD: &str = "insert into said_fts(said_fts) values('rebuild')";
 /// Of one item, this much can be found: its beginning.
 const INDEXED: usize = 256 << 10;
 /// Events read in one turn of the writer, and bytes after which it is enough.
@@ -185,6 +186,11 @@ pub(crate) fn keep(db: &Connection, id: &SessionId, notes: &[Note<'_>]) -> Resul
 }
 
 impl Journal {
+    /// Makes the index again, from the words it is of.
+    pub(crate) fn index_anew(&mut self) -> Result<()> {
+        Ok(self.db.execute_batch(REBUILD)?)
+    }
+
     /// Reads some more of what was said before there was an index. False: there is no more.
     pub fn index_more(&mut self) -> Result<bool> {
         let mut q = self.db.prepare_cached("select n, session, upto from said_left order by n")?;

@@ -254,6 +254,23 @@ void main() {
     expect(find.text('There is more. Another word narrows it.'), findsOneWidget);
   });
 
+  testWidgets('what was written while there was no host is looked for when there is', (t) async {
+    final s = await shell(t)
+      ..found = some
+      ..phase = HostPhase.unreachable
+      ..show();
+    await t.pump();
+    await type(t, 'retry');
+    expect(s.asked, isEmpty);
+    s
+      ..phase = HostPhase.connected
+      ..show();
+    await t.pump();
+    await t.pump();
+    expect(s.asked, ['retry']);
+    expect(find.text('Said'), findsOneWidget);
+  });
+
   testWidgets('many of a name leave room for what was said', (t) async {
     final s = await shell(t, sessions: 40)
       ..found = some;

@@ -2,7 +2,7 @@
 //! commit, and what is left is that it is gone, until what it had outside the journal has gone too.
 
 use axiom_proto::{AgentId, SessionId};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{ErrorCode, OptionalExtension, params};
 
 use crate::{Durability, Error, Journal, Reader, Result, as_i64};
 
@@ -14,6 +14,17 @@ impl Journal {
     /// Deletes the session if it is still called so, and says whose things are still to be removed:
     /// see [`Journal::cleaned`]. What was in the pages is written over.
     pub fn erase(&mut self, id: &SessionId, title: &str, at: u64) -> Result<Vec<AgentId>> {
+        match self.erase_once(id, title, at) {
+            // An index that is damaged is made anew: it is no reason to keep what is to go.
+            Err(Error::Sql(e)) if e.sqlite_error_code() == Some(ErrorCode::DatabaseCorrupt) => {
+                self.index_anew()?;
+                self.erase_once(id, title, at)
+            }
+            r => r,
+        }
+    }
+
+    fn erase_once(&mut self, id: &SessionId, title: &str, at: u64) -> Result<Vec<AgentId>> {
         self.commit(Durability::Intent, |j| {
             let now = j.session(id)?.ok_or_else(|| Error::NoSession(id.clone()))?;
             if now.title != title {

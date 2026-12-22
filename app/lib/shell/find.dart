@@ -114,6 +114,13 @@ class _SearchBoxState extends State<SearchBox> {
     });
   }
 
+  @override
+  void didUpdateWidget(SearchBox old) {
+    super.didUpdateWidget(old);
+    // The host is there again.
+    if (old.search == null && widget.search != null) unawaited(_ask());
+  }
+
   String _was = '';
   String get _wanted => widget.search == null ? '' : _was.trim();
 
